@@ -46,7 +46,7 @@ from words_kernel import fill, fill_const, if_negative, if_zero, jump, load, poi
 D = {k: int(v, 0) for k, v in re.findall(r"#define FPVOS_BURST_(\w+)\s+(0x[0-9a-fA-F]+|\d+)\b", (ROOT / "include" / "fpvos_burst.h").read_text())}
 W = {k: int(v, 0) for k, v in re.findall(r"#define FPVOS_BEND_(\w+)\s+(0x[0-9a-fA-F]+|\d+)u?\s", (ROOT / "include" / "fpvos_bend.h").read_text())}
 K = {k: int(str(v), 0) for k, v in json.loads((ROOT / "contract.json").read_text())["s2dsp"].items()
-     if k in ("dsp_burst_boot_base", "dsp_burst_base", "dsp_burst_cells_base", "dsp_burst_thin_base", "dsp_burst_out_base", "dsp_burst_stash_base", "dsp_magic", "iq_ring_base",
+     if k in ("dsp_burst_boot_base", "dsp_burst_base", "dsp_burst_cells_base", "dsp_burst_thin_base", "dsp_burst_out_base", "dsp_burst_stash_base", "cp_mrc_stash_base", "dsp_magic", "iq_ring_base",
               "rxdfe_door2_lane_stride")}
 BOOT_BASE, STAGE_BASE, MAGIC = K["dsp_burst_boot_base"], K["dsp_burst_base"], K["dsp_magic"] ^ 0xB
 PMEM_BASE = ENTRY = base.WIDE_PMEM
@@ -77,7 +77,9 @@ CP_MRC, CP_W_ADDR, CP_W_GEN, CP_W_HAVE = D["AT_CP_MRC"], D["AT_CP_W_ADDR"], D["A
 CP_YHEAD, CP_PILOT, CP_EXCL = D["AT_CP_YHEAD"], D["AT_CP_PILOT"], D["AT_CP_EXCL"]
 CP_W_STRIDE = 0x1C00
 STASH, STASH_STEP = K["dsp_burst_stash_base"], 8192     # symbol 15's samples, 16's, ...
+CP_STASH = K["cp_mrc_stash_base"]                       # CP-MRC 24-symbol stash Z[3..26] (192 KiB, 0x731C0000..0x731EFFFF)
 assert K["dsp_burst_out_base"] + 8 * D["SLOT"] <= STASH and STASH + 12 * STASH_STEP <= 0x73290000 and D["STASH_FROM"] == 15
+assert CP_STASH + 24 * STASH_STEP <= STAGE_BASE and CP_STASH % 64 == 0
 assert STRIDE == K["rxdfe_door2_lane_stride"] and STRIDE % 1024 == 0 and STRIDE >> 10 < 32768 and D["COARSE2"] == D["TURN_WORDS"] + 4 and D["TURN_WORDS4"] == D["COARSE2"] + 64
 NUM = 0x200
 HEAD = NUM + 4 * D["NUM_WORDS"]
@@ -117,7 +119,7 @@ assert max(most for _, _, most, _ in RATES.values()) < 16   # in the head beside
 assert len(RATES) == D["RATES"]
 LIMIT = wk.LIMIT
 # How the new kernels are put in order: search()'s
-HOW = {"chan": (0, 3)}
+HOW = {"chan": (12, 7)}
 
 
 class Pairs:
@@ -1095,18 +1097,18 @@ def emit_bend(a: ca.CevaAsm) -> None:
     a.mov32_r(SAMPLES, 0)
     a.mov32_r(64, "s0")
     repeat(a, 32, "bend_size_end")
-    for i in range(4):
-        a.vlddw(0, f"vi{i}", mode="s0")
+    a.vlddw(0, "vi0", mode="s0")
+    a.pkt(ca.enc_va_vmpyxp_conj("vi0", "vi0", "vi0"), ca.enc_vlddw(0, "vi1", mode="s0", unit=0))
+    a.pkt(ca.enc_va_vmpyxp_conj("vi1", "vi1", "vi1"), ca.enc_vlddw(0, "vi2", mode="s0", unit=0))
+    a.pkt(ca.enc_va_vmpyxp_conj("vi2", "vi2", "vi2"), ca.enc_vlddw(0, "vi3", mode="s0", unit=0))
+    a.vmpyxp_conj("vi3", "vi3", "vi3")
     a.nop(1)
-    for i in range(4):
-        a.vmpyxp(f"vi{i}", f"vi{i}", f"vi{i}", conj=True)
-    a.nop(1)
-    for i in range(4):
+    for i in range(3):
         a.vshiftw(f"vi{i}", 0, f"vi{i}", logical=True)
-    for i in range(4):
-        a.vmpyxp(f"vi{i}", f"vi{i}", f"vi{4 + i}", conj=True)
-    for i in range(4):
-        a.vadd32(sums4[i], f"vi{i}", sums4[i])
+    a.pkt(ca.enc_va_vmpyxp_conj("vi0", "vi0", "vi4"), ca.enc_vb_vshiftw("vi3", 0, "vi3", logical=True))
+    for i in range(3):
+        a.pkt(ca.enc_va_vmpyxp_conj(f"vi{i + 1}", f"vi{i + 1}", f"vi{5 + i}"), ca.enc_vb_alu("vadd32", sums4[i], f"vi{i}", sums4[i]))
+    a.vadd32(sums4[3], "vi3", sums4[3])
     for i in range(4):
         if i == 3:
             a.label("bend_size_end")
@@ -1281,26 +1283,38 @@ def emit_still(a: ca.CevaAsm, s: Shape) -> None:
     a.label("still_none_end")
     a.vstdw("vi0", 2, mode="s0")
     a.nop(2)
-    # ---- the points' size, of every other vector, by lanes
+    # ---- the points' size, of every other vector, by lanes (pipelined VA.vmpyxp || VB.vadd16 || LS0.vlddw)
     a.vmovi(-3, 0)
     a.vmovi(-5, 1)
     a.vxor("vi4", "vi4", "vi4")
+    a.vxor("vi5", "vi5", "vi5")
     ends([(1, POINTS), (2, AWAY)])
     a.mov32_r(128, "s0")
     a.nop(3)
     a.vlddw(1, "vi0", mode="s0")
     a.vlddw(1, "vi1", mode="s0")
-    repeat(a, n // 4, "still_size_end")
-    a.vmpyxp("vi0", "vi0", "vi0", conj=True)
-    a.vmpyxp("vi1", "vi1", "vi1", conj=True)
-    a.nop(3)
-    a.vshiftw("vi0", 0, "vi2")
-    a.vshiftw("vi1", 0, "vi3")
-    a.vlddw(1, "vi0", mode="s0")
-    a.pkt(ca.enc_vb_alu("vadd16", "vi2", "vi4", "vi4"), ca.enc_vlddw(1, "vi1", mode="s0", unit=0))
+    a.pkt(ca.enc_va_vmpyxp_conj("vi0", "vi0", "vi6"), ca.enc_vlddw(1, "vi0", mode="s0", unit=0))
+    a.pkt(ca.enc_va_vmpyxp_conj("vi1", "vi1", "vi7"), ca.enc_vlddw(1, "vi1", mode="s0", unit=0))
+    a.mov32_d(n // 4 - 2, 1)
     a.nop(2)
+    a.vshiftw("vi6", 0, "vi2")
+    a.vshiftw("vi7", 0, "vi3")
+    a.nop(3)
+    a.mov_lci0(1)
+    a.nop(3)
+    a.loops = getattr(a, "loops", []) + [("still_size_end", a.pc)]
+    a.bkrep("still_size_end")
+    a.pkt(ca.enc_va_vmpyxp_conj("vi0", "vi0", "vi6"), ca.enc_vb_alu("vadd16", "vi2", "vi4", "vi4"), ca.enc_vlddw(1, "vi0", mode="s0", unit=0))
+    a.pkt(ca.enc_va_vmpyxp_conj("vi1", "vi1", "vi7"), ca.enc_vb_alu("vadd16", "vi3", "vi5", "vi5"), ca.enc_vlddw(1, "vi1", mode="s0", unit=0))
+    a.nop(3)
+    a.vshiftw("vi6", 0, "vi2")
     a.label("still_size_end")
-    a.vadd16("vi3", "vi4", "vi4")
+    a.vshiftw("vi7", 0, "vi3")
+    a.nop(2)
+    a.vadd16("vi2", "vi4", "vi4")
+    a.vadd16("vi3", "vi5", "vi5")
+    a.nop(2)
+    a.vadd16("vi4", "vi5", "vi4")
     a.nop(2)
     a.vshiftw("vi4", 1, "vi4")
     a.mov32_r(64, "s0")
@@ -1309,35 +1323,59 @@ def emit_still(a: ca.CevaAsm, s: Shape) -> None:
     a.vstdw("vi4", 2, mode="s0")
     # ---- the parts from k tones below and above, by lanes: what is off times the conjugate points there
     fill_const(a, 0xFFFF, "vi9")
-    fill_const(a, 0xFFFF0000, "vi10")
+    fill_const(a, 0xFFFF0000, "vi8")
     a.vmovi(-4, 0)
 
     def seek() -> None:
         away(OFFS, 5)
         a.mov32_r(128, "s0")
+        a.mov32_d(n // 4 - 2, 1)
         for i in range(4):
-            a.vxor(f"vo{i}", f"vo{i}", f"vo{i}")
-        for r in range(4):
-            a.vlddw(1 + r, f"vi{r}", mode="s0")
-        a.vlddw(0, "vi8", mode="s0")
-        # Two vectors a pass, one's four products in vi0 to vi3, the other's in vi4 to vi7: the next ones are loaded beside
-        beside = [(1, 4), (2, 5), (3, 6), (0, 8), (4, 7)] + 3 * [None] + [(1, 0), (2, 1), (3, 2), (4, 3), (0, 8)] + 3 * [None]
-        repeat(a, n // 4, "still_seek_end")
-        for i, x in enumerate(beside):
-            if i == 15:
+            a.vxor(f"vi{i}", f"vi{i}", f"vi{i}")
+        a.nop(3)
+        a.mov_lci0(1)
+        # Prologue: vector 0 -> products in vi4..vi7 (gives >= 5 cycles from mov_lci0 to bkrep!)
+        a.pkt(ca.enc_vlddw(0, "vi11", mode="s0", unit=0), ca.enc_vlddw(1, "vi10", mode="s0", unit=1))
+        a.pkt(ca.enc_va_vmpyxp_conj("vi11", "vi10", "vi4"), ca.enc_vlddw(2, "vi10", mode="s0", unit=0))
+        a.pkt(ca.enc_va_vmpyxp_conj("vi11", "vi10", "vi5"), ca.enc_vlddw(3, "vi10", mode="s0", unit=0))
+        a.pkt(ca.enc_va_vmpyxp_conj("vi11", "vi10", "vi6"), ca.enc_vlddw(4, "vi10", mode="s0", unit=0))
+        a.vmpyxp_conj("vi11", "vi10", "vi7")
+        a.nop(1)
+        # Body: 2 vectors/iter, overlapping VA.vmpyxp_conj || VB.vadd16 || LS0.vlddw (11 + 2 = 13 pkts vs 18!)
+        a.loops = getattr(a, "loops", []) + [("still_seek_end", a.pc)]
+        a.bkrep("still_seek_end")
+        for half_idx in (0, 1):
+            a.pkt(ca.enc_vb_alu("vadd16", "vi4", "vi0", "vi0"), ca.enc_vlddw(0, "vi11", mode="s0", unit=0), ca.enc_vlddw(1, "vi10", mode="s0", unit=1))
+            a.pkt(ca.enc_va_vmpyxp_conj("vi11", "vi10", "vi4"), ca.enc_vb_alu("vadd16", "vi5", "vi1", "vi1"), ca.enc_vlddw(2, "vi10", mode="s0", unit=0))
+            a.pkt(ca.enc_va_vmpyxp_conj("vi11", "vi10", "vi5"), ca.enc_vb_alu("vadd16", "vi6", "vi2", "vi2"), ca.enc_vlddw(3, "vi10", mode="s0", unit=0))
+            a.pkt(ca.enc_va_vmpyxp_conj("vi11", "vi10", "vi6"), ca.enc_vb_alu("vadd16", "vi7", "vi3", "vi3"), ca.enc_vlddw(4, "vi10", mode="s0", unit=0))
+            if half_idx == 0:
+                a.vmpyxp_conj("vi11", "vi10", "vi7")
+                a.nop(1)
+            else:
                 a.label("still_seek_end")
-            v = f"vi{i % 8}"
-            op = ca.enc_va_vmpyxp("vi8", v, v, conj=True) if i < 8 else ca.enc_vb_alu("vadd16", f"vo{i % 4}", v, f"vo{i % 4}")
-            a.pkt(op, *([ca.enc_vlddw(x[0], f"vi{x[1]}", mode="s0", unit=0)] if x else []))
+                a.vmpyxp_conj("vi11", "vi10", "vi7")
         a.nop(2)
+        # Epilogue: last vector (n//2 - 1), then drain its vi4..vi7 into vi0..vi3
+        a.pkt(ca.enc_vb_alu("vadd16", "vi4", "vi0", "vi0"), ca.enc_vlddw(0, "vi11", mode="s0", unit=0), ca.enc_vlddw(1, "vi10", mode="s0", unit=1))
+        a.pkt(ca.enc_va_vmpyxp_conj("vi11", "vi10", "vi4"), ca.enc_vb_alu("vadd16", "vi5", "vi1", "vi1"), ca.enc_vlddw(2, "vi10", mode="s0", unit=0))
+        a.pkt(ca.enc_va_vmpyxp_conj("vi11", "vi10", "vi5"), ca.enc_vb_alu("vadd16", "vi6", "vi2", "vi2"), ca.enc_vlddw(3, "vi10", mode="s0", unit=0))
+        a.pkt(ca.enc_va_vmpyxp_conj("vi11", "vi10", "vi6"), ca.enc_vb_alu("vadd16", "vi7", "vi3", "vi3"), ca.enc_vlddw(4, "vi10", mode="s0", unit=0))
+        a.vmpyxp_conj("vi11", "vi10", "vi7")
         a.mov32_r(64, "s0")
+        a.nop(1)
+        a.vadd16("vi4", "vi0", "vi0")
+        a.vadd16("vi5", "vi1", "vi1")
+        a.vadd16("vi6", "vi2", "vi2")
+        a.vadd16("vi7", "vi3", "vi3")
+        a.nop(1)
         for i in (0, 2):
-            a.vsub16(f"vo{i}", f"vo{i + 1}", f"vi{4 + i}")
-            a.vadd16(f"vo{i}", f"vo{i + 1}", f"vi{5 + i}")
+            a.vsub16(f"vi{i}", f"vi{i + 1}", f"vi{4 + i}")
+            a.vadd16(f"vi{i}", f"vi{i + 1}", f"vi{5 + i}")
         a.nop(2)
         for i in (4, 6):
-            a.vand(f"vi{i}", "vi9", f"vi{i}")
-            a.vand(f"vi{i + 1}", "vi10", f"vi{i + 1}")
+            a.vand("vi9", f"vi{i}", f"vi{i}")
+            a.vand("vi8", f"vi{i + 1}", f"vi{i + 1}")
         a.nop(2)
         for i in (4, 6):
             a.vxor(f"vi{i}", f"vi{i + 1}", f"vi{i}")
@@ -1983,15 +2021,26 @@ def emit_follow(a: ca.CevaAsm, s: Shape) -> None:
         a.vxor("vo0", "vo0", "vo0")
         a.vxor("vo1", "vo1", "vo1")
         a.nop(1)
-        for _ in range(4):
-            for i in range(4):
-                a.pkt(ca.enc_vlddw(0, f"vi{i}", mode="s1", unit=0), ca.enc_vlddw(1, f"vi{4 + i}", mode="s1", unit=1))
-            for i in range(4):
-                a.vlddw(2, f"vi{8 + i}", mode="s2")
-            for i in range(8):
-                a.vand(f"vi{i // 2 + i % 2 * 4}", f"vi{8 + i // 2}", f"vi{i // 2 + i % 2 * 4}")
-            for i in range(8):
-                a.vxor(f"vo{i % 2}", f"vi{i // 2 + i % 2 * 4}", f"vo{i % 2}")
+        for blk in range(4):
+            # Overlap loads with vand (va=vi8..11, vb=vi0..7 -> zero tail!) and vxor (va=vo0/1, vb=vi0..7 -> zero tail!)
+            a.pkt(ca.enc_vlddw(0, "vi0", mode="s1", unit=0), ca.enc_vlddw(1, "vi4", mode="s1", unit=1))
+            a.pkt(ca.enc_vlddw(2, "vi8", mode="s2", unit=0), ca.enc_vlddw(0, "vi1", mode="s1", unit=1))
+            a.pkt(ca.enc_vb_alu("vand", "vi8", "vi0", "vi0"), ca.enc_vlddw(1, "vi5", mode="s1", unit=0), ca.enc_vlddw(2, "vi9", mode="s2", unit=1))
+            a.pkt(ca.enc_vb_alu("vand", "vi8", "vi4", "vi4"), ca.enc_vlddw(0, "vi2", mode="s1", unit=0), ca.enc_vlddw(1, "vi6", mode="s1", unit=1))
+            a.pkt(ca.enc_vb_alu("vand", "vi9", "vi1", "vi1"), ca.enc_vlddw(2, "vi10", mode="s2", unit=0), ca.enc_vlddw(0, "vi3", mode="s1", unit=1))
+            a.pkt(ca.enc_vb_alu("vand", "vi9", "vi5", "vi5"), ca.enc_vlddw(1, "vi7", mode="s1", unit=0), ca.enc_vlddw(2, "vi11", mode="s2", unit=1))
+            a.vxor("vo0", "vi0", "vo0")
+            a.vxor("vo1", "vi4", "vo1")
+            a.vand("vi10", "vi2", "vi2")
+            a.vand("vi10", "vi6", "vi6")
+            a.vxor("vo0", "vi1", "vo0")
+            a.vxor("vo1", "vi5", "vo1")
+            a.vand("vi11", "vi3", "vi3")
+            a.vand("vi11", "vi7", "vi7")
+            a.vxor("vo0", "vi2", "vo0")
+            a.vxor("vo1", "vi6", "vo1")
+            a.vxor("vo0", "vi3", "vo0")
+            a.vxor("vo1", "vi7", "vo1")
         for r in (0, 1):                # the next 16 begin at place 0 again: 64 on
             a.vlddw(r, "vi0", mode="s0")
         a.vstdw("vo0", 3, mode="s0")
@@ -2040,15 +2089,18 @@ def emit_follow(a: ca.CevaAsm, s: Shape) -> None:
     for _ in range(6):
         a.sub(6, 7, 8)
         a.nop(4)
-        a.shift(8, -31, 8)
-        for d in (3, 4, 5, 6):
-            a.mov_a_to_a(9 + d - 3, d)
-        a.nop(4)
-        for d in (9, 10, 11, 12):
-            a.band(8, d)
-        a.nop(4)
-        for d in (3, 4, 5, 6):
-            a.add(d, 9 + d - 3, d)
+        a.pkt(ca.enc_shift(8, -31, 8), ca.enc_add_imm(3, 0, 9))
+        a.pkt(ca.enc_add_imm(4, 0, 10), ca.enc_mov_a_to_a(11, 5))
+        a.add_imm(6, 0, 12)
+        a.nop(2)
+        a.band(8, 9)
+        a.band(8, 10)
+        a.band(8, 11)
+        a.band(8, 12)
+        a.nop(2)
+        a.pkt(ca.enc_add(3, 9, 3, unit=0), ca.enc_add(4, 10, 4, unit=1))
+        a.nop(1)
+        a.pkt(ca.enc_add(5, 11, 5, unit=0), ca.enc_add(6, 12, 6, unit=1))
         a.nop(4)
     a.shift(3, -1, 3)
     a.mpy(4, False, 4, False, 7)
@@ -2079,16 +2131,14 @@ def emit_follow(a: ca.CevaAsm, s: Shape) -> None:
     a.mov32_d(0, 6)
     a.nop(6)
     for i in range(14, -1, -1):
-        a.shift(7, i, 10)
-        a.add(6, 6, 6)
+        a.pkt(ca.enc_shift(7, i, 10), ca.enc_add(6, 6, 6, unit=0))
         a.nop(4)
         a.sub(9, 10, 11)
         a.add_imm(6, 1, 6)
-        a.nop(4)
+        a.nop(3)
         a.shift(11, -31, 12)            # all ones: too much
         a.nop(4)
-        a.band(12, 10)
-        a.add(6, 12, 6)
+        a.pkt(ca.enc_and(12, 10), ca.enc_add(6, 12, 6, unit=0))
         a.nop(4)
         a.add(11, 10, 9)
         a.nop(4)
@@ -2300,6 +2350,7 @@ def kernel_chan(a: ca.CevaAsm, *how: int, end: str | None = None) -> int:
     """r0, r1: how far off here and at the next vector; r2, r3: the channel; r5: its power in both halves. vc0 = the shift, vc1 = 16;
     vi10 = the way from one to the next, vi11 = low halves."""
     s = ldpc.Sched(wk.free("vi10", "vi11"))
+    s.beside = True
     s.end = end
     for _ in range(3):
         x = s.ld(0)
@@ -2326,72 +2377,72 @@ def emit_pilots(a: ca.CevaAsm, s: Shape) -> None:
     a.mov_lci0(1)
     a.nop(3)
     a.bkrep("pilots_end")
-    for d in (8, 9, 10, 11):
-        a.ldw(0, d, post_inc=True)
-    a.nop(4)
-    for d in (8, 9, 10, 11):
-        a.shift(d, -16, d + 4, logical=True)
-    a.nop(5)
-    for d in (12, 13, 14, 15):
-        a.add(7, d, d)
-    a.nop(5)
-    for i in range(4):
-        a.mov_d_to_r(4 + i, 12 + i)
-    a.nop(4)
-    for i in range(4):
-        a.ldw(4 + i, 12 + i)
-    a.nop(4)
-    for i in range(4):                  # two pairs of sums by turns: a sum is ready after 5
-        if i == 2:
-            a.nop(3)
-        if i == 3:
-            a.label("pilots_end")
-        re_, im = ((4, 5), (2, 3))[i % 2]
-        a.pkt(ca.enc_mac(12 + i, False, 8 + i, False, re_, unit=0), ca.enc_mac(12 + i, True, 8 + i, False, im, unit=1))
+    # 4 pilots/iter with ld2dw, M0||M1 adds, and M0||M1 MACs (30 + 2 = 32 pkts vs 47!)
+    a.ld2dw(0, 8, mode="inc", unit=0)   # t=0: a8, a9
+    a.ld2dw(0, 10, mode="inc", unit=0)  # t=1: a10, a11
+    a.nop(3)
+    a.shift(8, -16, 12, logical=True)   # t=5
+    a.shift(9, -16, 13, logical=True)   # t=6
+    a.shift(10, -16, 14, logical=True)  # t=7
+    a.shift(11, -16, 15, logical=True)  # t=8
+    a.nop(2)
+    a.pkt(ca.enc_add(7, 12, 12, unit=0), ca.enc_add(7, 13, 13, unit=1))  # t=11: a12 dist=6, a13 dist=5
+    a.nop(1)
+    a.pkt(ca.enc_add(7, 14, 14, unit=0), ca.enc_add(7, 15, 15, unit=1))  # t=13: a14 dist=6, a15 dist=5
+    a.nop(1)
+    a.mov_d_to_r(4, 12)                 # t=15: a12 dist=4
+    a.mov_d_to_r(5, 13)                 # t=16: a13 dist=5
+    a.mov_d_to_r(6, 14)                 # t=17: a14 dist=4
+    a.pkt(ca.enc_mov_a_to_sc(15, "r7"), ca.enc_ldw(4, 12, unit=0))       # t=18: r4 dist=3
+    a.ldw(5, 13, unit=0)                # t=19: r5 dist=3
+    a.ldw(6, 14, unit=0)                # t=20: r6 dist=3
+    a.ldw(7, 15, unit=0)                # t=21: r7 dist=3
+    a.nop(1)
+    a.pkt(ca.enc_mac(12, False, 8, False, 4, unit=0), ca.enc_mac(12, True, 8, False, 5, unit=1))   # t=23: a12 dist=5
+    a.pkt(ca.enc_mac(13, False, 9, False, 2, unit=0), ca.enc_mac(13, True, 9, False, 3, unit=1))   # t=24: a13 dist=5
+    a.nop(3)
+    a.pkt(ca.enc_mac(14, False, 10, False, 4, unit=0), ca.enc_mac(14, True, 10, False, 5, unit=1)) # t=28: a4,a5 dist=5
+    a.label("pilots_end")
+    a.pkt(ca.enc_mac(15, False, 11, False, 2, unit=0), ca.enc_mac(15, True, 11, False, 3, unit=1)) # t=29: a2,a3 dist=5
     a.nop(6)
-    a.add(4, 2, 4)
-    a.add(5, 3, 5)
+    a.pkt(ca.enc_add(4, 2, 4, unit=0), ca.enc_add(5, 3, 5, unit=1))
     a.nop(5)
     a.stw(4, 1, post_inc=True)
-    a.nop(2)
+    a.nop(1)
     a.stw(5, 1, post_inc=True)
     a.shift(4, -4 - s.more, 4)
     a.shift(5, -4 - s.more, 5)
     a.mov32_d(0, 14)
-    a.nop(5)
-    a.mov_a_to_a(12, 4)
-    a.mov_a_to_a(13, 5)
-    a.shift(4, -31, 6)
-    a.shift(5, -31, 7)
-    a.nop(5)
+    a.nop(3)
+    a.pkt(ca.enc_shift(4, -31, 6), ca.enc_add_imm(4, 0, 12))
+    a.pkt(ca.enc_shift(5, -31, 7), ca.enc_add_imm(5, 0, 13))
+    a.nop(3)
     a.bxor(4, 6)
     a.bxor(5, 7)
-    a.nop(5)
+    a.nop(4)
     a.bor(7, 6)                         # a6: the bits either has
     a.mov32_d(8192, 7)
-    a.nop(5)
+    a.nop(4)
     for _ in range(6):
         a.sub(6, 7, 8)
-        a.nop(5)
-        a.shift(8, -31, 8)
-        a.nop(5)
-        a.sub(14, 8, 14)
-        for d in (4, 5, 6):
-            a.mov_a_to_a(9 + d - 4, d)
-        a.nop(5)
-        for d in (9, 10, 11):
-            a.band(8, d)
-        a.nop(5)
-        for d in (4, 5, 6):
-            a.add(d, 9 + d - 4, d)
-        a.nop(5)
+        a.nop(4)
+        a.pkt(ca.enc_shift(8, -31, 8), ca.enc_add_imm(4, 0, 9))
+        a.pkt(ca.enc_add_imm(5, 0, 10), ca.enc_mov_a_to_a(11, 6))
+        a.nop(3)
+        a.pkt(ca.enc_sub(14, 8, 14, unit=0), ca.enc_and(8, 9))
+        a.band(8, 10)
+        a.band(8, 11)
+        a.nop(3)
+        a.pkt(ca.enc_add(4, 9, 4, unit=0), ca.enc_add(5, 10, 5, unit=1))
+        a.add(6, 11, 6)
+        a.nop(4)
     a.mov32_d(0xFFFF, 7)
     a.shift(5, 16, 5)
-    a.nop(5)
+    a.nop(4)
     a.band(7, 4)
-    a.nop(5)
+    a.nop(4)
     a.bor(5, 4)
-    a.nop(5)
+    a.nop(4)
 
 
 def emit_rate(a: ca.CevaAsm, s: Shape, t: Tables) -> None:
@@ -2402,18 +2453,18 @@ def emit_rate(a: ca.CevaAsm, s: Shape, t: Tables) -> None:
     cells = {signs: SUMS + 0x100 + 4 * i for i, signs in enumerate(alike)}
     for signs, places in alike.items():
         a.mov32_d(0, 4)
-        a.nop(5)
+        a.nop(4)
         for at in places:
             a.mov32_r(SAID + s.row + 4 * at, 0)
-            a.nop(3)
+            a.nop(2)
             a.ldw(0, 11)
-            a.nop(5)
+            a.nop(4)
             a.shift(11, 16, 11)
-            a.nop(5)
+            a.nop(4)
             a.shift(11, -16, 11)
-            a.nop(5)
+            a.nop(4)
             a.add(4, 11, 4)
-            a.nop(5)
+        a.nop(4)
         store(a, 4, cells[signs])
     first = True
     for r in range(8):
@@ -2909,10 +2960,37 @@ D["BITS_AT"] = 4 * (D["NUM_WORDS"] + D["HEAD_WORDS"])
 MARKS = {1: 12, 2: 27, 4: 56}
 
 
-def emit_subs_cp_mrc(a: ca.CevaAsm, s: Shape) -> None:
+def emit_subs_cp_mrc(a: ca.CevaAsm, s: Shape, t: Tables) -> None:
     """Leaf subroutines for per-subcarrier 4-ant CP MRC/IRC mode (m = 2 and m = 4)."""
-    a.label("sub_mrc_acc")
-    piped(a, "sub_mrc_acc_end", s.vecs, lambda k: k.st(k.alu("vadd16", k.ld(3), k.mul(k.ld(0), k.ld(1))), 2), most=3)
+    assert all(t.pilots[d][j] < s.tones // 2 for d in range(24) for j in range(12 * s.m))
+    assert all(t.pilots[d][j] >= s.tones // 2 for d in range(24) for j in range(12 * s.m, 24 * s.m))
+    assert TURN + 4 * s.fft <= WINDOW
+
+    # Direct-store sample derotation: SAMPLES[v] = ((WINDOW[v] << vc0) - vi7) * TURN[v]
+    a.label("sub_samples_cp")
+    piped(a, "sub_samples_cp_end", s.fft // 16,
+          lambda k: k.st(k.mul(k.alu("vsub16", k.shr(k.ld(0), 0, "lshiftw"), "vi7"), k.ld(1), conj=False), 2),
+          wk.free("vi7"), 2)
+    a.ret()
+    a.nop(2)
+
+    # Fused post-FFT half-row extract + UP shift + W[lane] MAC directly from BINS into TONES:
+    # r0 = BINS half, r1 = W[lane], r2 = TONES wr, r3 = TONES rd (r1/r2/r3 advance across halves).
+    mrc_most = 2 if s.m == 4 else 3
+    a.label("sub_mrc_side")
+    load(a, num("UP"), 0)
+    a.nop(1)
+    a.vmova_a0_vc0()
+    a.shift(0, -31, 3)
+    a.nop(5)
+    if_zero(a, 3, "sub_mrc_side_up")
+    piped(a, "sub_mrc_dn_end", s.vecs // 2,
+          lambda k: k.st(k.alu("vadd16", k.ld(3), k.mul(k.shr(k.ld(0), 0, "vshiftw"), k.ld(1))), 2), most=mrc_most)
+    a.ret()
+    a.nop(2)
+    a.label("sub_mrc_side_up")
+    piped(a, "sub_mrc_up_end", s.vecs // 2,
+          lambda k: k.st(k.alu("vadd16", k.ld(3), k.mul(k.shr(k.ld(0), 0, "lshiftw"), k.ld(1))), 2), most=mrc_most)
     a.ret()
     a.nop(2)
 
@@ -2936,26 +3014,40 @@ def emit_subs_cp_mrc(a: ca.CevaAsm, s: Shape) -> None:
     a.shift(0, -31, 3)
     a.nop(5)
     if_zero(a, 3, "sub_shift_row_up")
-    piped(a, "sub_shift_row_dn_end", s.vecs, lambda k: k.st(k.shr(k.ld(0), 0, "vshiftw"), 2), most=3)
+    piped(a, "sub_shift_row_dn_end", s.vecs, lambda k: k.st(k.shr(k.ld(0), 0, "vshiftw"), 2), most=2)
     a.ret()
     a.nop(2)
     a.label("sub_shift_row_up")
-    piped(a, "sub_shift_row_up_end", s.vecs, lambda k: k.st(k.shr(k.ld(0), 0, "lshiftw"), 2), most=3)
+    piped(a, "sub_shift_row_up_end", s.vecs, lambda k: k.st(k.shr(k.ld(0), 0, "lshiftw"), 2), most=2)
     a.ret()
     a.nop(2)
 
+    # Pipelined 2-vector peak-bit scanner: vi4 |= abs_xor(row[0..s.vecs-1]), vc1 = -15.
     a.label("sub_seen_row")
-    def seen() -> None:
-        a.vshiftw("vi0", 1, "vi1")
-        a.nop(3)
-        a.vxor("vi0", "vi1", "vi1")
-        a.nop(2)
-        a.vand("vi4", "vi1", "vi5")
-        a.vxor("vi4", "vi1", "vi4")
-        a.nop(2)
-        a.vxor("vi4", "vi5", "vi4")
-        a.nop(2)
-    base.rows_at(a, "sub_seen_row_end", 1, seen, s.vecs, store=False)
+    a.mov32_r(64, "s0")
+    a.vxor("vi6", "vi6", "vi6")
+    a.nop(2)
+    repeat(a, s.vecs // 2, "sub_seen_row_end")
+    a.vlddw(0, "vi0", mode="s0")
+    a.vlddw(0, "vi2", mode="s0")
+    a.vshiftw("vi0", 1, "vi1")
+    a.vshiftw("vi2", 1, "vi3")
+    a.nop(1)
+    a.vxor("vi0", "vi1", "vi1")
+    a.vxor("vi2", "vi3", "vi3")
+    a.vand("vi4", "vi1", "vi5")
+    a.vxor("vi4", "vi1", "vi4")
+    a.vand("vi6", "vi3", "vi7")
+    a.vxor("vi6", "vi3", "vi6")
+    a.vxor("vi4", "vi5", "vi4")
+    a.label("sub_seen_row_end")
+    a.vxor("vi6", "vi7", "vi6")
+    a.nop(2)
+    a.vand("vi4", "vi6", "vi5")
+    a.vxor("vi4", "vi6", "vi4")
+    a.nop(2)
+    a.vxor("vi4", "vi5", "vi4")
+    a.nop(2)
     a.ret()
     a.nop(2)
 
@@ -2985,6 +3077,7 @@ def emit_subs_cp_mrc(a: ca.CevaAsm, s: Shape) -> None:
     a.ret()
     a.nop(2)
 
+    # VLIW-pipelined scattered pilot gather directly from BINS (lower half then upper half).
     a.label("sub_gather_pilots")
     load(a, SYM, 2)
     a.sub_imm(2, 3, 2)
@@ -2993,58 +3086,85 @@ def emit_subs_cp_mrc(a: ca.CevaAsm, s: Shape) -> None:
     load(a, LANE, 2)
     a.nop(1)
     pointer(a, 1, SIGN_ROW, 2, 24 * s.m * 4)
-    a.mov32_d(VALUES, 7)
-    a.mov32_d(6 * s.m - 1, 2)
+    a.mov32_d(BINS + 4 * (s.fft - s.tones // 2), 7)
+    a.mov32_d(0, 3)
+    a.label("sub_gp_half")
+    a.mov32_d(3 * s.m - 1, 2)
     a.nop(7)
     a.mov_lci0(2)
     a.nop(3)
     a.bkrep("sub_gp_end")
-    for d in (8, 9, 10, 11):
-        a.ldw(0, d, post_inc=True)
-    a.nop(4)
-    for d in (8, 9, 10, 11):
-        a.shift(d, -16, d + 4, logical=True)
-    a.nop(5)
-    for d in (12, 13, 14, 15):
-        a.add(7, d, d)
-    a.nop(5)
-    for i in range(4):
-        a.mov_d_to_r(4 + i, 12 + i)
-    a.nop(4)
-    for i in range(4):
-        a.ldw(4 + i, 12 + i)
-    a.nop(4)
-    for i in range(4):
-        if i == 3:
-            a.label("sub_gp_end")
-        a.stw(12 + i, 1, post_inc=True)
+    a.ldw(0, 8, post_inc=True)
+    a.ldw(0, 9, post_inc=True)
+    a.ldw(0, 10, post_inc=True)
+    a.ldw(0, 11, post_inc=True)
+    a.nop(1)
+    a.shift(8, -16, 12, logical=True)
+    a.shift(9, -16, 13, logical=True)
+    a.shift(10, -16, 14, logical=True)
+    a.shift(11, -16, 15, logical=True)
     a.nop(2)
+    a.pkt(ca.enc_add(7, 12, 12, unit=0), ca.enc_add(7, 13, 13, unit=1))
+    a.nop(1)
+    a.pkt(ca.enc_add(7, 14, 14, unit=0), ca.enc_add(7, 15, 15, unit=1))
+    a.nop(1)
+    a.mov_d_to_r(4, 12)
+    a.mov_d_to_r(5, 13)
+    a.mov_d_to_r(6, 14)
+    a.pkt(ca.enc_mov_a_to_sc(15, "r7"), ca.enc_ldw(4, 12, unit=0))
+    a.ldw(5, 13, unit=0)
+    a.ldw(6, 14, unit=0)
+    a.ldw(7, 15, unit=0)
+    a.nop(1)
+    a.stw(12, 1, post_inc=True)
+    a.stw(13, 1, post_inc=True)
+    a.stw(14, 1, post_inc=True)
+    a.label("sub_gp_end")
+    a.stw(15, 1, post_inc=True)
+    a.nop(2)
+    if_zero(a, 3, "sub_gp_hi")
     a.ret()
     a.nop(2)
+    a.label("sub_gp_hi")
+    a.mov32_d(1, 3)
+    a.mov32_d(BINS + 4 - 2 * s.tones, 7)
+    a.nop(5)
+    jump(a, "sub_gp_half")
 
 
-def emit_cp_symbols(a: ca.CevaAsm, s: Shape, stash, kept) -> None:
+def emit_cp_symbols(a: ca.CevaAsm, s: Shape, cp_stash, kept) -> None:
     """Per-subcarrier 4-ant MRC/IRC OP_SYMBOLS path (CP_MRC != 0, m = 2 or 4).
     Header symbols (k = 0..2): 4x FFT -> burst-wide UP -> DDMA_OUT Y_head to SHARERAM for CP.
-    Data symbols (k = 3..26): 4x FFT + per-subcarrier W_a MAC into TONES + pilot gather -> data_eq."""
+    Data symbols (k = 3..26): 4x FFT + fused per-subcarrier W_a MAC into TONES + pilot gather ->
+    CP_STASH (KEEP=1, all 24 symbols 3..26) or data_eq (KEEP=0 / KEEP=2)."""
     a.label("cp_entry")
+    const(a, 0, FIRST)                  # 1 once next symbol's lane 0 is already prefetched in WINDOW
     kept(2, "cp_kept_init")
     const(a, 4 * s.symbol, STEP)
     const(a, 4 * s.fft + LATE, BYTES)
-    # Expand COARSE[0] (unity-weight carrier turns shared by all 4 antennas) into TURN.
+    # Pre-multiply unity-weight COARSE[0] * FINE[0..63] once into TURN (4 * s.fft bytes).
     a.mov32_r(64, "s0")
+    a.mov32_r(TURNS + 4 * D["FINE"], 3)
     a.mov32_r(TURNS + 4 * D["COARSE"], 5)
     a.mov32_r(TURN, 2)
     a.nop(3)
-    repeat(a, 32, "cp_turns_end")
+    for i in range(4):
+        a.vlddw(3, f"vi{4 + i}", mode="s0")
+    a.nop(2)
+    repeat(a, s.fft // 64, "cp_turns_end")
     a.ldw(5, 0, post_inc=True)
     a.nop(5)
     a.vmova_a0_vc0()
     a.nop(3)
-    a.vfill(0, "vi0")
+    a.vfill(0, "vi8")
     a.nop(2)
+    for i in range(4):
+        a.vmpyxp(f"vi{4 + i}", "vi8", f"vi{i}", conj=False)
+    a.nop(4)
+    for i in range(3):
+        a.vstdw(f"vi{i}", 2, mode="s0")
     a.label("cp_turns_end")
-    a.vstdw("vi0", 2, mode="s0")
+    a.vstdw("vi3", 2, mode="s0")
     a.nop(3)
     load(a, SYM, 2)
     a.nop(1)
@@ -3052,10 +3172,15 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, stash, kept) -> None:
     a.sub_imm(2, 3, 3)
     a.nop(5)
     if_negative(a, 3, "cp_symbol_next", 4)
-    # Reload W[0..3] + POWER from SHARERAM W_BUF whenever CP_W_GEN has advanced.
+    # Reload W[0..3] (+ POWER when KEEP==0) whenever CP_W_GEN or KEEP mode has changed.
     load(a, CP_W_GEN, 2)
+    load(a, KEEP, 5)
     load(a, CP_W_HAVE, 3)
-    a.nop(1)
+    a.nop(5)
+    a.shift(5, 31, 5, logical=True)
+    a.nop(5)
+    a.bor(5, 2)
+    a.nop(5)
     a.sub(2, 3, 4)
     a.nop(5)
     if_zero(a, 4, "cp_symbol_next")
@@ -3085,6 +3210,7 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, stash, kept) -> None:
     a.call_label("dma_in")
     a.nop(2)
     next_lane(a, "cp_load_w")
+    kept(1, "cp_lw_done")
     load(a, CP_W_ADDR, 0)
     a.mov32_d(4 * CP_W_STRIDE, 3)
     a.mov32_d(POWER, 1)
@@ -3094,8 +3220,14 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, stash, kept) -> None:
     a.nop(5)
     a.call_label("dma_in")
     a.nop(2)
+    a.label("cp_lw_done")
     load(a, CP_W_GEN, 2)
-    a.nop(1)
+    load(a, KEEP, 5)
+    a.nop(5)
+    a.shift(5, 31, 5, logical=True)
+    a.nop(5)
+    a.bor(5, 2)
+    a.nop(5)
     store(a, 2, CP_W_HAVE)
     jump(a, "cp_symbol_next")
 
@@ -3127,6 +3259,12 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, stash, kept) -> None:
     a.label("cp_start_lanes")
     const(a, 0, LANE)
     const(a, WINDOW, TO)
+    load(a, FIRST, 2)
+    a.nop(1)
+    if_zero(a, 2, "cp_fetch_lane0")
+    const(a, 0, FIRST)
+    jump(a, "cp_lane")
+    a.label("cp_fetch_lane0")
     emit_fetch(a, 4 * s.fft + LATE, IN, LANE, None, wait=False)
 
     a.label("cp_lane")
@@ -3141,9 +3279,20 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, stash, kept) -> None:
     store(a, 2, GOT)
     other_window(a, 2)
     emit_fetch(a, 4 * s.fft + LATE, IN, GOT, None, wait=False)
+    jump(a, "cp_lane_run")
     a.label("cp_lane_last")
-    a.call_label("sub_zero_samples")
+    # Advance IN now and prefetch next symbol's lane 0 into free WINDOW during lane 3's FFT!
+    a.call_label("sub_advance_in")
     a.nop(2)
+    load(a, LEFT, 3)
+    a.sub_imm(3, 1, 3)
+    a.nop(5)
+    if_zero(a, 3, "cp_lane_run")
+    const(a, 0, GOT)
+    const(a, WINDOW, TO)
+    emit_fetch(a, 4 * s.fft + LATE, IN, GOT, None, wait=False)
+    const(a, 1, FIRST)
+    a.label("cp_lane_run")
     load(a, LANE, 6)
     pointer(a, 5, DC, 6, 4)
     a.ldw(5, 0)
@@ -3159,14 +3308,11 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, stash, kept) -> None:
     a.nop(5)
     a.mov_d_to_r(0, 2)
     a.mov32_r(TURN, 1)
-    for r in (2, 3):
-        a.mov32_r(SAMPLES, r)
+    a.mov32_r(SAMPLES, 2)
     load(a, TURNS + 4 * D["TIMES"], 0)
     a.nop(1)
     a.vmova_a0_vc0()
-    a.call_label("sub_samples4_turn")
-    a.nop(2)
-    a.call_label("sub_fine")
+    a.call_label("sub_samples_cp")
     a.nop(2)
     jump(a, "samples_have")             # runs emit_bins (fourstep FFT) -> jumps to cp_after_fft
 
@@ -3175,16 +3321,7 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, stash, kept) -> None:
     a.sub_imm(2, 3, 3)
     a.nop(5)
     if_negative(a, 3, "cp_hdr_lane", 4)
-    # Data lane: extract used tones to VALUES, shift by UP, gather pilots (on last sym), MAC into TONES.
-    for src, dst in ((BINS + 4 * (s.fft - s.tones // 2), VALUES), (BINS + 4, VALUES + 2 * s.tones)):
-        a.mov32_r(src, 0)
-        a.mov32_r(dst, 2)
-        a.call_label("copy_side")
-        a.nop(2)
-    a.mov32_r(VALUES, 0)
-    a.mov32_r(VALUES, 2)
-    a.call_label("sub_shift_row")
-    a.nop(2)
+    # Data lane: optional pilot gather directly from BINS (on last sym of job), then fused shift+MRC into TONES.
     load(a, CP_PILOT, 2)
     load(a, LEFT, 3)
     a.nop(1)
@@ -3205,10 +3342,13 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, stash, kept) -> None:
     a.label("cp_w0")
     a.mov32_r(CP_W_DMEM[0], 1)
     a.label("cp_w_go")
-    a.mov32_r(VALUES, 0)
     a.mov32_r(TONES, 2)
     a.mov32_r(TONES, 3)
-    a.call_label("sub_mrc_acc")
+    a.mov32_r(BINS + 4 * (s.fft - s.tones // 2), 0)
+    a.call_label("sub_mrc_side")
+    a.nop(2)
+    a.mov32_r(BINS + 4, 0)
+    a.call_label("sub_mrc_side")
     a.nop(2)
     jump(a, "cp_lane_next")
 
@@ -3229,9 +3369,7 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, stash, kept) -> None:
     a.label("cp_lane_next")
     next_lane(a, "cp_lane")
 
-    # All 4 lanes done: advance ring pointer IN and decrement LEFT.
-    a.call_label("sub_advance_in")
-    a.nop(2)
+    # All 4 lanes done (IN was already advanced at cp_lane_last): decrement LEFT.
     load(a, LEFT, 3)
     a.sub_imm(3, 1, 3)
     a.nop(5)
@@ -3241,7 +3379,7 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, stash, kept) -> None:
     a.sub_imm(2, 3, 3)
     a.nop(5)
     if_negative(a, 3, "cp_hdr_done", 4)
-    # Data symbol done: optionally DDMA_OUT pilots (on last symbol of job), stash if KEEP==1, else data_eq.
+    # Data symbol done: optionally shift+DDMA_OUT pilots (on last symbol of job), stash if KEEP==1, else data_eq.
     load(a, CP_PILOT, 1)
     load(a, LEFT, 3)
     a.nop(1)
@@ -3249,6 +3387,14 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, stash, kept) -> None:
     if_zero(a, 3, "cp_pil_out")
     jump(a, "cp_no_pil_out")
     a.label("cp_pil_out")
+    assert SIGN_ROW + s.row <= VALUES
+    a.mov32_r(SIGN_ROW, 0)
+    a.mov32_r(SIGN_ROW, 2)
+    a.call_label("sub_shift_row")
+    a.nop(2)
+    a.call_label("dma_wait")
+    a.nop(2)
+    load(a, CP_PILOT, 1)
     a.mov32_d(SIGN_ROW, 0)
     a.mov32_d(4 * 4 * 24 * s.m, 2)
     a.nop(5)
@@ -3259,7 +3405,9 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, stash, kept) -> None:
     jump(a, "data_eq")
 
     a.label("cp_stash_z")
-    stash(1)
+    a.call_label("dma_wait")
+    a.nop(2)
+    cp_stash(1)
     a.mov32_d(TONES, 0)
     a.mov32_d(s.row, 2)
     a.nop(5)
@@ -3302,6 +3450,8 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, stash, kept) -> None:
     store(a, 7, num("UP"))
 
     a.label("cp_hdr_out")
+    a.call_label("dma_wait")
+    a.nop(2)
     const(a, 0, LANE)
     a.label("cp_hdr_out_lane")
     load(a, LANE, 6)
@@ -3334,7 +3484,7 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, stash, kept) -> None:
     jump(a, "symbol_on")
 
     a.label("cp_do_kept")
-    stash(0)
+    cp_stash(0)
     a.mov32_d(TONES, 1)
     a.mov32_d(s.row, 2)
     a.nop(5)
@@ -3433,6 +3583,16 @@ def build(m: int, lib: ctypes.CDLL, first: bytes) -> tuple[bytes, bytes, ca.Ceva
         """a<r> = where this symbol's samples are kept"""
         load(a, SYM, 6)
         a.mov32_d(STASH - 15 * STASH_STEP, 7)
+        a.nop(4)
+        a.shift(6, 13, 6)
+        a.nop(5)
+        a.add(6, 7, r)
+        a.nop(5)
+
+    def cp_stash(r: int) -> None:
+        """a<r> = where CP-MRC symbol k (3..26)'s combined row is kept"""
+        load(a, SYM, 6)
+        a.mov32_d(CP_STASH - 3 * STASH_STEP, 7)
         a.nop(4)
         a.shift(6, 13, 6)
         a.nop(5)
@@ -3571,7 +3731,7 @@ def build(m: int, lib: ctypes.CDLL, first: bytes) -> tuple[bytes, bytes, ca.Ceva
         jump(a, "symbol_next")
 
     if m in (2, 4):
-        emit_cp_symbols(a, s, stash, kept)
+        emit_cp_symbols(a, s, cp_stash, kept)
 
     a.label("done")
     load(a, MB_JOBS, 1)
@@ -3587,7 +3747,7 @@ def build(m: int, lib: ctypes.CDLL, first: bytes) -> tuple[bytes, bytes, ca.Ceva
         emit_fold(a)
     emit_sub_fine(a, s)
     if m in (2, 4):
-        emit_subs_cp_mrc(a, s)
+        emit_subs_cp_mrc(a, s, t)
     emit_sub_rows(a, s)
     emit_sub_smooth(a, s)
     emit_subs_measure(a)
@@ -3599,18 +3759,20 @@ def build(m: int, lib: ctypes.CDLL, first: bytes) -> tuple[bytes, bytes, ca.Ceva
     base.emit_sub_pick_even(a, "pick", WINDOW, SAMPLES, s.window)
     base.emit_sub_turn(a, "reply_turn", base.REPLY_SYM, base.SYMBOL)
     kern.emit_sub_transpose_vtrans(a)
-    kern.emit_sub_bitrev_stage0(a, 1, "sub_stage0_v1")
-    for v in (1, 2, 4) if m == 4 else (1, 2):
-        for div2 in (False, True):
-            kern.emit_sub_fft_stage(a, v, div2, f"sub_stage_v{v}_{'div2' if div2 else 'nosc'}")
+    kern.emit_sub_r4_stage0_v1(a, True, "sub_r4_stage0_v1_div2")
+    kern.emit_sub_r4_stage2_v1(a, False, "sub_r4_stage2_v1_div2")
+    kern.emit_sub_stage_tw2d_v1(a)
+    kern.emit_sub_fft_stage(a, 2, True, "sub_stage_v2_div2")
     if m == 4:
-        kern.emit_sub_bitrev_stage0(a, 4, "sub_stage0_v4")
-    kern.emit_sub_twiddle_mul(a)
+        kern.emit_sub_r4_stage0_v4(a, True, "sub_r4_stage0_v4_div2")
+        kern.emit_sub_r4_stage2_v4(a, True, "sub_r4_stage2_v4_div4")
+        kern.emit_sub_fft_stage(a, 4, True, "sub_stage_v4_div2")
     kern.emit_sub_stage_tw2d_v2(a)
     kern.emit_sub_r4_stage0_v2(a, True, "sub_r4_stage0_v2_div2")
+    a.label("sub_r4_stage2_v2_div4")                                    # /2: see base.FFT512 (identical to _div2!)
     kern.emit_sub_r4_stage2_v2(a, False, "sub_r4_stage2_v2_div2")
-    kern.emit_sub_r4_stage2_v2(a, False, "sub_r4_stage2_v2_div4")      # /2: see base.FFT512
-    kern.emit_sub_r4_stage2_v2(a, True, "sub_r4_stage2_v2_quarter")
+    if m != 4:
+        kern.emit_sub_r4_stage2_v2(a, True, "sub_r4_stage2_v2_quarter")
     for code, matrix in ldpc.base_matrices().items():
         if code in CODES:
             ldpc.emit_check(a, f"{code}_check", matrix, Pairs.place)
@@ -4008,9 +4170,10 @@ def verify(case: int) -> None:
     print(f"from one program to the other: {there} packets there, {back} back, without the DMA")
 
 
-def verify_cp_mrc(m: int, mcs: int, keep_half1: bool, jammer_db: float = 0.0) -> None:
+def verify_cp_mrc(m: int, mcs: int, keep_mode: int, jammer_db: float = 0.0) -> None:
     """End-to-end CevaSim(strict_timing=True) check of per-subcarrier 4-ant CP-MRC / MMSE-IRC
-    driving the actual C include/fpvos_cp_mrc.h engine across frequency-selective multipath + optional jammer."""
+    driving the actual C include/fpvos_cp_mrc.h engine across frequency-selective multipath + optional jammer.
+    keep_mode: 0 = inline both halves, 1 = inline half 0 + stash half 1 (20 MHz), 2 = stash all 24 syms 3..26 (40 MHz)."""
     lib = c_code()
     boot5, first, a5, words5, _ = base.build()
     boot, image, a, words, _, s, t = build(m, lib, first)
@@ -4170,29 +4333,49 @@ def verify_cp_mrc(m: int, mcs: int, keep_half1: bool, jammer_db: float = 0.0) ->
     sim.load_bytes(cells, source[:table * pairs])
 
     data_pkts, kept_pkts = [], []
-    # Half 0: k = 3..14 in batches of 3 symbols, updating CP weights via pilots after each batch!
-    for k in range(3, 15, 3):
-        at = lead + 8 + s.fft // 32 + k * s.symbol
-        put(at, 2 * s.symbol + s.fft + 4)
-        pk = job(OP_SYMBOLS, ring(at), k | (3 << 8), ring_end, ring_bytes)
-        data_pkts.append(pk / 3)
-        yp = sim.dump_bytes(PILOT_SHM, 4 * 4 * 24 * m)
-        nxt_slot = w_slot ^ 1
-        if lib.cp_shim_follow(k + 2 - 3, yp, w_slots[w_slot], w_slots[nxt_slot]):
-            w_slot, w_gen = nxt_slot, w_gen + 1
-            sim.load_bytes(WBUF_SHM[w_slot], bytes(w_slots[w_slot]))
-            sim.write_u32(CP_W_ADDR, WBUF_SHM[w_slot])
-            sim.write_u32(CP_W_GEN, w_gen)
-
-    if keep_half1:
-        # Stash combined Z[15..26] into STASH before half 0 LDPC, then wipe ring to prove ring-independence!
-        for k in range(15, 27, 4):
+    if keep_mode == 2:
+        # 40 MHz mode: drain ALL 24 data symbols Z[3..26] into CP_STASH (0x731C0000) with CP pilot tracking,
+        # then wipe the entire 4-ant ring to prove 100% ring-independence before Half 0 + Half 1 data_eq + LDPC!
+        for k in range(3, 27, 4):
             at = lead + 8 + s.fft // 32 + k * s.symbol
             put(at, 3 * s.symbol + s.fft + 4)
             pk = job(OP_SYMBOLS, ring(at), k | (4 << 8) | (1 << 16), ring_end, ring_bytes)
             kept_pkts.append(pk / 4)
+            yp = sim.dump_bytes(PILOT_SHM, 4 * 4 * 24 * m)
+            nxt_slot = w_slot ^ 1
+            if lib.cp_shim_follow(k + 3 - 3, yp, w_slots[w_slot], w_slots[nxt_slot]):
+                w_slot, w_gen = nxt_slot, w_gen + 1
+                sim.load_bytes(WBUF_SHM[w_slot], bytes(w_slots[w_slot]))
+                sim.write_u32(CP_W_ADDR, WBUF_SHM[w_slot])
+                sim.write_u32(CP_W_GEN, w_gen)
         for lane in range(4):
             sim.load_bytes(RING + lane * STRIDE, bytes(STRIDE))
+        for k in range(3, 15, 4):
+            job(OP_SYMBOLS, 0, k | (4 << 8) | (2 << 16), ring_end, ring_bytes)
+    else:
+        # Half 0: k = 3..14 in batches of 3 symbols, updating CP weights via pilots after each batch!
+        for k in range(3, 15, 3):
+            at = lead + 8 + s.fft // 32 + k * s.symbol
+            put(at, 2 * s.symbol + s.fft + 4)
+            pk = job(OP_SYMBOLS, ring(at), k | (3 << 8), ring_end, ring_bytes)
+            data_pkts.append(pk / 3)
+            yp = sim.dump_bytes(PILOT_SHM, 4 * 4 * 24 * m)
+            nxt_slot = w_slot ^ 1
+            if lib.cp_shim_follow(k + 2 - 3, yp, w_slots[w_slot], w_slots[nxt_slot]):
+                w_slot, w_gen = nxt_slot, w_gen + 1
+                sim.load_bytes(WBUF_SHM[w_slot], bytes(w_slots[w_slot]))
+                sim.write_u32(CP_W_ADDR, WBUF_SHM[w_slot])
+                sim.write_u32(CP_W_GEN, w_gen)
+
+        if keep_mode == 1:
+            # Stash combined Z[15..26] into CP_STASH before half 0 LDPC, then wipe ring!
+            for k in range(15, 27, 4):
+                at = lead + 8 + s.fft // 32 + k * s.symbol
+                put(at, 3 * s.symbol + s.fft + 4)
+                pk = job(OP_SYMBOLS, ring(at), k | (4 << 8) | (1 << 16), ring_end, ring_bytes)
+                kept_pkts.append(pk / 4)
+            for lane in range(4):
+                sim.load_bytes(RING + lane * STRIDE, bytes(STRIDE))
 
     # Decode half 0
     passes = 96 if m == 4 else 48
@@ -4201,8 +4384,8 @@ def verify_cp_mrc(m: int, mcs: int, keep_half1: bool, jammer_db: float = 0.0) ->
     fails0 = [sim.read_u32(HEAD + 4 * (D["H_FAILS"] + p)) & 0xFFFF0FFF for p in range(pairs)]
     assert all(f == 0 for f in fails0), f"half 0 LDPC fails: {fails0}"
 
-    # Half 1: either from STASH (KEEP==2) or straight from ring!
-    if keep_half1:
+    # Half 1: either from CP_STASH (KEEP==2) or straight from ring!
+    if keep_mode >= 1:
         for k in range(15, 27, 4):
             job(OP_SYMBOLS, 0, k | (4 << 8) | (2 << 16), ring_end, ring_bytes)
     else:
@@ -4223,8 +4406,9 @@ def verify_cp_mrc(m: int, mcs: int, keep_half1: bool, jammer_db: float = 0.0) ->
         job(OP_PAIRS, cells + table * p, p | min(2, pairs - p) << 8, out_shm + 64 * vecs * p, passes, info_shm if p + 2 >= pairs else 0)
     fails1 = [sim.read_u32(HEAD + 4 * (D["H_FAILS"] + p)) & 0xFFFF0FFF for p in range(pairs)]
     assert all(f == 0 for f in fails1), f"half 1 LDPC fails: {fails1}"
-    print(f"cp_mrc m={m} MCS={mcs} keep={int(keep_half1)} jammer={jammer_db:+.0f}dB: 0 fails (irc={irc_act.value}), "
-          f"hdr={hdr_pkts/3/832:.1f} us/sym, data={max(data_pkts)/832:.1f} us/sym"
+    print(f"cp_mrc m={m} MCS={mcs} keep={keep_mode} jammer={jammer_db:+.0f}dB: 0 fails (irc={irc_act.value}), "
+          f"hdr={hdr_pkts/3/832:.1f} us/sym"
+          + (f", data={max(data_pkts)/832:.1f} us/sym" if data_pkts else "")
           + (f", stash={max(kept_pkts)/832:.1f} us/sym" if kept_pkts else ""))
 
 
@@ -4236,9 +4420,10 @@ def main() -> int:
     ap.add_argument("--cp-mrc", action="store_true", help="run CP-MRC/IRC CevaSim checks only")
     args = ap.parse_args()
     if args.cp_mrc:
-        verify_cp_mrc(2, 8, False, 0.0)
-        verify_cp_mrc(4, 8, True, 12.0)
-        verify_cp_mrc(4, 10, False, 0.0)
+        verify_cp_mrc(2, 8, 0, 0.0)
+        verify_cp_mrc(4, 8, 1, 12.0)
+        verify_cp_mrc(4, 8, 2, 12.0)
+        verify_cp_mrc(4, 10, 2, 0.0)
         return 0
     if args.case is not None:
         verify(args.case)

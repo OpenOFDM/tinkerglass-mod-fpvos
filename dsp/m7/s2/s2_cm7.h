@@ -196,13 +196,16 @@ static inline void s2_ap_mpu_init_fpvos(void)
 }
 
 /*
- * MPU + WB-WA L1 D-Cache setup for standalone fpvOS CP (416 MHz Cortex-M7):
- *   - Local ITCM/DTCM (0x00000000 / 0x20000000): 0-wait-state TCMs (uncached control block @ 0x20000100)
- *   - Full SHARERAM 0x73000000 (4 MiB): non-cacheable default
- *   - R11: CP MRC/IRC SHARERAM window 0x73180000 (256 KiB): WB-WA cacheable (explicit invalidate/clean)
+ * MPU setup for standalone fpvOS CP (416 MHz Cortex-M7):
+ *   - Local ITCM/DTCM (0x00000000 / 0x20000000): 0-wait-state TCMs (all hot working state
+ *     and uncached control block @ 0x20000100 live directly in 440 KiB DTCM)
+ *   - Full SHARERAM 0x73000000 (4 MiB): Normal Non-Cacheable RW/XN (Cortex-M7 write-combining
+ *     bursts for sequential W_BUF stores with zero RFO thrashing, zero 8x strided Y_HEAD
+ *     cache-line overfetch, and zero DCIMVAC/DCCMVAC maintenance loops).
  */
 static inline void s2_cp_mpu_init_fpvos(uint32_t mrc_shm_base)
 {
+    (void)mrc_shm_base;
     cm7_dsb();
     S2_REG32(CM7_MPU_CTRL) = 0u;
 
@@ -213,15 +216,13 @@ static inline void s2_cp_mpu_init_fpvos(uint32_t mrc_shm_base)
     cm7_mpu_set_region(7u,  0x72000000u, CM7_RASR_SIZE_512K, CM7_RASR_ATTR_RAM_RW_XN);
     cm7_mpu_set_region(8u,  0x73000000u, CM7_RASR_SIZE_4M,   CM7_RASR_ATTR_RAM_RW_XN);
     cm7_mpu_set_region(9u,  0xe0000000u, CM7_RASR_SIZE_1M,   CM7_RASR_ATTR_PPB_RW_XN);
-    cm7_mpu_set_region(11u, mrc_shm_base, CM7_RASR_SIZE_256K, CM7_RASR_ATTR_WBWA_RW_XN);
 
     for (uint32_t r = 4u; r < 7u; r++) {
         S2_REG32(CM7_MPU_RNR)  = r;
         S2_REG32(CM7_MPU_RBAR) = 0u;
         S2_REG32(CM7_MPU_RASR) = 0u;
     }
-    S2_REG32(CM7_MPU_RNR) = 10u; S2_REG32(CM7_MPU_RBAR) = 0u; S2_REG32(CM7_MPU_RASR) = 0u;
-    for (uint32_t r = 12u; r < 16u; r++) {
+    for (uint32_t r = 10u; r < 16u; r++) {
         S2_REG32(CM7_MPU_RNR)  = r;
         S2_REG32(CM7_MPU_RBAR) = 0u;
         S2_REG32(CM7_MPU_RASR) = 0u;
@@ -230,7 +231,6 @@ static inline void s2_cp_mpu_init_fpvos(uint32_t mrc_shm_base)
     S2_REG32(CM7_MPU_CTRL) = CM7_MPU_ENABLE | CM7_MPU_PRIVDEFENA;
     cm7_dsb();
     cm7_isb();
-    cm7_dcache_enable();
 }
 
 #endif /* S2_CM7_H */

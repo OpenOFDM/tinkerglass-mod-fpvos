@@ -1890,6 +1890,7 @@ static uint32_t burst_mask(void) { return g_b.ants == 4u ? 0x0fu : 0x03u; }
  * lost in 2 minutes). So the DSP only keeps the second half's samples, turned and added up, as they come, corrects the first half
  * and goes on from what it kept. */
 static uint32_t burst_keeps(void) { return g_b.ants == 4u && g_b.ring < FPVOS_WIDE_SYMS * g_b.t.s.symbol; }
+static uint32_t burst_keeps_all(void) { return g_b.cp_mrc && g_burst_mhz == 40u; }
 static void burst_measure(uint32_t x) {
     g_b.x = x & ~7u;
     burst_job(BURST_MEASURE, 1u, burst_ring(g_b.x), 0u, IQ_RING_BASE + burst_bytes(), burst_bytes());
@@ -2067,15 +2068,15 @@ static uint32_t burst_captures(void) {
     return (g_b.ants == 4u) == (mb->door2_en != 0u);
 }
 
-/* Enable per-subcarrier 4-ant CP MRC/IRC at 10 and 20 MHz (4.0 ms / 2.0 ms 4-ant ring).
- * At 40 MHz the 4-ant DOOR2 ring is 1.0 ms while 4x 2048-pt FFTs + MRC4 take ~92 us/sym
- * (1.1 ms for half 0 alone), so 40 MHz hands off seamlessly to 4-ant wideband combining. */
+/* Enable per-subcarrier 4-ant CP MRC/IRC across 10, 20, and 40 MHz.
+ * At 40 MHz (1.0 ms 4-ant DOOR2 ring) all 24 data symbols Z[3..26] are combined and
+ * stashed to cp_mrc_stash_base (0x731C0000) before Half 0 / Half 1 data_eq + LDPC. */
 static void burst_cp_mrc_set(uint32_t mhz) {
     if (g_b.cp_pil_busy) {
         (void)cp_wait_ack(g_b.cp_seq, CP_MRC_TIMEOUT_BB);
         g_b.cp_pil_busy = 0u;
     }
-    g_b.cp_mrc = (g_b.ants == 4u && (mhz == 10u || mhz == 20u) &&
+    g_b.cp_mrc = (g_b.ants == 4u && (mhz == 10u || mhz == 20u || mhz == 40u) &&
                   (g_b.t.s.m == 2u || g_b.t.s.m == 4u) &&
                   cp_mrc_alive() && !(g_bench & FPVOS_RXGAIN_NO_CP_MRC)) ? 1u : 0u;
     if (g_b.cp_mrc) {
@@ -2517,8 +2518,10 @@ static uint32_t burst_step(void) {
         }
         if (g_b.kk == FPVOS_WIDE_SYMS) {
             g_b.keep = 2u;
-            g_b.half = g_b.pair = 0u;
-            g_b.state = BURST_PAIRS;
+            if (g_b.k == 15u) {
+                g_b.half = g_b.pair = 0u;
+                g_b.state = BURST_PAIRS;
+            }
         }
     } else if (was == BURST_WINDOWS) {
         cp_sync_weights();
@@ -2579,6 +2582,10 @@ static uint32_t burst_step(void) {
                 burst_anchor();
                 g_b.anchored = 1u;
                 g_b.aside = 0u;
+            }
+            if (g_b.state == BURST_SYMBOLS && burst_keeps_all()) {
+                g_b.keep = 1u;
+                g_b.kk = 3u;
             }
         } else if (g_b.k == 15u && !g_b.keep && burst_keeps()) {
             g_b.keep = 1u;
@@ -2661,13 +2668,14 @@ static uint32_t burst_step(void) {
     }
     case BURST_SYMBOLS: {
         if (g_b.keep == 2u) { /* they are out of the ring */
-            g_b.count = FPVOS_WIDE_SYMS - g_b.k < 4u ? FPVOS_WIDE_SYMS - g_b.k : 4u;
+            const uint32_t end = g_b.k < 15u ? 15u : FPVOS_WIDE_SYMS;
+            g_b.count = end - g_b.k < 4u ? end - g_b.k : 4u;
             burst_job(BURST_WINDOWS, 2u, 0u, fpvos_burst_windows(g_b.k, g_b.count) | FPVOS_BURST_KEPT, IQ_RING_BASE + burst_bytes(), burst_bytes());
             return 0u;
         }
         const uint32_t k = g_b.keep ? g_b.kk : g_b.k;
         const uint32_t first = fpvos_wide_window(t, k);
-        const uint32_t most = k < 3u ? 3u - k : k < 15u ? 15u - k : FPVOS_WIDE_SYMS - k;
+        const uint32_t most = g_b.keep ? (FPVOS_WIDE_SYMS - k) : (k < 3u ? 3u - k : k < 15u ? 15u - k : FPVOS_WIDE_SYMS - k);
         if (burst_from(burst_now(), first) > (int32_t)(g_b.ring - 1024u - 4u * t->s.symbol)) { /* the ring has gone over them */
             g_b.overruns++;
             burst_next(0);

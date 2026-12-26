@@ -59,7 +59,20 @@ static void cp_copy32(void *dst_p, const void *src_p, uint32_t nbytes)
 static void pack_power_dup(uint32_t base, const int16_t *pwr16, uint32_t tones)
 {
     uint32_t *dst = (uint32_t *)(uintptr_t)(base + FPVOS_CP_W_POWER_OFF);
-    for (uint32_t k = 0u; k < tones; k++) {
+    uint32_t k = 0u;
+    for (; k + 7u < tones; k += 8u) {
+        uint32_t w0 = (uint32_t)(uint16_t)pwr16[k + 0u]; w0 |= w0 << 16;
+        uint32_t w1 = (uint32_t)(uint16_t)pwr16[k + 1u]; w1 |= w1 << 16;
+        uint32_t w2 = (uint32_t)(uint16_t)pwr16[k + 2u]; w2 |= w2 << 16;
+        uint32_t w3 = (uint32_t)(uint16_t)pwr16[k + 3u]; w3 |= w3 << 16;
+        uint32_t w4 = (uint32_t)(uint16_t)pwr16[k + 4u]; w4 |= w4 << 16;
+        uint32_t w5 = (uint32_t)(uint16_t)pwr16[k + 5u]; w5 |= w5 << 16;
+        uint32_t w6 = (uint32_t)(uint16_t)pwr16[k + 6u]; w6 |= w6 << 16;
+        uint32_t w7 = (uint32_t)(uint16_t)pwr16[k + 7u]; w7 |= w7 << 16;
+        uint32_t buf[8] = { w0, w1, w2, w3, w4, w5, w6, w7 };
+        cp_copy32(dst + k, buf, 32u);
+    }
+    for (; k < tones; k++) {
         uint32_t v = (uint32_t)(uint16_t)pwr16[k];
         dst[k] = v | (v << 16);
     }
@@ -76,7 +89,7 @@ static void publish_wbuf(uint32_t w_base, uint32_t ants, uint32_t tones)
         for (uint32_t k = 0u; k < tones; k++) dst[k] = 0u;
     }
     pack_power_dup(w_base, g_pwr16, tones);
-    cm7_dcache_clean_range(w_base, FPVOS_CP_W_SLOT_BYTES);
+    cm7_dsb();
 }
 
 __attribute__((noreturn))
@@ -181,10 +194,10 @@ static void handle_header(uint32_t flags)
         quiet.x[k][1] = g_ctrl.req_quiet.x[k][1];
     }
 
-    /* Invalidate D-Cache over Y_HEAD written by CEVA-XC DDMA_OUT; fpvos_cp_mrc_header reads
-     * each SHARERAM row sequentially once while applying LEAD[0..2] into 0-wait-state DTCM. */
+    /* SHARERAM is mapped Normal Non-Cacheable so strided Y_HEAD reads incur zero cache-line
+     * overfetch and sparse SAID writes + 32B-burst W_BUF writes need zero DCIMVAC/DCCMVAC loops. */
     const uint32_t t0 = cm7_cycles();
-    cm7_dcache_invalidate_range(y_addr, head_bytes);
+    cm7_dsb();
 
     const fpvos_cp_ci16 *y_head[3][FPVOS_CP_MRC_MAX_ANTS];
     for (uint32_t s = 0u; s < 3u; s++) {
@@ -202,7 +215,6 @@ static void handle_header(uint32_t flags)
     fpvos_cp_ci16 *w_local[FPVOS_CP_MRC_MAX_ANTS];
     for (uint32_t a = 0u; a < FPVOS_CP_MRC_MAX_ANTS; a++) w_local[a] = g_mrc.w_local[a];
 
-    fpvos_cp_ci16 *said_local[3] = { g_mrc.scratch_said[0], g_mrc.scratch_said[1], g_mrc.scratch_said[2] };
     int write_said = (said_addr != 0u && shm_range_ok(said_addr, said_bytes));
 
     uint32_t said_mask = 0u;
@@ -210,20 +222,22 @@ static void handle_header(uint32_t flags)
     if (flags & FPVOS_CP_F_NEED_HALF)    said_mask |= FPVOS_CP_SAID_HALF;
     if (flags & FPVOS_CP_F_NEED_SAYS)    said_mask |= FPVOS_CP_SAID_SAYS;
 
+    /* Write sparse SAID tones directly to SHARERAM (skips 20.7 KiB bulk copy when ants==4). */
+    fpvos_cp_ci16 *said_dst[3];
+    for (uint32_t s = 0u; s < 3u; s++) {
+        said_dst[s] = (write_said && said_mask != 0u)
+                    ? (fpvos_cp_ci16 *)(uintptr_t)(said_addr + s * row_bytes)
+                    : g_mrc.scratch_said[s];
+    }
+
     struct fpvos_cp_header_out hout;
     fpvos_cp_mrc_header_ex(&g_mrc, y_head, lead, &quiet, ants, clip_mask,
                            (flags & FPVOS_CP_F_IRC) ? 1 : 0,
                            signs_hint, rates_mask, said_mask, w_local, g_pwr16,
-                           said_local, &hout);
+                           said_dst, &hout);
 
-    /* Burst-copy finished W_BUF[0] and SAID sequentially to SHARERAM once, then clean D-Cache. */
+    /* Burst-copy finished W_BUF[0] sequentially to SHARERAM (32B STMIA bursts + DSB). */
     publish_wbuf(w_addr0, ants, tones);
-    if (write_said && said_mask != 0u) {
-        for (uint32_t s = 0u; s < 3u; s++) {
-            cp_copy32((void *)(uintptr_t)(said_addr + s * row_bytes), g_mrc.scratch_said[s], row_bytes);
-        }
-        cm7_dcache_clean_range(said_addr, said_bytes);
-    }
     const uint32_t cyc = (uint32_t)(cm7_cycles() - t0);
 
     g_mrc.cur_slot         = slot;
@@ -269,7 +283,7 @@ static void handle_pilots(uint32_t flags)
     }
 
     const uint32_t t0 = cm7_cycles();
-    cm7_dcache_invalidate_range(p_addr, p_bytes);
+    cm7_dsb();
 
     fpvos_cp_ci16 y_pil_local[FPVOS_CP_MRC_MAX_ANTS][FPVOS_CP_MRC_MAX_PILOTS];
     const fpvos_cp_ci16 *y_pil[FPVOS_CP_MRC_MAX_ANTS];
