@@ -274,6 +274,32 @@ static void test_txdfe_flush_rfc_and_safety(void) {
     CHECK(fpvos_l1c_comb_cov_power(88 * 8380418) == FPVOS_L1C_RX_POWER_MAX);
     CHECK(fpvos_l1c_comb_cov_power(0x7fffffff) == FPVOS_L1C_RX_POWER_MAX);
 
+    /* External FEM LNA bypass hysteresis, Bank 1 RX GPIO map, and amt.bin trim compensation */
+    CHECK(fpvos_l1c_fem_lna_step(1u, 22u) == 1u);
+    CHECK(fpvos_l1c_fem_lna_step(1u, 23u) == 0u); /* <= -1 dB -> bypass ON */
+    CHECK(fpvos_l1c_fem_lna_step(0u, 20u) == 0u); /* hysteresis holds bypass */
+    CHECK(fpvos_l1c_fem_lna_step(0u, 19u) == 0u);
+    CHECK(fpvos_l1c_fem_lna_step(0u, 18u) == 1u); /* >= +9 dB -> LNA back ON */
+    CHECK(fpvos_l1c_fem_b1_rx(0x0fu, 0x0fu) == 0x4bu); /* all 4 LNAs ON */
+    CHECK(fpvos_l1c_fem_b1_rx(0x0fu, 0x00u) == 0xd8u); /* all 4 LNAs bypassed */
+    CHECK(fpvos_l1c_fem_b1_rx(0x0fu, 0x0bu) == 0x5bu); /* ANT2 bypassed only */
+    CHECK(fpvos_l1c_fem_b1_rx(0x0fu, 0x07u) == 0xcbu); /* ANT3 bypassed only */
+    CHECK(fpvos_l1c_vstep_to_lut(23u, 0, 1u) == 23u);
+    CHECK(fpvos_l1c_vstep_to_lut(23u, 0, 0u) == 14u); /* +18 dB (-9 step) comp */
+    CHECK(fpvos_l1c_vstep_to_lut(23u, -2, 0u) == 12u); /* amt.bin trim + bypass comp */
+    CHECK(fpvos_l1c_vstep_to_lut(43u, 0, 0u) == 34u);
+    CHECK(fpvos_l1c_vstep_to_lut(0u, -5, 1u) == 0u);
+    /* Cold-switching RFC descriptor preserves per-antenna FEM bypass across TX and passes safety check */
+    uint32_t byp_desc[32];
+    memcpy(byp_desc, prog.desc_words, prog.desc_count * 4u);
+    fpvos_l1c_rfc_patch_fem_rx(byp_desc, prog.desc_count, 0xd8u);
+    CHECK(fpvos_l1c_tx_safety_check_ex(solved_spi, prog.spi_count, byp_desc, prog.desc_count, b_ticks, 0x55u) == 1);
+    int saw_byp_rx = 0;
+    for (uint32_t i = 0u; i < prog.desc_count; i++) {
+        if ((byp_desc[i] >> 24) == 0x29u && ((byp_desc[i] >> 16) & 0xffu) == 0xd8u) saw_byp_rx = 1;
+    }
+    CHECK(saw_byp_rx == 1);
+
     /* TXDFE2 64-tap raised-cosine ramp LUT: monotonic 0x7ff -> 0x000, symmetric */
     CHECK(fpvos_l1c_tx_ramp_tap(0u) == 0x7ffu);
     CHECK(fpvos_l1c_tx_ramp_tap(63u) == 0u);

@@ -76,18 +76,52 @@ static uint32_t g_rx_door2_wr0;
 static int      g_rx_timer_started;
 static void rxdfe_stop(void);
 
+/* Symbolic Sparrow2 RXDFE 40-word descriptor bitfields (matching docs/SPARROW2_RXDFE.md). */
+#define RXDFE_D0_SEG(cp0, fft_log2, cp1) (((uint32_t)(cp1) << 17) | ((uint32_t)(fft_log2) << 13) | (uint32_t)(cp0))
+#define RXDFE_D1_SYMS(n_syms)            (0x10000000u | ((uint32_t)(n_syms) << 16))
+#define RXDFE_D6_WIDE_BASE               (0x2a800000u | (3u << 20) /* IQMC byp */ | (0x1f80u << 6) /* /8 HBF */ | 0x09u /* ChFIR byp */)
+#define RXDFE_D7_SHIFTS(dcoc, s3, s2, s1, s0) \
+    (((uint32_t)(dcoc) << 28) | ((uint32_t)(s3) << 24) | ((uint32_t)(s2) << 20) | ((uint32_t)(s1) << 16) | ((uint32_t)(s0) << 12) | 0x00cu)
+#define RXDFE_D12_IQMC_NEUTRAL           ((0x5a8u << 5) | 4u)  /* sqrt2 scale 1448, shift 4, phase 0 */
+#define RXDFE_D13_IQMC_Q_UNITY           (0x80000000u | 0x0800u)
+#define RXDFE_D17_AGC_CFG                (0x00117001u)         /* agc_en=1, sh=14, div=2, win=8 */
+#define RXDFE_D19_Q10_UNITY_HI           (0x04000000u)
+#define RXDFE_D20_Q10_UNITY_PAIR         (0x04000400u)
+#define RXDFE_D24_OUT_SHIFTS(a, b, c)    (0x80000000u | ((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8))
+
 static const uint32_t k_rxdfe_template[RXDFE_DESC_WORDS] = {
-    0x0140e090u, 0x100e0000u, 0x00000000u, 0x00000000u,
-    0x00000000u, 0x00000000u, 0x2ab79f89u, 0xe146900cu,
-    0xc013c410u, 0xf0000000u, 0x01ff0000u, 0x00000000u,
-    0x0000b504u, 0x80000800u, 0xa0000000u, 0x56000000u,
-    0x00000000u, 0x00117001u, 0x00800000u, 0x04000000u,
-    0x04000400u, 0x04000000u, 0x04000400u, 0x10000000u,
-    0x88080800u, 0x3a000000u, 0x00004780u, 0x03c656c5u,
-    0x06b36424u, 0x00000000u, 0x00000000u, 0x00000000u,
-    0x2497b425u, 0x8d100000u, 0x80000400u, 0x0000000fu,
-    0x00000000u, 0x13001d0bu, 0x00010136u, 0x78000000u,
+    RXDFE_D0_SEG(144u, 7u, 160u),        /* d[0]:  2048-pt FFT, CP0=144, CP1=160 */
+    RXDFE_D1_SYMS(14u),                  /* d[1]:  14 symbols/subframe */
+    0x00000000u, 0x00000000u,            /* d[2..3]: seg 1 unused */
+    0x00000000u, 0x00000000u,            /* d[4..5]: seg 2 / Door2 chain */
+    0x2ab79f89u,                         /* d[6]:  HBF /8, NCO on, IQMC byp, HW DCOC on */
+    RXDFE_D7_SHIFTS(0xeu, 1u, 4u, 6u, 9u), /* d[7]: stage right-shifts + HW DCOC enable */
+    0xc013c410u, 0xf0000000u,            /* d[8..9]: capture window len & DCOC/AGC log2 win */
+    0x01ff0000u, 0x00000000u,            /* d[10..11]: 4-tap fractional delay neutral */
+    RXDFE_D12_IQMC_NEUTRAL,              /* d[12]: HW IQMC neutral scale & phase=0 */
+    RXDFE_D13_IQMC_Q_UNITY,              /* d[13]: HW IQMC Q gain=1.0, dc_cross=0 */
+    0xa0000000u, 0x56000000u,            /* d[14..15]: stock RXDFE timing/threshold defaults */
+    0x00000000u,                         /* d[16] */
+    RXDFE_D17_AGC_CFG, 0x00800000u,      /* d[17..18]: digital AGC cfg & ref */
+    RXDFE_D19_Q10_UNITY_HI, RXDFE_D20_Q10_UNITY_PAIR, /* d[19..20]: Q10 digital gain = 1.0 */
+    RXDFE_D19_Q10_UNITY_HI, RXDFE_D20_Q10_UNITY_PAIR, /* d[21..22]: Q10 digital gain = 1.0 */
+    0x10000000u,                         /* d[23] */
+    RXDFE_D24_OUT_SHIFTS(8u, 8u, 8u),    /* d[24]: output right-shifts */
+    0x3a000000u,                         /* d[25]: digital clipper disabled */
+    0x00004780u, 0x03c656c5u, 0x06b36424u, /* d[26..28]: 3x spur notch filters (disabled) */
+    0x00000000u, 0x00000000u, 0x00000000u, /* d[29..31]: NCO step, init phase */
+    FPVOS_L1C_RESAMP_27M0,               /* d[32]: fractional resampler step (overwritten) */
+    0x8d100000u,                         /* d[33]: resampler output log2 shift = 13 */
+    0x80000400u,                         /* d[34]: d[34][19:16] saturating shift (overwritten) */
+    0x0000000fu,                         /* d[35]: decimation/pack factor (overwritten) */
+    0x00000000u,                         /* d[36] */
+    0x13001d0bu, 0x00010136u,            /* d[37..38]: DMA/FIFO burst thresholds */
+    0x78000000u,                         /* d[39]: DUMP_DMA tap/width/seq (overwritten) */
 };
+_Static_assert(RXDFE_D0_SEG(144u, 7u, 160u) == 0x0140e090u, "d0 template");
+_Static_assert(RXDFE_D7_SHIFTS(0xeu, 1u, 4u, 6u, 9u) == 0xe146900cu, "d7 template");
+_Static_assert(RXDFE_D12_IQMC_NEUTRAL == 0x0000b504u, "d12 template");
+_Static_assert(RXDFE_D24_OUT_SHIFTS(8u, 8u, 8u) == 0x88080800u, "d24 template");
 
 static inline uint32_t rxdfe_lane_base(unsigned lane)
 {
@@ -278,8 +312,8 @@ static void rxdfe_fire_start_seq(uint32_t ant_mask)
     S2_REG32(MDM_SEQ0_CTRL + 0x14u) = 0u;
     S2_REG32(MDM_CLK_BASE + 0x04u) &= ~1u;
 
-    /* Goggles 3 Band-4 all-RX FEM Bank 1 = 0x4b (bits 0,1,3,6 = ANT0..3 RX LNA; zero TX PA bits!). */
-    uint32_t fem_b1 = 0x4bu, fem_b2 = 0u;
+    /* Preserve live per-antenna FEM LNA bypass state from rfic.c (0x4b all-ON .. 0xd8 all-bypass; zero TX PA bits!). */
+    uint32_t fem_b1 = g_fem_rx_b1 ? g_fem_rx_b1 : 0x4bu, fem_b2 = 0u;
     if (ant_mask & 0x03u) fem_b2 |= 0x02u;
     if (ant_mask & 0x0cu) fem_b2 |= 0x01u;
 

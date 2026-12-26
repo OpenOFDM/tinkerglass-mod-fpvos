@@ -42,10 +42,28 @@ static uint32_t g_port_rc_valid;
 static int8_t   g_rx_gain_trim[4];
 static uint8_t  g_gain_idx[4];
 static uint8_t  g_gain_byte[4];
+static uint8_t  g_fem_lna_on[4];
+static uint32_t g_fem_active_mask;
 static uint8_t  g_dcoc_cal[4][4];
 static uint32_t g_dcoc_valid_mask;
 static uint32_t g_fem_rx_b1;
 static uint32_t g_fem_rx_b2;
+
+static void rfic_init_fem_defaults(void)
+{
+    for (uint32_t a = 0u; a < 4u; a++) g_fem_lna_on[a] = 1u;
+    g_fem_active_mask = 0x0fu;
+    g_fem_rx_b1 = 0x4bu;
+}
+
+static uint32_t rfic_fem_lna_mask(void)
+{
+    uint32_t m = 0u;
+    for (uint32_t a = 0u; a < 4u; a++) {
+        if (g_fem_lna_on[a]) m |= (1u << a);
+    }
+    return m;
+}
 
 /* Forward declarations into rxdfe.c for closed-loop DCOC calibration. */
 static void rxdfe_set_dcoc_bypass(int bypass);
@@ -560,17 +578,18 @@ static enum fpvos_l1c_status rfic_tune_port(uint32_t port, uint32_t pair_mask, i
         }
     }
 
-    /* 3. RX gain & chain enable (only enabled antennas turned on). */
+    /* 3. RX gain (virtual step + amt.bin trim + FEM LNA bypass comp) & chain enable. */
     for (uint32_t ch = 0u; ch < 2u; ch++) {
         uint32_t ant = port * 2u + ch;
         uint8_t gain_reg = ch ? 0x2du : 0x25u;
         uint8_t en_reg   = ch ? 0x28u : 0x20u;
         uint8_t strb_reg = ch ? 0x29u : 0x21u;
         if (pair_mask & (1u << ch)) {
-            uint8_t idx = step_pair[ch];
-            if (idx >= FPVOS_L1C_GAIN_STEPS) idx = FPVOS_L1C_GAIN_STEPS - 1u;
-            uint8_t gb = fpvos_l1c_gain_lut_byte(idx);
-            g_gain_idx[ant]  = idx;
+            uint8_t vstep = step_pair[ch];
+            if (vstep >= FPVOS_L1C_GAIN_STEPS) vstep = FPVOS_L1C_GAIN_STEPS - 1u;
+            uint8_t lut_idx = fpvos_l1c_vstep_to_lut(vstep, (int32_t)g_rx_gain_trim[ant], g_fem_lna_on[ant]);
+            uint8_t gb = fpvos_l1c_gain_lut_byte(lut_idx);
+            g_gain_idx[ant]  = vstep;
             g_gain_byte[ant] = gb;
             if (!rfic_spi_write(&spi, gain_reg, gb) ||
                 !rfic_spi_write(&spi, en_reg, 0x01u) ||
@@ -636,8 +655,15 @@ static enum fpvos_l1c_status rfic_start_band4(uint32_t ant_mask, uint32_t nf,
     uint32_t mask = ant_mask & 0x0fu;
     if (mask == 0u) return FPVOS_L1C_BAD_ARG;
 
-    /* Compute external 5.8 GHz FEM RX LNA GPIOs (Goggles 3 Band-4 all-RX = 0x4b; zero TX PA bits!). */
-    uint32_t b1 = 0x4bu, b2 = 0u;
+    /* Compute external 5.8 GHz FEM RX LNA GPIOs (stock G3 Band 4: 0x4b all-ON, per-ant bypass up to 0xd8; zero TX PA bits). */
+    g_fem_active_mask = mask;
+    for (uint32_t a = 0u; a < 4u; a++) {
+        if (mask & (1u << a)) {
+            g_fem_lna_on[a] = fpvos_l1c_fem_lna_step(g_fem_lna_on[a], steps[a]);
+        }
+    }
+    uint32_t b1 = fpvos_l1c_fem_b1_rx(0x0fu, rfic_fem_lna_mask());
+    uint32_t b2 = 0u;
     if (mask & 0x03u) b2 |= 0x02u;
     if (mask & 0x0cu) b2 |= 0x01u;
     g_fem_rx_b1 = b1;
@@ -670,16 +696,27 @@ static enum fpvos_l1c_status rfic_start_band4(uint32_t ant_mask, uint32_t nf,
 static enum fpvos_l1c_status rfic_set_gain_steps(uint32_t ant_mask, const uint8_t steps[4])
 {
     if ((S2_REG32(AFE_LOCK_REG) & 1u) == 0u) return FPVOS_L1C_CLK_UNLOCKED;
+    int fem_changed = 0;
     for (uint32_t port = 0u; port < 2u; port++) {
         uint32_t pm = (ant_mask >> (port * 2u)) & 0x03u;
         if (!pm) continue;
         uint32_t dirty = 0u;
+        uint8_t new_gb[2] = { 0u, 0u };
+        uint8_t new_vs[2] = { 0u, 0u };
         for (uint32_t ch = 0u; ch < 2u; ch++) {
             if (!(pm & (1u << ch))) continue;
             uint32_t ant = port * 2u + ch;
             uint32_t s = steps[ant];
             if (s >= FPVOS_L1C_GAIN_STEPS) s = FPVOS_L1C_GAIN_STEPS - 1u;
-            uint8_t gb = fpvos_l1c_gain_lut_byte(s);
+            uint8_t next_lna = fpvos_l1c_fem_lna_step(g_fem_lna_on[ant], s);
+            if (next_lna != g_fem_lna_on[ant]) {
+                g_fem_lna_on[ant] = next_lna;
+                fem_changed = 1;
+            }
+            uint8_t lut_idx = fpvos_l1c_vstep_to_lut(s, (int32_t)g_rx_gain_trim[ant], g_fem_lna_on[ant]);
+            uint8_t gb = fpvos_l1c_gain_lut_byte(lut_idx);
+            new_vs[ch] = (uint8_t)s;
+            new_gb[ch] = gb;
             if (g_gain_idx[ant] != (uint8_t)s || g_gain_byte[ant] != gb) dirty |= (1u << ch);
         }
         if (!dirty) continue;
@@ -688,17 +725,19 @@ static enum fpvos_l1c_status rfic_set_gain_steps(uint32_t ant_mask, const uint8_
         for (uint32_t ch = 0u; ch < 2u; ch++) {
             if (!(dirty & (1u << ch))) continue;
             uint32_t ant = port * 2u + ch;
-            uint32_t s = steps[ant];
-            if (s >= FPVOS_L1C_GAIN_STEPS) s = FPVOS_L1C_GAIN_STEPS - 1u;
-            uint8_t gb = fpvos_l1c_gain_lut_byte(s);
             uint8_t gain_reg = ch ? 0x2du : 0x25u;
             uint8_t strb_reg = ch ? 0x29u : 0x21u;
-            if (!rfic_spi_write(&spi, gain_reg, gb) ||
+            if (!rfic_spi_write(&spi, gain_reg, new_gb[ch]) ||
                 !rfic_spi_write(&spi, strb_reg, 0x7du) ||
                 !rfic_spi_write(&spi, strb_reg, 0x7cu)) return FPVOS_L1C_TIMEOUT;
-            g_gain_idx[ant]  = (uint8_t)s;
-            g_gain_byte[ant] = gb;
+            g_gain_idx[ant]  = new_vs[ch];
+            g_gain_byte[ant] = new_gb[ch];
         }
+    }
+    if (fem_changed) {
+        g_fem_rx_b1 = fpvos_l1c_fem_b1_rx(0x0fu, rfic_fem_lna_mask());
+        S2_REG32(RF_GPIO_BANK1) = g_fem_rx_b1;
+        cm7_dsb();
     }
     return FPVOS_L1C_OK;
 }

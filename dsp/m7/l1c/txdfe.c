@@ -743,6 +743,7 @@ static void tx_poll_oneshot(volatile struct fpvos_l1c_mbox *mb)
     }
     for (uint32_t i = 0u; i < scnt; i++) spi_copy[i] = cmd->spi_words[i];
     fpvos_l1c_rfc_prepare_standalone(cmd->desc_words, dcnt, desc_copy);
+    fpvos_l1c_rfc_patch_fem_rx(desc_copy, dcnt, (uint8_t)g_fem_rx_b1);
 
     int tx = (cmd->txdfe_en == 1u);
     uint32_t b_ticks = 0u;
@@ -867,6 +868,7 @@ static void tx_poll_sched(volatile struct fpvos_l1c_mbox *mb)
     }
     for (uint32_t i = 0u; i < scnt; i++) spi_copy[i] = cmd->spi_words[i];
     fpvos_l1c_rfc_prepare_standalone(cmd->desc_words, dcnt, desc_copy);
+    fpvos_l1c_rfc_patch_fem_rx(desc_copy, dcnt, (uint8_t)g_fem_rx_b1);
 
     if (live) {
         /* Strict stock calibration + SCP thermal + duty-cycle + cold-switching gate. */
