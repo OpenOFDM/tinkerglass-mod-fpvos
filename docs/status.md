@@ -48,6 +48,8 @@ fpvos_view tx-safe audit                                              # zero-emi
 fpvos_view join --assets=DIR --live-tx --seconds=20 --bind            # pair
 fpvos_view join --assets=DIR --live-tx --seconds=16                   # link, 5 MHz (stock-calibrated +12.5 dBm default)
 fpvos_view join --assets=DIR --live-tx --seconds=16 --width=auto:20   # as the menu starts it
+python3 test/bench_eval.py --serial SERIAL --tg-dir /path/to/tinkerglass          # auto 5->20->40 MHz + live 1080p frame snap/check
+python3 test/bench_eval.py --attach --serial SERIAL --tg-dir /path/to/tinkerglass # check running goggles UI session + live 1080p frames
 ```
 
 - Live TX uses stock-calibrated power limits, live `scp.img` thermal protection, cold-switching RFC order, and PA-OFF

@@ -41,6 +41,10 @@ cc -std=c11 -Wall -Wextra -Werror -Iinclude \
 # 2. Validate manifest, regenerate contract header, and build ARM64 release zip
 cd /path/to/tinkerglass
 ./tg dev pack --dir=/path/to/tinkerglass-mod-fpvos
+
+# 3. On-device hardware + live video-frame evaluation (after DSP/radio changes)
+python3 test/bench_eval.py --serial <SERIAL> --tg-dir /path/to/tinkerglass
+# Visually inspect the captured 1080p PNG frames before signing off.
 ```
 
 ## Commit style
