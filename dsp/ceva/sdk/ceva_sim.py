@@ -109,6 +109,13 @@ def required_distance(producer: str, consumer: str, strict: bool = True) -> int:
             # VB.vswasw{8op,pm} requires 4 cycles (dist=3 drops FFT1024 SFDR from 67.8 dB to 3.9 dB!).
             return 4
         return 3
+    if producer == "vb_vaddsub_dif":
+        # Hardware-verified on Goggles 3 silicon (2026-12-26): VB.vaddsub16{8op}'s second
+        # destination (vd_dif) has 4-cycle latency to VB consumers (dist=3 reads stale data
+        # and cost ~3-4 dB SNR on 5 MHz MCS 5, raising LDPC passes from 0.9 to 4.1!).
+        if consumer == "vstdw":
+            return 1
+        return 4
     if producer == "vb_vswasw":
         # Hardware-verified: VB.vswasw{8op,pm} has 1 cycle longer writeback latency to
         # LS0.vstdw than VB.vaddsub16 (dist=1 reads the stale pre-vswasw register!).
@@ -764,7 +771,7 @@ class CevaSim:
                 self.vreg[ds] = os_
                 self.vreg[dd] = od_
                 self._record_write(f"v{ds}", pc, "vb_alu")
-                self._record_write(f"v{dd}", pc, "vb_alu")
+                self._record_write(f"v{dd}", pc, "vb_vaddsub_dif")
                 return i + 3
 
             # LS0/LS1.vlddw{8dw} (rP)+#imm, viK[0]
