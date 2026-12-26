@@ -16,6 +16,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "fpvos_cp_mrc.h"
 #include "fpvos_tx_cal.h"
 #include "fpvos_tx_pwr.h"
 #include "fpvos_tx_sched.h"
@@ -2302,6 +2303,20 @@ int cmd_join(int argc, char **argv) {
                        tx_fin.temp_flags & 0xffu, tx_fin.temp_flags >> 8, tx_fin.duty_ticks,
                        tx_fin.solved_word0 & 0xffu, (tx_fin.solved_word0 >> 8) & 0xffu,
                        (tx_fin.solved_word0 >> 16) & 0xffu);
+            }
+        }
+        if (cp != NULL) {
+            struct fpvos_cp_ctrl cpc;
+            memset(&cpc, 0, sizeof cpc);
+            if (s2_bridge_read_shm((uint32_t)TG_S2DSP_CP_CTRL_GLOBAL, &cpc, sizeof cpc, 1000) == 0 &&
+                cpc.magic == FPVOS_CP_MRC_MAGIC) {
+                printf("join: cp magic=0x%08x ver=%u rdy=%u hb=%u seq=%u/%u wgen=%u wslot=%u hdr=%u pil=%u cyc(hdr=%.1fus max=%.1fus pil=%.1fus) irc=%u last(sgn=%d rate=%d along=%d/%d pwr=%d sh=%u/%u/%u/%u) fault=(0x%08x,0x%08x)\n",
+                       cpc.magic, cpc.version, cpc.ready, cpc.heartbeat, cpc.req_seq, cpc.ack_seq,
+                       cpc.w_gen, cpc.w_slot, cpc.header_cnt, cpc.pilot_cnt,
+                       cpc.last_header_cyc / 416.0, cpc.max_header_cyc / 416.0, cpc.last_pilot_cyc / 416.0,
+                       cpc.irc_used_cnt, cpc.out_signs, cpc.out_rate, cpc.out_along, cpc.out_all,
+                       cpc.out_power_sum, cpc.out_share_q8[0], cpc.out_share_q8[1],
+                       cpc.out_share_q8[2], cpc.out_share_q8[3], cpc.fault_cfsr, cpc.fault_hfsr);
             }
         }
         rc = stream_ok || g_stop ? 0 : 1;

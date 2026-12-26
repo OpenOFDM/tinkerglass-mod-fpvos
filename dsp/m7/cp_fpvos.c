@@ -30,6 +30,32 @@ static volatile struct fpvos_cp_ctrl g_ctrl;
 static struct fpvos_cp_mrc_state g_mrc;
 static int16_t g_pwr16[FPVOS_CP_MRC_MAX_TONES];
 
+/* 32-byte burst copy between 0-wait-state DTCM and SHARERAM (zero cache-set thrashing). */
+__attribute__((noinline))
+static void cp_copy32(void *dst_p, const void *src_p, uint32_t nbytes)
+{
+    uint32_t dst = (uint32_t)(uintptr_t)dst_p;
+    uint32_t src = (uint32_t)(uintptr_t)src_p;
+    uint32_t bulk = nbytes & ~31u;
+    if (bulk) {
+        uint32_t end = src + bulk;
+        __asm__ volatile(
+            "1:\n\t"
+            "ldmia %0!, {r2, r3, r4, r5, r6, r8, r9, r12}\n\t"
+            "stmia %1!, {r2, r3, r4, r5, r6, r8, r9, r12}\n\t"
+            "cmp   %0, %2\n\t"
+            "blo   1b\n\t"
+            : "+r"(src), "+r"(dst)
+            : "r"(end)
+            : "r2", "r3", "r4", "r5", "r6", "r8", "r9", "r12", "cc", "memory"
+        );
+    }
+    uint32_t rem = (nbytes - bulk) >> 2;
+    uint32_t *d32 = (uint32_t *)(uintptr_t)dst;
+    const uint32_t *s32 = (const uint32_t *)(uintptr_t)src;
+    while (rem--) *d32++ = *s32++;
+}
+
 static void pack_power_dup(uint32_t base, const int16_t *pwr16, uint32_t tones)
 {
     uint32_t *dst = (uint32_t *)(uintptr_t)(base + FPVOS_CP_W_POWER_OFF);
@@ -37,6 +63,20 @@ static void pack_power_dup(uint32_t base, const int16_t *pwr16, uint32_t tones)
         uint32_t v = (uint32_t)(uint16_t)pwr16[k];
         dst[k] = v | (v << 16);
     }
+}
+
+static void publish_wbuf(uint32_t w_base, uint32_t ants, uint32_t tones)
+{
+    const uint32_t row_bytes = tones * (uint32_t)sizeof(fpvos_cp_ci16);
+    for (uint32_t a = 0u; a < ants; a++) {
+        cp_copy32((void *)(uintptr_t)(w_base + a * FPVOS_CP_W_ANT_STRIDE), g_mrc.w_local[a], row_bytes);
+    }
+    for (uint32_t a = ants; a < FPVOS_CP_MRC_MAX_ANTS; a++) {
+        uint32_t *dst = (uint32_t *)(uintptr_t)(w_base + a * FPVOS_CP_W_ANT_STRIDE);
+        for (uint32_t k = 0u; k < tones; k++) dst[k] = 0u;
+    }
+    pack_power_dup(w_base, g_pwr16, tones);
+    cm7_dcache_clean_range(w_base, FPVOS_CP_W_SLOT_BYTES);
 }
 
 __attribute__((noreturn))
@@ -58,16 +98,6 @@ static int shm_range_ok(uint32_t addr, uint32_t len)
     return len > 0u && addr >= base && addr <= end && (end - addr) >= len;
 }
 
-static void w_slot_ptrs(uint32_t base, fpvos_cp_ci16 *w_out[FPVOS_CP_MRC_MAX_ANTS], int16_t **pwr_out)
-{
-    for (uint32_t a = 0u; a < FPVOS_CP_MRC_MAX_ANTS; a++) {
-        w_out[a] = (fpvos_cp_ci16 *)(uintptr_t)(base + a * FPVOS_CP_W_ANT_STRIDE);
-    }
-    if (pwr_out) {
-        *pwr_out = (int16_t *)(uintptr_t)(base + FPVOS_CP_W_POWER_OFF);
-    }
-}
-
 static void cp_load_sym0_from_dmem(struct fpvos_cp_mrc_state *st)
 {
     const volatile uint32_t *dmem_sym0 =
@@ -86,10 +116,14 @@ static void handle_reset(void)
     uint32_t m = g_ctrl.req_m;
     uint32_t air_id = g_ctrl.req_air_id;
     if (m == 2u || m == 4u) {
-        fpvos_cp_mrc_init_wide(&g_mrc, m, air_id == 0xffffffffu ? 0u : air_id);
+        if (!g_mrc.valid_tables || g_mrc.m != m) {
+            fpvos_cp_mrc_init_wide(&g_mrc, m, air_id == 0xffffffffu ? 0u : air_id);
+        }
         if (air_id == 0xffffffffu) {
             cp_load_sym0_from_dmem(&g_mrc);
             g_mrc.air_id = 0xffffffffu;
+        } else if (g_mrc.air_id != (air_id & 0xffu)) {
+            fpvos_cp_mrc_init_wide(&g_mrc, m, air_id);
         }
     } else {
         g_mrc.valid_tables = 0u;
@@ -147,41 +181,47 @@ static void handle_header(uint32_t flags)
         quiet.x[k][1] = g_ctrl.req_quiet.x[k][1];
     }
 
-    /* Invalidate D-Cache over Y_HEAD written by CEVA-XC DDMA_OUT. */
+    /* Invalidate D-Cache over Y_HEAD written by CEVA-XC DDMA_OUT; fpvos_cp_mrc_header reads
+     * each SHARERAM row sequentially once while applying LEAD[0..2] into 0-wait-state DTCM. */
+    const uint32_t t0 = cm7_cycles();
     cm7_dcache_invalidate_range(y_addr, head_bytes);
 
     const fpvos_cp_ci16 *y_head[3][FPVOS_CP_MRC_MAX_ANTS];
     for (uint32_t s = 0u; s < 3u; s++) {
-        for (uint32_t a = 0u; a < FPVOS_CP_MRC_MAX_ANTS; a++) {
-            uint32_t off = (s * ants + (a < ants ? a : 0u)) * row_bytes;
+        for (uint32_t a = 0u; a < ants; a++) {
+            uint32_t off = (s * ants + a) * row_bytes;
             y_head[s][a] = (const fpvos_cp_ci16 *)(uintptr_t)(y_addr + off);
+        }
+        for (uint32_t a = ants; a < FPVOS_CP_MRC_MAX_ANTS; a++) {
+            y_head[s][a] = y_head[s][0];
         }
     }
 
     /* Always write header weights into slot 0 so every burst begins on a clean deterministic slot. */
     const uint32_t slot = 0u;
-    fpvos_cp_ci16 *w_out[FPVOS_CP_MRC_MAX_ANTS];
-    w_slot_ptrs(w_addr0, w_out, NULL);
+    fpvos_cp_ci16 *w_local[FPVOS_CP_MRC_MAX_ANTS];
+    for (uint32_t a = 0u; a < FPVOS_CP_MRC_MAX_ANTS; a++) w_local[a] = g_mrc.w_local[a];
 
-    fpvos_cp_ci16 *said_out[3] = { NULL, NULL, NULL };
+    fpvos_cp_ci16 *said_local[3] = { g_mrc.scratch_said[0], g_mrc.scratch_said[1], g_mrc.scratch_said[2] };
     int write_said = (said_addr != 0u && shm_range_ok(said_addr, said_bytes));
-    if (write_said) {
-        for (uint32_t s = 0u; s < 3u; s++) {
-            said_out[s] = (fpvos_cp_ci16 *)(uintptr_t)(said_addr + s * row_bytes);
-        }
-    }
 
-    const uint32_t t0 = cm7_cycles();
+    uint32_t said_mask = 0u;
+    if (!(flags & FPVOS_CP_F_SKIP_SWAY)) said_mask |= FPVOS_CP_SAID_SWAY;
+    if (flags & FPVOS_CP_F_NEED_HALF)    said_mask |= FPVOS_CP_SAID_HALF;
+    if (flags & FPVOS_CP_F_NEED_SAYS)    said_mask |= FPVOS_CP_SAID_SAYS;
+
     struct fpvos_cp_header_out hout;
-    fpvos_cp_mrc_header(&g_mrc, y_head, lead, &quiet, ants, clip_mask,
-                        (flags & FPVOS_CP_F_IRC) ? 1 : 0,
-                        signs_hint, rates_mask, w_out, g_pwr16,
-                        write_said ? said_out : NULL, &hout);
-    pack_power_dup(w_addr0, g_pwr16, tones);
+    fpvos_cp_mrc_header_ex(&g_mrc, y_head, lead, &quiet, ants, clip_mask,
+                           (flags & FPVOS_CP_F_IRC) ? 1 : 0,
+                           signs_hint, rates_mask, said_mask, w_local, g_pwr16,
+                           said_local, &hout);
 
-    /* Clean D-Cache so CEVA-XC DDMA_IN and AP immediately see W_BUF[0] and SAID in SHARERAM. */
-    cm7_dcache_clean_range(w_addr0, FPVOS_CP_W_SLOT_BYTES);
-    if (write_said) {
+    /* Burst-copy finished W_BUF[0] and SAID sequentially to SHARERAM once, then clean D-Cache. */
+    publish_wbuf(w_addr0, ants, tones);
+    if (write_said && said_mask != 0u) {
+        for (uint32_t s = 0u; s < 3u; s++) {
+            cp_copy32((void *)(uintptr_t)(said_addr + s * row_bytes), g_mrc.scratch_said[s], row_bytes);
+        }
         cm7_dcache_clean_range(said_addr, said_bytes);
     }
     const uint32_t cyc = (uint32_t)(cm7_cycles() - t0);
@@ -228,26 +268,27 @@ static void handle_pilots(uint32_t flags)
         return;
     }
 
+    const uint32_t t0 = cm7_cycles();
     cm7_dcache_invalidate_range(p_addr, p_bytes);
 
+    fpvos_cp_ci16 y_pil_local[FPVOS_CP_MRC_MAX_ANTS][FPVOS_CP_MRC_MAX_PILOTS];
     const fpvos_cp_ci16 *y_pil[FPVOS_CP_MRC_MAX_ANTS];
-    for (uint32_t a = 0u; a < FPVOS_CP_MRC_MAX_ANTS; a++) {
-        uint32_t off = (a < ants ? a : 0u) * np * (uint32_t)sizeof(fpvos_cp_ci16);
-        y_pil[a] = (const fpvos_cp_ci16 *)(uintptr_t)(p_addr + off);
+    const uint32_t pil_row = np * (uint32_t)sizeof(fpvos_cp_ci16);
+    for (uint32_t a = 0u; a < ants; a++) {
+        cp_copy32(y_pil_local[a], (const void *)(uintptr_t)(p_addr + a * pil_row), pil_row);
+        y_pil[a] = y_pil_local[a];
     }
+    for (uint32_t a = ants; a < FPVOS_CP_MRC_MAX_ANTS; a++) y_pil[a] = y_pil_local[0];
 
-    fpvos_cp_ci16 *w_in_mut[FPVOS_CP_MRC_MAX_ANTS];
-    fpvos_cp_ci16 *w_out[FPVOS_CP_MRC_MAX_ANTS];
-    w_slot_ptrs(w_in_a, w_in_mut, NULL);
-    w_slot_ptrs(w_out_a, w_out, NULL);
-    const fpvos_cp_ci16 *w_in[FPVOS_CP_MRC_MAX_ANTS] = {
-        w_in_mut[0], w_in_mut[1], w_in_mut[2], w_in_mut[3]
+    fpvos_cp_ci16 *w_local_mut[FPVOS_CP_MRC_MAX_ANTS] = {
+        g_mrc.w_local[0], g_mrc.w_local[1], g_mrc.w_local[2], g_mrc.w_local[3]
+    };
+    const fpvos_cp_ci16 *w_local_in[FPVOS_CP_MRC_MAX_ANTS] = {
+        g_mrc.w_local[0], g_mrc.w_local[1], g_mrc.w_local[2], g_mrc.w_local[3]
     };
 
-    const uint32_t t0 = cm7_cycles();
-    if (fpvos_cp_mrc_follow(&g_mrc, d, y_pil, w_in, w_out, g_pwr16)) {
-        pack_power_dup(w_out_a, g_pwr16, g_mrc.tones);
-        cm7_dcache_clean_range(w_out_a, FPVOS_CP_W_SLOT_BYTES);
+    if (fpvos_cp_mrc_follow(&g_mrc, d, y_pil, w_local_in, w_local_mut, g_pwr16)) {
+        publish_wbuf(w_out_a, ants, g_mrc.tones);
         g_mrc.cur_slot = nxt;
         g_ctrl.w_slot  = nxt;
         g_ctrl.w_gen   = g_ctrl.w_gen + 1u;

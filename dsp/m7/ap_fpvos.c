@@ -1792,14 +1792,19 @@ static void cp_kick_pilots(uint32_t sym_k) {
     g_b.cp_pil_busy = 1u;
 }
 
+static uint32_t burst_to(void);
+
 static int cp_run_header(void) {
     if (!g_b.cp_mrc) return 0;
     if (g_b.cp_pil_busy) {
         (void)cp_wait_ack(g_b.cp_seq, CP_MRC_TIMEOUT_BB);
         g_b.cp_pil_busy = 0u;
     }
-    const uint32_t irc_f = (g_bench & FPVOS_RXGAIN_NO_IRC) ? 0u : FPVOS_CP_F_IRC;
-    CP_CTRL->req_flags = FPVOS_CP_REQ_HEADER | irc_f | FPVOS_CP_F_FOLLOW;
+    const uint32_t irc_f  = (g_bench & FPVOS_RXGAIN_NO_IRC) ? 0u : FPVOS_CP_F_IRC;
+    const uint32_t half_f = (g_b.carried && !g_b.anchored) ? FPVOS_CP_F_NEED_HALF : 0u;
+    const uint32_t says_f = (burst_to() && g_b.anchored) ? FPVOS_CP_F_NEED_SAYS : 0u;
+    const uint32_t sway_f = (g_bench & FPVOS_RXGAIN_NO_SWAY) ? FPVOS_CP_F_SKIP_SWAY : 0u;
+    CP_CTRL->req_flags = FPVOS_CP_REQ_HEADER | irc_f | FPVOS_CP_F_FOLLOW | half_f | says_f | sway_f;
     CP_CTRL->req_m = g_b.t.s.m;
     CP_CTRL->req_ants = g_b.ants;
     CP_CTRL->req_signs_hint = BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_SIGNS);
@@ -2062,6 +2067,41 @@ static uint32_t burst_captures(void) {
     return (g_b.ants == 4u) == (mb->door2_en != 0u);
 }
 
+/* Enable per-subcarrier 4-ant CP MRC/IRC at 10 and 20 MHz (4.0 ms / 2.0 ms 4-ant ring).
+ * At 40 MHz the 4-ant DOOR2 ring is 1.0 ms while 4x 2048-pt FFTs + MRC4 take ~92 us/sym
+ * (1.1 ms for half 0 alone), so 40 MHz hands off seamlessly to 4-ant wideband combining. */
+static void burst_cp_mrc_set(uint32_t mhz) {
+    if (g_b.cp_pil_busy) {
+        (void)cp_wait_ack(g_b.cp_seq, CP_MRC_TIMEOUT_BB);
+        g_b.cp_pil_busy = 0u;
+    }
+    g_b.cp_mrc = (g_b.ants == 4u && (mhz == 10u || mhz == 20u) &&
+                  (g_b.t.s.m == 2u || g_b.t.s.m == 4u) &&
+                  cp_mrc_alive() && !(g_bench & FPVOS_RXGAIN_NO_CP_MRC)) ? 1u : 0u;
+    if (g_b.cp_mrc) {
+        g_b.cp_seq = CP_CTRL->req_seq;
+        CP_CTRL->req_flags = FPVOS_CP_REQ_RESET;
+        CP_CTRL->req_m = g_b.t.s.m;
+        CP_CTRL->req_air_id = 0xffffffffu; /* load paired sym0 directly from CEVA-XC DMEM */
+        cm7_dsb();
+        CP_CTRL->req_seq = ++g_b.cp_seq;
+        cm7_dsb();
+        if (!cp_wait_ack(g_b.cp_seq, 15u * 122880u)) {
+            g_b.cp_mrc = 0u;
+        } else {
+            g_b.cp_w_gen = CP_CTRL->w_gen;
+            g_b.cp_w_slot = CP_CTRL->w_slot & 1u;
+            BURST_DSP(FPVOS_BURST_AT_CP_YHEAD)  = (uint32_t)TG_S2DSP_CP_MRC_YHEAD_BASE;
+            BURST_DSP(FPVOS_BURST_AT_CP_PILOT)  = (uint32_t)TG_S2DSP_CP_MRC_PILOT_BASE;
+            BURST_DSP(FPVOS_BURST_AT_CP_W_ADDR) = cp_wbuf_addr(g_b.cp_w_slot);
+            BURST_DSP(FPVOS_BURST_AT_CP_W_GEN)  = g_b.cp_w_gen;
+            BURST_DSP(FPVOS_BURST_AT_CP_EXCL)   = 0u;
+        }
+    }
+    BURST_DSP(FPVOS_BURST_AT_CP_MRC) = g_b.cp_mrc;
+    cm7_dsb();
+}
+
 static void burst_on(uint32_t base, uint32_t ant) {
     const uint32_t mhz = g_burst_go & 0xffu, seen = g_carry == CARRY_SEEN;
     g_carry = CARRY_NOT;
@@ -2084,30 +2124,7 @@ static void burst_on(uint32_t base, uint32_t ant) {
     g_comb_on = g_b.ants == 4u ? 2u : 1u;
     fpvos_comb_init_n(&g_comb, g_b.ants, ant);
     BURST_DSP(FPVOS_BURST_AT_QUAD) = g_b.ants == 4u;
-    g_b.cp_mrc = (g_b.ants == 4u && (g_b.t.s.m == 2u || g_b.t.s.m == 4u) &&
-                  cp_mrc_alive() && !(g_bench & FPVOS_RXGAIN_NO_CP_MRC)) ? 1u : 0u;
-    g_b.cp_pil_busy = 0u;
-    if (g_b.cp_mrc) {
-        g_b.cp_seq = CP_CTRL->req_seq;
-        CP_CTRL->req_flags = FPVOS_CP_REQ_RESET;
-        CP_CTRL->req_m = g_b.t.s.m;
-        CP_CTRL->req_air_id = 0xffffffffu; /* load paired sym0 directly from CEVA-XC DMEM */
-        cm7_dsb();
-        CP_CTRL->req_seq = ++g_b.cp_seq;
-        cm7_dsb();
-        if (!cp_wait_ack(g_b.cp_seq, CP_MRC_TIMEOUT_BB)) {
-            g_b.cp_mrc = 0u;
-        } else {
-            g_b.cp_w_gen = CP_CTRL->w_gen;
-            g_b.cp_w_slot = CP_CTRL->w_slot & 1u;
-            BURST_DSP(FPVOS_BURST_AT_CP_YHEAD)  = (uint32_t)TG_S2DSP_CP_MRC_YHEAD_BASE;
-            BURST_DSP(FPVOS_BURST_AT_CP_PILOT)  = (uint32_t)TG_S2DSP_CP_MRC_PILOT_BASE;
-            BURST_DSP(FPVOS_BURST_AT_CP_W_ADDR) = cp_wbuf_addr(g_b.cp_w_slot);
-            BURST_DSP(FPVOS_BURST_AT_CP_W_GEN)  = g_b.cp_w_gen;
-            BURST_DSP(FPVOS_BURST_AT_CP_EXCL)   = 0u;
-        }
-    }
-    BURST_DSP(FPVOS_BURST_AT_CP_MRC) = g_b.cp_mrc;
+    burst_cp_mrc_set(mhz);
     burst_lanes();
     fpvos_bend_width(&g_b.bend, &g_b.t.s);
     BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_SIGNS) = 0u;
@@ -2161,6 +2178,7 @@ static void burst_change(uint32_t base, uint32_t ant) {
         burst_off(base, ant);
         return;
     }
+    burst_cp_mrc_set(to);
     burst_lanes();
     fpvos_bend_width(&g_b.bend, &g_b.t.s);
     g_b.good = g_b.t.step = fpvos_wide_step(&g_b.t.s, narrow);
