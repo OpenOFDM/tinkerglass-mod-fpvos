@@ -59,7 +59,9 @@ fpvos_view join --assets=DIR --live-tx --seconds=16 --width=auto:20   # as the m
 - Without `--live-tx` nothing is transmitted. The other defaults are what the menu uses, but for the width.
 - `--ant=1` is the default: on the bench antennas 0 and 2 clip the converter. It is what the search for the rhythm from samples listens to; once
   the DSP runs, antennas 0 and 1 are added up. `--no-both` keeps to the one.
-- At 20 and 40 MHz the channel follows the pilots within a burst ("Open items"; flown at 20 and 40 MHz). There is no switch for it.
+- At 20 and 40 MHz the channel follows the pilots within a burst ("Open items"; flown at 20 and 40 MHz). With `--quad` on 10, 20 and 40 MHz, standalone `fpvos_cp.bin` on Sparrow2's 416 MHz CP Cortex-M7 upgrades combining to per-subcarrier 4-antenna MRC + regularized 4x4 MMSE-IRC with per-antenna pilot tracking (`FPVOS_NO_CP_MRC=1` forces wideband fallback; `FPVOS_NO_IRC=1` disables off-diagonal interference nulling).
+  - Offline moving-multipath benchmark (`ar8030_burst_fade 4 20 8 -10 100 30 40 0 20`, 4-ant 20 MHz MCS 8, 100 ns delay spread, 20 m/s): wideband `by pilots` loses 32.5 / 47.5 % of half-bursts (2.75 passes), oracle wideband `known` loses 0.0 / 2.5 % (1.29 passes), while per-subcarrier CP-MRC loses **0.0 / 0.0 %** (0.90 passes). Under a +12 dB co-channel interferer (`fpvos_cp_mrc_test` & `build_fpvos_burst.py --cp-mrc`), pure MRC fails all 96 words while 4x4 MMSE-IRC recovers **0 failed words** (+17.1 dB SINR gain).
+  - L1C now also applies factory `amt.bin` per-antenna RX trims and per-antenna Band 4 external FEM LNA bypass (10 dB hysteresis, TX RFC RX-restore patching) for near-field headroom without compression.
 - The modem looks for the air unit itself, and again after a loss, once `pair` names it and unless pairing. An air unit switched
   on later is first found from samples, then the modem takes over. `--no-seek` leaves that to the ARM.
 - `--ul-us=3285`, the default, puts most replies on air at about +3307 us. The real start is ~20 us later than the option says,
