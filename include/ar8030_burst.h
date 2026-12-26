@@ -62,6 +62,11 @@ void ar8030_burst_row_bent(const ar8030_burst_tables *t, const uint32_t *turns, 
 void ar8030_burst_still(int n, int near, int six, const int16_t *power, int32_t f, ar8030_ci16 *x);
 /* Symbol k's row (it is changed). After 14 and 26 a half burst's soft values are complete. */
 void ar8030_burst_symbol(const ar8030_burst_tables *t, ar8030_burst_state *st, const uint32_t turns[FPVOS_BURST_TURN_WORDS], int k, ar8030_ci16 *row);
+/* Transform a single antenna's window (fft samples, unity weight) with DC removal + carrier derotation into tone bins. */
+void ar8030_burst_row_ant(const ar8030_burst_tables *t, const uint32_t *turns, ar8030_ci16 dc, const ar8030_ci16 *x, int stride, ar8030_ci16 *row);
+/* Process data symbol k >= 3 whose row `x` is ALREADY per-subcarrier MRC/IRC combined (`Z[k] = sum_a Y_a * conj(W_a)`),
+ * with `st->power[]` and `st->num[RATE/LESS/SHIFT/DUE]` populated by CP (`fpvos_cp_mrc_header()`). */
+void ar8030_burst_symbol_eq(const ar8030_burst_tables *t, ar8030_burst_state *st, int k, ar8030_ci16 *x);
 /* A pair's soft bits, as the decoder begins: [word][bit], > 0: a 0 */
 void ar8030_burst_llr(const ar8030_burst_tables *t, const ar8030_burst_state *st, int pair, int16_t llr[2][AR8030_LDPC_N]);
 /* Half a burst corrected, with so many passes at most: FPVOS_BURST_HEAD_WORDS words, then the bits. Returns the words left wrong. */

@@ -59,6 +59,8 @@ jobs:
           /tmp/ar8030_burst_test
           cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude -DFPVOS_BURST_LIB $BURST test/fpvos_wide_test.c -lm -o /tmp/fpvos_wide_test
           /tmp/fpvos_wide_test
+          cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude -Igen -DFPVOS_BURST_LIB $BURST test/fpvos_cp_mrc_test.c -lm -o /tmp/fpvos_cp_mrc_test
+          /tmp/fpvos_cp_mrc_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_again_test.c -o /tmp/fpvos_again_test
           /tmp/fpvos_again_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_order_test.c -o /tmp/fpvos_order_test
