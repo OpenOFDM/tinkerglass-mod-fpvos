@@ -44,6 +44,7 @@ typedef struct {
     int         signs;                      /* symbol 0 as it was last */
     int         follow;                     /* set by the caller: `h` and `power` follow the pilots from symbol to symbol */
     int         near;                       /* set by the caller: FPVOS_BEND_NEAR, ar8030_burst_still() at MCS 6, 8 and 10 */
+    uint32_t    was;                        /* the size of the last data symbol's pilots */
 } ar8030_burst_state;
 
 /* A symbol's window (fft samples, two antennas') to a row. `dc`: the antennas' own, shifted up like the samples, from where there is no

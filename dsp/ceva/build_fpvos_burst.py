@@ -76,6 +76,7 @@ QUAD, LANES, COV4, STRIDE = D["AT_QUAD"], D["AT_LANES"], D["AT_COV4"], D["STRIDE
 CP_MRC, CP_W_ADDR, CP_W_GEN, CP_W_HAVE = D["AT_CP_MRC"], D["AT_CP_W_ADDR"], D["AT_CP_W_GEN"], 0x158
 CP_YHEAD, CP_PILOT, CP_EXCL = D["AT_CP_YHEAD"], D["AT_CP_PILOT"], D["AT_CP_EXCL"]
 CP_W_STRIDE = 0x1C00
+WAS = 0x168                        # the size of the last data symbol's pilots
 STASH, STASH_STEP = K["dsp_burst_stash_base"], 8192     # symbol 15's samples, 16's, ...
 CP_STASH = K["cp_mrc_stash_base"]                       # CP-MRC 24-symbol stash Z[3..26] (192 KiB, 0x731C0000..0x731EFFFF)
 assert K["dsp_burst_out_base"] + 8 * D["SLOT"] <= STASH and STASH + 12 * STASH_STEP <= 0x73290000 and D["STASH_FROM"] == 15
@@ -1751,14 +1752,29 @@ def emit_symbol(a: ca.CevaAsm, s: Shape, t: Tables) -> None:
     a.mac(13, False, 13, False, 7)
     a.nop(6)
     load(a, num("DUE"), 9)
+    if s.m > 1:
+        load(a, WAS, 11)
+        load(a, CP_MRC, 2)
+        store(a, 7, WAS)
+    else:
+        a.nop(1)
+    a.mpy(9, False, 9, False, 9)
     a.shift(7, -1, 10, logical=True)
     a.nop(5)
-    a.mpy(9, False, 9, False, 9)
-    a.nop(6)
     a.sub(10, 9, 9)
-    a.nop(5)
+    if s.m > 1:
+        a.sub(10, 11, 11)
+        a.nop(4)
+    else:
+        a.nop(5)
     a.shift(9, -31, 9)                  # 0: twice the power it should have
+    if s.m > 1:
+        a.shift(11, -31, 11)            # 0: and twice that of the one before: ar8030_burst_symbol_eq()
     a.nop(5)
+    if s.m > 1:
+        if_zero(a, 2, "all_louder")
+        a.add(9, 11, 9)                 # (needed much later)
+        a.label("all_louder")
     load(a, num("SHIFT"), 0)
     a.sub_imm(0, 9, 0)
     a.nop(5)
@@ -3450,6 +3466,7 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, cp_stash, kept) -> None:
     a.nop(1)
     store(a, 2, GOT)
     const(a, 0, LANE)
+    store(a, 2, WAS)                    # (0 as well)
     a.label("cp_peak_lane")
     load(a, GOT, 2)
     a.mov32_d(1, 3)
@@ -3812,7 +3829,7 @@ def build(m: int, lib: ctypes.CDLL, first: bytes) -> tuple[bytes, bytes, ca.Ceva
 class State(ctypes.Structure):
     """ar8030_burst_state"""
     _fields_ = [("head", ctypes.c_uint32 * 1728 * 3), ("said", ctypes.c_uint32 * 1728 * 3), ("h", ctypes.c_uint32 * 1728), ("power", ctypes.c_int16 * 1728),
-                ("soft", ctypes.c_int16 * 1728 * 12 * 6), ("num", ctypes.c_int32 * D["NUM_WORDS"]), ("signs", ctypes.c_int), ("follow", ctypes.c_int), ("near", ctypes.c_int)]
+                ("soft", ctypes.c_int16 * 1728 * 12 * 6), ("num", ctypes.c_int32 * D["NUM_WORDS"]), ("signs", ctypes.c_int), ("follow", ctypes.c_int), ("near", ctypes.c_int), ("was", ctypes.c_uint32)]
 
 
 # m, MCS, which symbol 0, SNR, how loud, antenna 1's share, the passes there are for a half burst

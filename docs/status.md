@@ -713,8 +713,23 @@ A new instruction in a kernel is right only once the kernel itself ran on the go
     With no direct path at 40 m/s, where two thirds are lost anyway, it is a few per cent more (77 / 63 %, 72 / 58 before; 60 bursts).
     When it happens in a first half at MCS 6 or 8, the log says by how much on each antenna ("a burst got louder"), and samples of all four, before and after, go to `jumps.bin` next to `samples.bin`
     (`fpvos_peek.h`, at most 200). All four by the same: a gain, here or in the air unit. Not by the same: something on the air.
-    **With the combining tone by tone** (`fpvos_cp.bin`, simulator only): twice as loud from symbol 5 or 9 on is read at 20 MHz MCS 8, eased as above. At 40 MHz all 24 symbols are kept before the bridge sees
-    their pilots, so nothing eases them there: from the middle of symbol 9 on, MCS 6 and, at 21 dB an antenna, MCS 10 are read, MCS 8 at 15 dB lost 7 of 32 pairs of words. In flight it was only seen at 20 MHz.
+    With the combining tone by tone only the symbol it happens in counts for an eighth (`ar8030_burst_symbol_eq()`, 2026-12-27): one as loud as the one before is taken as it is. Its weights do not follow the size, so all behind
+    a jump counted for little, most of all at 40 MHz, where all 24 symbols are kept before the bridge sees their pilots. C model, MCS 8 at 16 dB, seven places, four sizes, recorded and made-up channels, 20 and 40 MHz: 166 -> 16 of
+    4,032 half bursts lost. With one weight an antenna the same rule is a little worse (its samples may run over until they are eased): left as it was.
+
+    **Combining tone by tone against one weight an antenna** (2026-12-27, C model, nothing live). Bursts made anew through the channels to the four antennas as recorded on 2026-12-25 (18 at 20 MHz, only 4 at 40, the bench
+    unit at 25 mW), dB: the strongest antenna's signal over noise; "full": the amplifier's curve as measured at full power and a phase line of 8 degrees at 95 kHz. MCS 8, passes a half burst, none lost:
+
+    | | 20 MHz low, 15 / 20 dB | 20 MHz full, 15 / 20 / 26 | 40 MHz low, 15 / 20 | 40 MHz full, 15 / 20 / 26 |
+    |---|---|---|---|---|
+    | one weight, squashing taken back | 9.4 / 0.1 | 16.9 / 8.6 / 4.7 | 20.7 / 14.4 | 27.7 / 16.1 / 6.6 |
+    | tone by tone, as it came | 15.9 / 15.5 | 17.3 / 16.0 / 15.8 | 16.5 / 14.2 | 18.9 / 16.2 / 14.8 |
+    | tone by tone, band's edge mended | 8.8 / 0.7 | 16.5 / 14.3 / 10.1 | 16.0 / 0.3 | 17.3 / 13.5 / 4.9 |
+    | the same, and the squashing taken back | 8.8 / 0.7 | 15.7 / 5.4 / 2.5 | 16.0 / 0.3 | 16.4 / 4.6 / 0.6 |
+
+    The band's edge: the last 15 tones had the last anchor's weight, up to 20 degrees off, a wrong bit in nearly every pair of code words and so a pass each (`fpvos_cp_weights_end()`). MCS 10 still takes some 13 to 15
+    passes with a clean signal, one weight none at 20 MHz: open. With something else on the air, from one direction and at 20 dB: one weight loses 55 % and more from -5 dB against the signal on, tone by tone none up to +6 dB.
+    The last row is not on the DSP: what was sent is made again out of the combined tones, its size put right, and the difference added; two more transforms a symbol.
 
     With it: the log may grow to 4 MB (256 KB before: the first 68 s of that flight were gone). `BURST_PASS_US` is 13 (20). That brings hardly more passes, as the bridge reckons the time left anew for each job, but the
     first half gets its share: at 3 passes a pair at MCS 10 and 20 MHz the first half is read and the second is not, before neither was. **MCS 10 at 20 MHz** in that flight took 38 to 59 passes a half burst

@@ -456,9 +456,13 @@ void ar8030_burst_symbol_eq(const ar8030_burst_tables *t, ar8030_burst_state *st
     out[2] = (int32_t)(((uint32_t)re & 0xffffu) | (uint32_t)im << 16);
     out[3] = twice;
 
-    int shift = num[FPVOS_BURST_SHIFT]; /* a louder one: as ar8030_burst_symbol() */
+    /* A louder one: as in ar8030_burst_symbol(), but only the first is not to be trusted. The weights here do not follow the size, so all
+     * behind it would count for little; there the samples may run over until they are eased. */
+    int shift = num[FPVOS_BURST_SHIFT];
     uint32_t scaled = shift < 9 ? size >> (9 - shift) : size << (shift - 9);
-    if ((int32_t)(size >> 1) >= num[FPVOS_BURST_DUE] * num[FPVOS_BURST_DUE]) scaled >>= 3, shift -= 3;
+    const uint32_t before = d ? st->was : 0u;
+    st->was = size;
+    if ((int32_t)(size >> 1) >= num[FPVOS_BURST_DUE] * num[FPVOS_BURST_DUE] && size >> 1 >= before) scaled >>= 3, shift -= 3;
     for (; scaled >> 15; scaled >>= 1) shift--;
     const int left = shift - twice;
     const int32_t q = (int32_t)scaled;
