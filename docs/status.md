@@ -48,6 +48,8 @@ fpvos_view tx-safe audit                                              # zero-emi
 fpvos_view join --assets=DIR --live-tx --seconds=20 --bind            # pair
 fpvos_view join --assets=DIR --live-tx --seconds=16                   # link, 5 MHz (stock-calibrated +12.5 dBm default)
 fpvos_view join --assets=DIR --live-tx --seconds=16 --width=auto:20   # as the menu starts it
+python3 test/bench_eval.py --serial SERIAL --tg-dir /path/to/tinkerglass          # auto 5->20->40 MHz + live 1080p frame snap/check
+python3 test/bench_eval.py --attach --serial SERIAL --tg-dir /path/to/tinkerglass # check running goggles UI session + live 1080p frames
 ```
 
 - Live TX uses stock-calibrated power limits, live `scp.img` thermal protection, cold-switching RFC order, and PA-OFF
@@ -59,7 +61,13 @@ fpvos_view join --assets=DIR --live-tx --seconds=16 --width=auto:20   # as the m
 - Without `--live-tx` nothing is transmitted. The other defaults are what the menu uses, but for the width.
 - `--ant=1` is the default: on the bench antennas 0 and 2 clip the converter. It is what the search for the rhythm from samples listens to; once
   the DSP runs, antennas 0 and 1 are added up. `--no-both` keeps to the one.
-- At 20 and 40 MHz the channel follows the pilots within a burst ("Open items"; flown at 20 and 40 MHz). There is no switch for it.
+- At 20 and 40 MHz the channel follows the pilots within a burst ("Open items"; flown at 20 and 40 MHz). With `--quad` across **10, 20, and 40 MHz**, standalone `fpvos_cp.bin` on Sparrow2's 416 MHz CP Cortex-M7 upgrades combining to per-subcarrier 4-antenna MRC + regularized 4x4 MMSE-IRC with per-antenna pilot tracking (`FPVOS_NO_CP_MRC=1` forces wideband fallback; `FPVOS_NO_IRC=1` disables off-diagonal interference nulling). On 40 MHz, software-pipelined CEVA-XC radix-4 FFTs + fused post-FFT `sub_mrc_side` + 24-symbol `CP_STASH` (`0x731c0000`) run at ~48.5 us/sym on silicon (matching the 48.57 us/sym on-air symbol rate) with zero post-lock ring overruns.
+  - Offline moving-multipath benchmark (`ar8030_burst_fade 4 20 8 -10 100 30 40 0 20`, 4-ant 20 MHz MCS 8, 100 ns delay spread, 20 m/s): wideband `by pilots` loses 32.5 / 47.5 % of half-bursts (2.75 passes), oracle wideband `known` loses 0.0 / 2.5 % (1.29 passes), while per-subcarrier CP-MRC loses **0.0 / 0.0 %** (0.90 passes). Under a +12 dB co-channel interferer (`fpvos_cp_mrc_test` & `build_fpvos_burst.py --cp-mrc`), pure MRC fails all 64..96 words while 4x4 MMSE-IRC recovers **0 failed words** (+17.1 dB SINR gain).
+  - Live DJI Goggles 3 bench (CH 15, P1 air unit, `--live-tx --quad`, 2026-12-26): CP boots at 416 MHz (`ver=1`, zero faults), completes header 4x4 MMSE-IRC + weights in **439–530 us** and scattered-pilot updates in **284 us**, sustaining 0 missed bursts / 0 picture errors / `duty_rej=0` across all widths:
+    - **10 MHz CP-MRC+IRC:** `2,452` halves (`1,218` bursts, `missed=0`, `over=0`, `longest=153 us`), CP `10,219/10,219` jobs (`hdr=439 us`), `468/468` pictures (0 errors).
+    - **20 MHz CP-MRC+IRC:** `2,468` halves (`1,233` bursts, `missed=0`, `over=0`), CP `6,688/6688` jobs (`hdr=530 us`), `571/571` pictures (0 errors).
+    - **40 MHz CP-MRC+IRC:** `5,182` halves (`2,590` bursts, `missed=0`, `again=0`, `0/4,870` bad MCS 8 blocks, `longest=195 us`), **17.35 Mbps** live 1080p60 (`802/802` pictures, 0 dropped, 0 errors), CP `8,424/8,424` jobs (`hdr=2,811`, `pil=5,612`, `irc=181`, `hdr=487 us`, `pil=284 us`).
+  - L1C now also applies factory `amt.bin` per-antenna RX trims and per-antenna Band 4 external FEM LNA bypass (10 dB hysteresis, TX RFC RX-restore patching) for near-field headroom without compression.
 - The modem looks for the air unit itself, and again after a loss, once `pair` names it and unless pairing. An air unit switched
   on later is first found from samples, then the modem takes over. `--no-seek` leaves that to the ARM.
 - `--ul-us=3285`, the default, puts most replies on air at about +3307 us. The real start is ~20 us later than the option says,
@@ -705,6 +713,8 @@ A new instruction in a kernel is right only once the kernel itself ran on the go
     With no direct path at 40 m/s, where two thirds are lost anyway, it is a few per cent more (77 / 63 %, 72 / 58 before; 60 bursts).
     When it happens in a first half at MCS 6 or 8, the log says by how much on each antenna ("a burst got louder"), and samples of all four, before and after, go to `jumps.bin` next to `samples.bin`
     (`fpvos_peek.h`, at most 200). All four by the same: a gain, here or in the air unit. Not by the same: something on the air.
+    **With the combining tone by tone** (`fpvos_cp.bin`, simulator only): twice as loud from symbol 5 or 9 on is read at 20 MHz MCS 8, eased as above. At 40 MHz all 24 symbols are kept before the bridge sees
+    their pilots, so nothing eases them there: from the middle of symbol 9 on, MCS 6 and, at 21 dB an antenna, MCS 10 are read, MCS 8 at 15 dB lost 7 of 32 pairs of words. In flight it was only seen at 20 MHz.
 
     With it: the log may grow to 4 MB (256 KB before: the first 68 s of that flight were gone). `BURST_PASS_US` is 13 (20). That brings hardly more passes, as the bridge reckons the time left anew for each job, but the
     first half gets its share: at 3 passes a pair at MCS 10 and 20 MHz the first half is read and the second is not, before neither was. **MCS 10 at 20 MHz** in that flight took 38 to 59 passes a half burst

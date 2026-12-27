@@ -144,6 +144,7 @@ struct fpvos_l1c_mbox {
     uint32_t hw_clip[4];       /* +0xdc..+0xeb: latest RXDFE stat[11] clip flag[31] + sat count[15:0] */
     uint32_t door2_wr0;        /* +0xec: DOOR2_WR_CNT baseline latched at arm (0x521100e4 is free-running) */
     uint32_t lpf_check[2];     /* +0xf0..+0xf7: per port, RX LPF code written | read back from banks 5, 6 << 8, 16 | the ADC's filter bypassed << 24 */
+    uint32_t fem_lna_mask;     /* +0xf8: bits[3:0] external FEM LNA ON mask (0=bypassed), bits[15:8] live Bank 1 RX byte */
 };
 
 _Static_assert(offsetof(struct fpvos_l1c_mbox, req_seq)  == 0x10u, "req_seq offset");
@@ -283,6 +284,66 @@ static inline uint8_t fpvos_l1c_gain_lut_byte(uint32_t step) {
     };
     if (step >= FPVOS_L1C_GAIN_STEPS) step = FPVOS_L1C_GAIN_STEPS - 1u;
     return k_lut[step];
+}
+
+/* Stock Goggles 3 Band 4 external 5.8 GHz FEM LNA bypass thresholds & Bank 1 RX GPIO map
+ * (stock l1c_bllk.bin / l1c_l1c2.bin @ 0x730359a4..0x73035a7c):
+ *   - Bypass external LNA at virtual step >= 23 (<= -1 dB total gain), re-enable at step <= 18
+ *     (>= +9 dB total gain, 10 dB hysteresis), compensating RFIC LUT by -9 steps (+18 dB).
+ *   - Bank 1 (0x5200c814) RX LNA ON:     ANT0=0x01, ANT1=0x02, ANT2=0x08, ANT3=0x40 (all ON = 0x4b)
+ *   - Bank 1 (0x5200c814) RX LNA BYPASS: ANT0=0x00, ANT1=0x00, ANT2=0x18, ANT3=0xc0 (all BYP = 0xd8) */
+#define FPVOS_L1C_FEM_BYP_ENTER_STEP 23u /* <= -1 dB -> bypass external FEM LNA */
+#define FPVOS_L1C_FEM_BYP_EXIT_STEP  18u /* >= +9 dB -> re-enable external FEM LNA */
+#define FPVOS_L1C_FEM_BYP_COMP_STEPS 9   /* +18 dB RFIC LUT compensation when LNA bypassed */
+
+static inline uint8_t fpvos_l1c_fem_lna_step(uint8_t cur_lna_on, uint32_t vstep) {
+    if (cur_lna_on) return (vstep >= FPVOS_L1C_FEM_BYP_ENTER_STEP) ? 0u : 1u;
+    return (vstep <= FPVOS_L1C_FEM_BYP_EXIT_STEP) ? 1u : 0u;
+}
+
+static inline uint8_t fpvos_l1c_fem_b1_rx(uint32_t ant_mask, uint32_t lna_on_mask) {
+    uint8_t b1 = 0u;
+    if (ant_mask & 1u) b1 |= (lna_on_mask & 1u) ? 0x01u : 0x00u;
+    if (ant_mask & 2u) b1 |= (lna_on_mask & 2u) ? 0x02u : 0x00u;
+    if (ant_mask & 4u) b1 |= (lna_on_mask & 4u) ? 0x08u : 0x18u;
+    if (ant_mask & 8u) b1 |= (lna_on_mask & 8u) ? 0x40u : 0xc0u;
+    return b1;
+}
+
+/* Map virtual gain step [0..43] + per-antenna amt.bin flatness trim + FEM LNA state -> RFIC LUT idx [0..43]. */
+static inline uint8_t fpvos_l1c_vstep_to_lut(uint32_t vstep, int32_t trim_steps, uint8_t lna_on) {
+    if (vstep >= FPVOS_L1C_GAIN_STEPS) vstep = FPVOS_L1C_GAIN_STEPS - 1u;
+    int32_t idx = (int32_t)vstep + trim_steps - (lna_on ? 0 : FPVOS_L1C_FEM_BYP_COMP_STEPS);
+    if (idx < 0) idx = 0;
+    if (idx >= (int32_t)FPVOS_L1C_GAIN_STEPS) idx = (int32_t)FPVOS_L1C_GAIN_STEPS - 1;
+    return (uint8_t)idx;
+}
+
+/* Patch non-PA Bank 1 (opcode 0x29) words in a cold-switching RFC TX descriptor copy so every TX burst
+ * drops/restores into the live per-antenna FEM LNA bypass state (`fem_b1_rx`) instead of static 0x4b.
+ * Leaves any FEM PA-ON word (f0==5 or f1==5) untouched. */
+static inline void fpvos_l1c_rfc_patch_fem_rx(uint32_t *desc, uint32_t n, uint8_t fem_b1_rx) {
+    if (!desc || !fem_b1_rx) return;
+    uint8_t fem1_off = (uint8_t)(fem_b1_rx & ~0x1cu);
+    for (uint32_t i = 0u; i < n; i++) {
+        uint32_t w = desc[i];
+        if ((w >> 24) != 0x29u) continue;
+        uint32_t val = (w >> 16) & 0xffu;
+        uint32_t f0 = (val >> 2) & 0x07u;
+        uint32_t f1 = (val >> 5) & 0x07u;
+        if (f0 == 5u || f1 == 5u) {
+            /* Keep FEM#0 TX (0x14) and ANT0/1/3 live bypass bits while PA is on */
+            uint8_t tx_v = (f0 == 5u) ? (uint8_t)((fem_b1_rx & ~0x1cu) | 0x14u)
+                                      : (uint8_t)((fem_b1_rx & ~0xe0u) | 0xa0u);
+            desc[i] = (w & 0xff00ffffu) | ((uint32_t)tx_v << 16);
+        } else if (f0 == 0u && (val & 0xe3u) != 0u) {
+            /* Cold-switch intermediate word (FEM#0 off, other chains stay in live RX/bypass state) */
+            desc[i] = (w & 0xff00ffffu) | ((uint32_t)fem1_off << 16);
+        } else if (val != 0u) {
+            /* Post-TX RX restore word */
+            desc[i] = (w & 0xff00ffffu) | ((uint32_t)fem_b1_rx << 16);
+        }
+    }
 }
 
 static inline uint8_t fpvos_l1c_gain_db_to_step(int32_t gain_db, int32_t trim_steps) {

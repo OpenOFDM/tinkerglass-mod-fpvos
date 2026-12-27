@@ -23,6 +23,7 @@
 #include "../../include/fpvos_again.h"
 #include "../../include/fpvos_bend.h"
 #include "../../include/fpvos_combine.h"
+#include "../../include/fpvos_cp_mrc.h"
 #include "../../include/fpvos_ease.h"
 #include "../../include/fpvos_l1c_lite.h"
 #include "../../include/fpvos_peek.h"
@@ -1742,7 +1743,128 @@ static struct {
     uint32_t bend_up, bend_limit;       /* the curve as it began */
     uint32_t jumped, jumps_after;       /* a jump's samples are in g_jump; none before so many slots */
     uint32_t was, was_bb;               /* the width before this one while no burst has shown that the air unit is here; since when */
+    uint32_t cp_mrc, cp_seq, cp_pil_busy, cp_w_gen, cp_w_slot; /* CP M7 per-subcarrier 4-ant MRC/IRC state */
 } g_b;
+
+#define CP_CTRL ((volatile struct fpvos_cp_ctrl *)(uintptr_t)TG_S2DSP_CP_CTRL_GLOBAL)
+#define CP_MRC_TIMEOUT_BB 245760u /* 2.0 ms @ 122.88 MHz safety timeout for CP ack */
+
+static uint32_t cp_mrc_alive(void) {
+    return CP_CTRL->magic == FPVOS_CP_MRC_MAGIC && CP_CTRL->ready == 1u;
+}
+
+static uint32_t cp_wbuf_addr(uint32_t slot) {
+    return (slot & 1u) ? (uint32_t)TG_S2DSP_CP_MRC_WBUF1_BASE : (uint32_t)TG_S2DSP_CP_MRC_WBUF0_BASE;
+}
+
+static int cp_wait_ack(uint32_t seq, uint32_t max_bb) {
+    const uint32_t t0 = bb_now();
+    while (CP_CTRL->ack_seq != seq) {
+        (void)s2_dwc3_poll(&g_usb);
+        if (bb_since(t0) > max_bb) return 0;
+    }
+    cm7_dmb();
+    return 1;
+}
+
+static void cp_sync_weights(void) {
+    if (!g_b.cp_mrc) return;
+    if (g_b.cp_pil_busy && CP_CTRL->ack_seq == g_b.cp_seq) {
+        cm7_dmb();
+        g_b.cp_pil_busy = 0u;
+    }
+    const uint32_t wg = CP_CTRL->w_gen;
+    if (wg != g_b.cp_w_gen) {
+        g_b.cp_w_gen = wg;
+        g_b.cp_w_slot = CP_CTRL->w_slot & 1u;
+        BURST_DSP(FPVOS_BURST_AT_CP_W_ADDR) = cp_wbuf_addr(g_b.cp_w_slot);
+        BURST_DSP(FPVOS_BURST_AT_CP_W_GEN)  = wg;
+        cm7_dsb();
+    }
+}
+
+static void cp_kick_pilots(uint32_t sym_k) {
+    if (!g_b.cp_mrc || g_b.cp_pil_busy || sym_k < 3u || sym_k >= 27u) return;
+    CP_CTRL->req_flags = FPVOS_CP_REQ_PILOTS | FPVOS_CP_F_FOLLOW;
+    CP_CTRL->req_sym_d = sym_k - 3u;
+    CP_CTRL->req_pilot_addr = (uint32_t)TG_S2DSP_CP_MRC_PILOT_BASE;
+    CP_CTRL->req_w_buf_addr[0] = (uint32_t)TG_S2DSP_CP_MRC_WBUF0_BASE;
+    CP_CTRL->req_w_buf_addr[1] = (uint32_t)TG_S2DSP_CP_MRC_WBUF1_BASE;
+    cm7_dsb();
+    CP_CTRL->req_seq = ++g_b.cp_seq;
+    cm7_dsb();
+    g_b.cp_pil_busy = 1u;
+}
+
+static uint32_t burst_to(void);
+
+static int cp_run_header(void) {
+    if (!g_b.cp_mrc) return 0;
+    if (g_b.cp_pil_busy) {
+        (void)cp_wait_ack(g_b.cp_seq, CP_MRC_TIMEOUT_BB);
+        g_b.cp_pil_busy = 0u;
+    }
+    const uint32_t irc_f  = (g_bench & FPVOS_RXGAIN_NO_IRC) ? 0u : FPVOS_CP_F_IRC;
+    const uint32_t half_f = (g_b.carried && !g_b.anchored) ? FPVOS_CP_F_NEED_HALF : 0u;
+    const uint32_t says_f = (burst_to() && g_b.anchored) ? FPVOS_CP_F_NEED_SAYS : 0u;
+    const uint32_t sway_f = (g_bench & FPVOS_RXGAIN_NO_SWAY) ? FPVOS_CP_F_SKIP_SWAY : 0u;
+    CP_CTRL->req_flags = FPVOS_CP_REQ_HEADER | irc_f | FPVOS_CP_F_FOLLOW | half_f | says_f | sway_f;
+    CP_CTRL->req_m = g_b.t.s.m;
+    CP_CTRL->req_ants = g_b.ants;
+    CP_CTRL->req_signs_hint = BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_SIGNS);
+    CP_CTRL->req_clip_mask = g_comb.excl;
+    CP_CTRL->req_air_id = 0xffffffffu;
+    CP_CTRL->req_y_head_addr = (uint32_t)TG_S2DSP_CP_MRC_YHEAD_BASE;
+    CP_CTRL->req_w_buf_addr[0] = (uint32_t)TG_S2DSP_CP_MRC_WBUF0_BASE;
+    CP_CTRL->req_w_buf_addr[1] = (uint32_t)TG_S2DSP_CP_MRC_WBUF1_BASE;
+    CP_CTRL->req_said_addr = (uint32_t)TG_S2DSP_CP_MRC_SAID_BASE;
+    CP_CTRL->req_rates_mask = 0x7fu;
+    for (uint32_t i = 0u; i < 3u; i++) {
+        CP_CTRL->req_lead[i] = BURST_DSP(FPVOS_BURST_AT_TURNS + 4u * (FPVOS_BURST_LEAD + i));
+    }
+    for (uint32_t i = 0u; i < FPVOS_COMB_MAX; i++) {
+        CP_CTRL->req_quiet.p[i] = g_b.quiet.p[i];
+        CP_CTRL->req_quiet.clip[i] = g_b.quiet.clip[i];
+    }
+    for (uint32_t k = 0u; k < FPVOS_COMB_PAIRS; k++) {
+        CP_CTRL->req_quiet.x[k][0] = g_b.quiet.x[k][0];
+        CP_CTRL->req_quiet.x[k][1] = g_b.quiet.x[k][1];
+    }
+    cm7_dsb();
+    CP_CTRL->req_seq = ++g_b.cp_seq;
+    cm7_dsb();
+    if (!cp_wait_ack(g_b.cp_seq, CP_MRC_TIMEOUT_BB)) return 0;
+
+    BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_SIGNS)       = (uint32_t)CP_CTRL->out_signs;
+    BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_SLOPE)       = (uint32_t)CP_CTRL->out_slope[0];
+    BURST_DSP(FPVOS_BURST_AT_NUM + 4u * (FPVOS_BURST_SLOPE + 1u)) = (uint32_t)CP_CTRL->out_slope[1];
+    BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_POWER)       = (uint32_t)CP_CTRL->out_power_sum;
+    BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_ALONG)       = (uint32_t)CP_CTRL->out_along;
+    BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_ALL)         = (uint32_t)CP_CTRL->out_all;
+    BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_RATE)        = (uint32_t)CP_CTRL->out_rate;
+    BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_LESS)        = (uint32_t)CP_CTRL->out_less;
+    BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_SHIFT)       = (uint32_t)CP_CTRL->out_shift;
+    BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_DUE)         = (uint32_t)CP_CTRL->out_due;
+    g_b.cp_w_gen = CP_CTRL->w_gen;
+    g_b.cp_w_slot = CP_CTRL->w_slot & 1u;
+    BURST_DSP(FPVOS_BURST_AT_CP_W_ADDR) = cp_wbuf_addr(g_b.cp_w_slot);
+    BURST_DSP(FPVOS_BURST_AT_CP_W_GEN)  = g_b.cp_w_gen;
+    cm7_dsb();
+    /* Publish per-antenna effective MRC/IRC shares in host telemetry (same scale as wideband weights). */
+    g_comb_tlm  = ((CP_CTRL->out_share_q8[0] << 6) & 0xffffu) | ((CP_CTRL->out_share_q8[1] << 6) << 16);
+    g_comb_tlm2 = ((CP_CTRL->out_share_q8[2] << 6) & 0xffffu) | ((CP_CTRL->out_share_q8[3] << 6) << 16);
+    return 1;
+}
+
+static const volatile uint32_t *burst_said_ptr(void) {
+    return g_b.cp_mrc ? (const volatile uint32_t *)(uintptr_t)TG_S2DSP_CP_MRC_SAID_BASE
+                      : &BURST_DSP(FPVOS_BURST_AT_SAID);
+}
+
+static const volatile uint32_t *burst_yhead0_ptr(void) {
+    return g_b.cp_mrc ? (const volatile uint32_t *)(uintptr_t)TG_S2DSP_CP_MRC_YHEAD_BASE
+                      : &BURST_DSP(FPVOS_BURST_PLANES);
+}
 
 static uint32_t burst_now(void) { return fpvos_wide_time(&g_b.t.s, bb_now()) / 16u; }
 static uint32_t burst_taken(void) { return g_b.t.taken; }
@@ -1772,6 +1894,7 @@ static uint32_t burst_mask(void) { return g_b.ants == 4u ? 0x0fu : 0x03u; }
  * lost in 2 minutes). So the DSP only keeps the second half's samples, turned and added up, as they come, corrects the first half
  * and goes on from what it kept. */
 static uint32_t burst_keeps(void) { return g_b.ants == 4u && g_b.ring < FPVOS_WIDE_SYMS * g_b.t.s.symbol; }
+static uint32_t burst_keeps_all(void) { return g_b.cp_mrc && g_burst_mhz == 40u; }
 static void burst_measure(uint32_t x) {
     g_b.x = x & ~7u;
     burst_job(BURST_MEASURE, 1u, burst_ring(g_b.x), 0u, IQ_RING_BASE + burst_bytes(), burst_bytes());
@@ -1899,7 +2022,7 @@ static void burst_off(uint32_t base, uint32_t ant) {
     }
     iq_ring_stop(base);
     if (g_comb_want != 2u && g_rr_fast) g_rate_seq = l1c_lite_post(FPVOS_L1C_CMD_SET_RATE, FPVOS_L1C_RATE_11M2, 0x03u, 0u); /* at the same time as: */
-    g_burst_mhz = g_burst_go = g_b.gone = 0u;
+    g_burst_mhz = g_burst_go = g_b.gone = g_b.cp_mrc = g_b.cp_pil_busy = 0u;
     if (BURST_DSP(DSP_MB + 4u) != 0u) g_dsp_state = DSP_FAILED;
     dsp_other(DSP_MB_MAGIC);
     if (g_dsp_state != DSP_RUNS) {
@@ -1949,6 +2072,41 @@ static uint32_t burst_captures(void) {
     return (g_b.ants == 4u) == (mb->door2_en != 0u);
 }
 
+/* Enable per-subcarrier 4-ant CP MRC/IRC across 10, 20, and 40 MHz.
+ * At 40 MHz (1.0 ms 4-ant DOOR2 ring) all 24 data symbols Z[3..26] are combined and
+ * stashed to cp_mrc_stash_base (0x731C0000) before Half 0 / Half 1 data_eq + LDPC. */
+static void burst_cp_mrc_set(uint32_t mhz) {
+    if (g_b.cp_pil_busy) {
+        (void)cp_wait_ack(g_b.cp_seq, CP_MRC_TIMEOUT_BB);
+        g_b.cp_pil_busy = 0u;
+    }
+    g_b.cp_mrc = (g_b.ants == 4u && (mhz == 10u || mhz == 20u || mhz == 40u) &&
+                  (g_b.t.s.m == 2u || g_b.t.s.m == 4u) &&
+                  cp_mrc_alive() && !(g_bench & FPVOS_RXGAIN_NO_CP_MRC)) ? 1u : 0u;
+    if (g_b.cp_mrc) {
+        g_b.cp_seq = CP_CTRL->req_seq;
+        CP_CTRL->req_flags = FPVOS_CP_REQ_RESET;
+        CP_CTRL->req_m = g_b.t.s.m;
+        CP_CTRL->req_air_id = 0xffffffffu; /* load paired sym0 directly from CEVA-XC DMEM */
+        cm7_dsb();
+        CP_CTRL->req_seq = ++g_b.cp_seq;
+        cm7_dsb();
+        if (!cp_wait_ack(g_b.cp_seq, 15u * 122880u)) {
+            g_b.cp_mrc = 0u;
+        } else {
+            g_b.cp_w_gen = CP_CTRL->w_gen;
+            g_b.cp_w_slot = CP_CTRL->w_slot & 1u;
+            BURST_DSP(FPVOS_BURST_AT_CP_YHEAD)  = (uint32_t)TG_S2DSP_CP_MRC_YHEAD_BASE;
+            BURST_DSP(FPVOS_BURST_AT_CP_PILOT)  = (uint32_t)TG_S2DSP_CP_MRC_PILOT_BASE;
+            BURST_DSP(FPVOS_BURST_AT_CP_W_ADDR) = cp_wbuf_addr(g_b.cp_w_slot);
+            BURST_DSP(FPVOS_BURST_AT_CP_W_GEN)  = g_b.cp_w_gen;
+            BURST_DSP(FPVOS_BURST_AT_CP_EXCL)   = 0u;
+        }
+    }
+    BURST_DSP(FPVOS_BURST_AT_CP_MRC) = g_b.cp_mrc;
+    cm7_dsb();
+}
+
 static void burst_on(uint32_t base, uint32_t ant) {
     const uint32_t mhz = g_burst_go & 0xffu, seen = g_carry == CARRY_SEEN;
     g_carry = CARRY_NOT;
@@ -1971,6 +2129,7 @@ static void burst_on(uint32_t base, uint32_t ant) {
     g_comb_on = g_b.ants == 4u ? 2u : 1u;
     fpvos_comb_init_n(&g_comb, g_b.ants, ant);
     BURST_DSP(FPVOS_BURST_AT_QUAD) = g_b.ants == 4u;
+    burst_cp_mrc_set(mhz);
     burst_lanes();
     fpvos_bend_width(&g_b.bend, &g_b.t.s);
     BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_SIGNS) = 0u;
@@ -2024,6 +2183,7 @@ static void burst_change(uint32_t base, uint32_t ant) {
         burst_off(base, ant);
         return;
     }
+    burst_cp_mrc_set(to);
     burst_lanes();
     fpvos_bend_width(&g_b.bend, &g_b.t.s);
     g_b.good = g_b.t.step = fpvos_wide_step(&g_b.t.s, narrow);
@@ -2150,13 +2310,18 @@ static void burst_quiet(uint32_t p, uint32_t noise) {
 /* The carrier for the symbols from now on */
 static void burst_turns(int32_t step) {
     g_b.turned = step;
-    fpvos_burst_turns_n(step, (const int32_t (*)[2])g_comb.w, g_b.ants, g_b.t.s.symbol, g_b.times, &BURST_DSP(FPVOS_BURST_AT_TURNS));
+    if (g_b.cp_mrc) {
+        static const int32_t k_unity[4][2] = { { 32767, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 } };
+        fpvos_burst_turns_n(step, k_unity, g_b.ants, g_b.t.s.symbol, g_b.times, &BURST_DSP(FPVOS_BURST_AT_TURNS));
+    } else {
+        fpvos_burst_turns_n(step, (const int32_t (*)[2])g_comb.w, g_b.ants, g_b.t.s.symbol, g_b.times, &BURST_DSP(FPVOS_BURST_AT_TURNS));
+    }
 }
 /* The header is through. 1: it was so far off that it has to be read once more */
 static uint32_t burst_head_sways(void) {
     if (g_bench & FPVOS_RXGAIN_NO_SWAY) return 0u;
     g_b.sway.points = 0u;
-    g_b.swayed = (uint32_t)fpvos_sway_head(&g_b.sway, &g_b.t.s, &BURST_DSP(FPVOS_BURST_AT_SAID));
+    g_b.swayed = (uint32_t)fpvos_sway_head(&g_b.sway, &g_b.t.s, burst_said_ptr());
     if (!g_b.swayed || g_b.again_head) return 0u;
     const int32_t step = fpvos_sway_due(&g_b.sway, 0u, 3u), off = step - g_b.turned;
     if (off < BURST_SWAY_HEAD && off > -BURST_SWAY_HEAD) return 0u;
@@ -2220,6 +2385,10 @@ static void burst_begin(void) {
     g_b.eased = g_b.curve = g_b.bend_up = g_b.jumped = 0u;
     for (uint32_t i = 0u; i < 2u; i++) BURST_DSP(FPVOS_BURST_AT_NUM + 4u * (FPVOS_BURST_EASED + i)) = 0u;
     burst_turns(g_b.t.step);
+    if (g_b.cp_mrc) {
+        cp_sync_weights();
+        BURST_DSP(FPVOS_BURST_AT_CP_EXCL) = g_comb.excl;
+    }
     if (g_burst_mhz >= 20u) { /* (the 10 MHz program has no such thing) */
         const uint32_t power = g_bench & FPVOS_RXGAIN_NO_BEND ? 0u : fpvos_bend_power(&g_b.cov, (const int32_t (*)[2])g_comb.w, g_b.ants, times);
         fpvos_bend_due(&g_b.bend, power, &BURST_DSP(FPVOS_BURST_AT_BEND));
@@ -2272,7 +2441,7 @@ static void burst_peek(uint32_t rate) {
         fpvos_jump_put((volatile uint32_t *)(uintptr_t)(BURST_OUT(g_b.made) + 64u), rate, seq, g_jump, BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_EASED),
                        (const int32_t (*)[2])g_comb.w, g_b.cov.p, g_b.loud, g_b.turned);
     }
-    if (!g_b.half || g_b.keep != 2u || rate != FPVOS_PEEK_RATE || g_b.t.taken % FPVOS_PEEK_EVERY) return;
+    if (g_b.cp_mrc || !g_b.half || g_b.keep != 2u || rate != FPVOS_PEEK_RATE || g_b.t.taken % FPVOS_PEEK_EVERY) return;
     if (burst_us_to(fpvos_wide_add(&g_b.t.s, g_b.t.at, (int32_t)g_b.t.period)) < 400) return;
     fpvos_peek_put((volatile uint32_t *)(uintptr_t)(BURST_OUT(g_b.made) + 64u), seq, fpvos_peek_where(g_b.t.taken / FPVOS_PEEK_EVERY),
                    (const volatile uint32_t *)(uintptr_t)TG_S2DSP_DSP_BURST_STASH_BASE, &BURST_DSP(FPVOS_BURST_AT_BEND), (const int32_t (*)[2])g_comb.w, g_b.cov.p, g_b.times, g_b.turned);
@@ -2314,7 +2483,9 @@ static void burst_pairs(void) {
     int32_t left = next - 150;
     if (g_b.half == 0u) {
         const int32_t over = g_b.keep ? left : burst_us_to(16u * fpvos_wide_window(t, 15u)) + ring - 350;
-        const int32_t half = BURST_HALF_US + (fpvos_burst_follows(g_burst_mhz) ? BURST_FOLLOW_US : 0) + (fpvos_burst_high(rate) ? (int32_t)g_b.bend.near * BURST_NEAR_US : 0);
+        const int32_t half = (g_b.cp_mrc && g_b.keep)
+                           ? 260 + (fpvos_burst_high(rate) ? (int32_t)g_b.bend.near * BURST_NEAR_US : 0)
+                           : BURST_HALF_US + (fpvos_burst_follows(g_burst_mhz) ? BURST_FOLLOW_US : 0) + (fpvos_burst_high(rate) ? (int32_t)g_b.bend.near * BURST_NEAR_US : 0);
         left = fpvos_wide_first(left, half, pairs, BURST_PAIR_US, BURST_PASS_US);
         if (over < left) left = over;
     }
@@ -2384,16 +2555,32 @@ static uint32_t burst_step(void) {
     if (was == BURST_MEASURE) {
         burst_measured();
     } else if (was == BURST_WINDOWS && g_b.keep == 1u) {
+        cp_sync_weights();
         g_b.kk += g_b.count;
+        if (g_b.cp_mrc && g_b.kk < FPVOS_WIDE_SYMS && BURST_DSP(FPVOS_BURST_AT_CP_PILOT) != 0u) {
+            cp_kick_pilots(g_b.kk - 1u);
+        }
         if (g_b.kk == FPVOS_WIDE_SYMS) {
             g_b.keep = 2u;
-            g_b.half = g_b.pair = 0u;
-            g_b.state = BURST_PAIRS;
+            if (g_b.k == 15u) {
+                g_b.half = g_b.pair = 0u;
+                g_b.state = BURST_PAIRS;
+            }
         }
     } else if (was == BURST_WINDOWS) {
+        cp_sync_weights();
         if (g_b.swayed && g_b.k >= 3u) fpvos_sway_heard(&g_b.sway, &t->s, &BURST_DSP(FPVOS_BURST_AT_NUM), g_b.k, g_b.count);
         g_b.k += g_b.count;
         burst_ease();
+        if (g_b.k == 3u && g_b.cp_mrc) {
+            if (!cp_run_header()) {
+                BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_ALONG) = 0u;
+                BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_ALL)   = 1u;
+            }
+        } else if (g_b.k > 3u && g_b.k < FPVOS_WIDE_SYMS && g_b.cp_mrc && g_b.keep != 2u &&
+                   BURST_DSP(FPVOS_BURST_AT_CP_PILOT) != 0u) {
+            cp_kick_pilots(g_b.k - 1u);
+        }
         if (g_b.k == 3u && !(g_bench & FPVOS_RXGAIN_BLIND) && burst_head_sways()) return 0u;
         if (g_b.k == 3u) {
             const uint32_t blind = g_bench & FPVOS_RXGAIN_BLIND;
@@ -2403,7 +2590,7 @@ static uint32_t burst_step(void) {
             if (!FPVOS_SYM0_FITS(along, all) && g_b.carried == 1u && !g_b.anchored && g_b.aside < BURST_ASIDES) {
                 int32_t by = 0; /* it is near: it says how far itself. Else half symbols after the place, before it */
                 for (uint32_t which = 0u; which < 2u && !by; which++) {
-                    if (fpvos_wide_aligned(&BURST_DSP(FPVOS_BURST_PLANES), &BURST_DSP(FPVOS_BURST_AT_SYM0 + 4u * which * FPVOS_BURST_TONES * t->s.m), &t->s, &by)) by *= 16;
+                    if (fpvos_wide_aligned(burst_yhead0_ptr(), &BURST_DSP(FPVOS_BURST_AT_SYM0 + 4u * which * FPVOS_BURST_TONES * t->s.m), &t->s, &by)) by *= 16;
                 }
                 if (by < (int32_t)t->s.fft / 2 && by > -(int32_t)t->s.fft / 2) by = fpvos_wide_aside(g_b.aside) * (int32_t)(8u * t->s.fft);
                 g_b.aside++;
@@ -2413,11 +2600,11 @@ static uint32_t burst_step(void) {
                 return 0u;
             }
             if (FPVOS_SYM0_FITS(along, all) && burst_to() && g_b.anchored) {
-                g_b.says = fpvos_wide_says(g_burst_mhz, &BURST_DSP(FPVOS_BURST_AT_SAID + 4u * FPVOS_BURST_TONES * t->s.m)) ? g_b.says + 1u : 0u;
+                g_b.says = fpvos_wide_says(g_burst_mhz, burst_said_ptr() + FPVOS_BURST_TONES * t->s.m) ? g_b.says + 1u : 0u;
                 if (g_b.says >= 2u) sched_stop(); /* the last one here gets no reply: that would be on the air when the radio has to change over */
             }
             if (!FPVOS_SYM0_FITS(along, all)) { /* not the air unit's, or not here */
-                if (g_b.gap && g_b.burst_p / 4u > g_b.quiet_p && fpvos_wide_only5(&BURST_DSP(FPVOS_BURST_PLANES), &t->s)) g_b.only5++;
+                if (g_b.gap && g_b.burst_p / 4u > g_b.quiet_p && fpvos_wide_only5(burst_yhead0_ptr(), &t->s)) g_b.only5++;
                 if (g_b.only5 >= BURST_ONLY5 && g_b.gap) {
                     burst_tell(0u);
                     return 1u;
@@ -2427,7 +2614,7 @@ static uint32_t burst_step(void) {
                 burst_tell(0u);
             } else if (g_b.carried && !g_b.anchored) { /* the first one at this width: it gets its reply already */
                 g_b.aside_by = 0;
-                const int half = g_b.halves < 5u && fpvos_wide_half(&BURST_DSP(FPVOS_BURST_AT_SAID + 4u * FPVOS_BURST_TONES * t->s.m), t->s.m);
+                const int half = g_b.halves < 5u && fpvos_wide_half(burst_said_ptr() + FPVOS_BURST_TONES * t->s.m, t->s.m);
                 const int32_t late = fpvos_wide_late(t, &BURST_DSP(FPVOS_BURST_AT_NUM)) + (half ? (int32_t)(8u * t->s.fft) : 0);
                 if (half || (g_b.carried == 1u && (late > BURST_OFF || late < -BURST_OFF))) { /* once more, where it is */
                     t->at = fpvos_wide_add(&t->s, t->at, late);
@@ -2440,6 +2627,10 @@ static uint32_t burst_step(void) {
                 burst_anchor();
                 g_b.anchored = 1u;
                 g_b.aside = 0u;
+            }
+            if (g_b.state == BURST_SYMBOLS && burst_keeps_all()) {
+                g_b.keep = 1u;
+                g_b.kk = 3u;
             }
         } else if (g_b.k == 15u && !g_b.keep && burst_keeps()) {
             burst_jump();
@@ -2523,14 +2714,15 @@ static uint32_t burst_step(void) {
     }
     case BURST_SYMBOLS: {
         if (g_b.keep == 2u) { /* they are out of the ring */
-            g_b.count = FPVOS_WIDE_SYMS - g_b.k < 4u ? FPVOS_WIDE_SYMS - g_b.k : 4u;
+            const uint32_t end = g_b.k < 15u ? 15u : FPVOS_WIDE_SYMS;
+            g_b.count = end - g_b.k < 4u ? end - g_b.k : 4u;
             fpvos_ease_tell(&BURST_DSP(FPVOS_BURST_AT_NUM), g_b.k - 3u, g_b.count, g_b.eased);
             burst_job(BURST_WINDOWS, 2u, 0u, fpvos_burst_windows(g_b.k, g_b.count) | FPVOS_BURST_KEPT, IQ_RING_BASE + burst_bytes(), burst_bytes());
             return 0u;
         }
         const uint32_t k = g_b.keep ? g_b.kk : g_b.k;
         const uint32_t first = fpvos_wide_window(t, k);
-        const uint32_t most = k < 3u ? 3u - k : k < 15u ? 15u - k : FPVOS_WIDE_SYMS - k;
+        const uint32_t most = g_b.keep ? (FPVOS_WIDE_SYMS - k) : (k < 3u ? 3u - k : k < 15u ? 15u - k : FPVOS_WIDE_SYMS - k);
         if (burst_from(burst_now(), first) > (int32_t)(g_b.ring - 1024u - 4u * t->s.symbol)) { /* the ring has gone over them */
             g_b.overruns++;
             burst_next(0);
@@ -2546,6 +2738,10 @@ static uint32_t burst_step(void) {
             }
             for (uint32_t i = k; i < k + n; i++) g_b.sway.step[i] = g_b.turned;
             if (k >= 3u && !g_b.keep) fpvos_ease_tell(&BURST_DSP(FPVOS_BURST_AT_NUM), k - 3u, n, g_b.eased);
+            if (g_b.cp_mrc) {
+                cp_sync_weights();
+                BURST_DSP(FPVOS_BURST_AT_CP_PILOT) = (k >= 3u && !g_b.cp_pil_busy) ? (uint32_t)TG_S2DSP_CP_MRC_PILOT_BASE : 0u;
+            }
             burst_job(BURST_WINDOWS, 2u, burst_ring(first), fpvos_burst_windows(k, n) | (g_b.keep ? FPVOS_BURST_KEEP : 0u), IQ_RING_BASE + burst_bytes(), burst_bytes());
             return 0u;
         }

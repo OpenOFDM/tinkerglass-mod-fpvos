@@ -55,6 +55,7 @@ static void sync_gain_mbox(void)
         g_mbox.gain_idx[a]  = g_gain_idx[a];
         g_mbox.gain_byte[a] = g_gain_byte[a];
     }
+    g_mbox.fem_lna_mask = rfic_fem_lna_mask() | ((g_fem_rx_b1 & 0xffu) << 8);
 }
 
 static void agc_reset(int enable)
@@ -150,9 +151,10 @@ static enum fpvos_l1c_status handle_tune(uint32_t freq_arg, uint32_t mode_arg, i
         if (gain_arg == FPVOS_L1C_GAIN_KEEP && g_has_tuned) {
             steps[a] = (g_mbox.ant_mask >> a & 1u) ? g_gain_idx[a] : was_on;
         } else {
-            /* Start mid-range (+25 dB) under pre-lock AGC so near-field never clips on ms 0. */
+            /* Start mid-range (+25 dB) under pre-lock AGC so near-field never clips on ms 0.
+             * Trim and FEM LNA bypass compensation are applied inside rfic_tune_port(). */
             int32_t db = auto_gain ? 25 : gain_arg;
-            steps[a] = fpvos_l1c_gain_db_to_step(db, (int32_t)g_rx_gain_trim[a]);
+            steps[a] = fpvos_l1c_gain_db_to_step(db, 0);
         }
     }
 
@@ -400,6 +402,7 @@ void HardFault_Handler(void)
 int main(void)
 {
     clear_mbox();
+    rfic_init_fem_defaults();
     g_mbox.version    = FPVOS_L1C_VERSION;
     g_mbox.rc_port[0] = 16u;
     g_mbox.rc_port[1] = 16u;

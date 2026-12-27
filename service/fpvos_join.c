@@ -16,6 +16,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "fpvos_cp_mrc.h"
 #include "fpvos_tx_cal.h"
 #include "fpvos_tx_pwr.h"
 #include "fpvos_tx_sched.h"
@@ -1384,6 +1385,8 @@ static void *join_ctl_worker(void *arg) {
     const char *hurt = getenv("FPVOS_HURT"); /* 0, 1: that half of every 61st burst counts as unreadable, 2: both */
     const uint32_t without = (getenv("FPVOS_NO_AGAIN") ? FPVOS_RXGAIN_NO_AGAIN : 0u) | (getenv("FPVOS_NO_SWAY") ? FPVOS_RXGAIN_NO_SWAY : 0u) |
                              (getenv("FPVOS_NO_BEND") ? FPVOS_RXGAIN_NO_BEND : 0u) |
+                             (getenv("FPVOS_NO_CP_MRC") ? FPVOS_RXGAIN_NO_CP_MRC : 0u) |
+                             (getenv("FPVOS_NO_IRC") ? FPVOS_RXGAIN_NO_IRC : 0u) |
                              (!hurt ? 0u : hurt[0] == '0' ? FPVOS_RXGAIN_HURT0 : hurt[0] == '1' ? FPVOS_RXGAIN_HURT1 : FPVOS_RXGAIN_HURT0 | FPVOS_RXGAIN_HURT1);
     int faded = 0, gapped = 0;
     join_ctx *c = k->c;
@@ -1982,14 +1985,19 @@ int cmd_join(int argc, char **argv) {
     c->rxq = malloc((size_t)JOIN_RXQ_SLOTS * S2_FIQ_SLOT_BYTES);
     int mem_ok = c->burst && c->rxq;
 
-    size_t ap_len = 0, l1c_len = 0;
+    size_t ap_len = 0, l1c_len = 0, cp_len = 0;
     uint8_t *ap = mem_ok ? fpvos_load_ap_image(&ap_len) : NULL, *l1c = mem_ok ? fpvos_load_l1c_image(&l1c_len) : NULL;
+    uint8_t *cp = (mem_ok && !getenv("FPVOS_NO_CP_MRC")) ? fpvos_load_cp_image(&cp_len) : NULL;
     int loaded = 0;
     pthread_t rx_thr, au_thr;
     int rx_thr_ok = 0, au_thr_ok = 0;
 
     if (ap && l1c) {
-        const s2_load_plan plan = { .ap = ap, .ap_len = ap_len, .l1c = l1c, .l1c_len = l1c_len };
+        const s2_load_plan plan = {
+            .ap = ap, .ap_len = ap_len,
+            .l1c = l1c, .l1c_len = l1c_len,
+            .cp = cp, .cp_len = cp_len,
+        };
         loaded = (fpvos_radio_load(&plan, &g_stop) == 0);
     }
     int tuned = 0;
@@ -2336,6 +2344,20 @@ int cmd_join(int argc, char **argv) {
                        (tx_fin.solved_word0 >> 16) & 0xffu);
             }
         }
+        if (cp != NULL) {
+            struct fpvos_cp_ctrl cpc;
+            memset(&cpc, 0, sizeof cpc);
+            if (s2_bridge_read_shm((uint32_t)TG_S2DSP_CP_CTRL_GLOBAL, &cpc, sizeof cpc, 1000) == 0 &&
+                cpc.magic == FPVOS_CP_MRC_MAGIC) {
+                printf("join: cp magic=0x%08x ver=%u rdy=%u hb=%u seq=%u/%u wgen=%u wslot=%u hdr=%u pil=%u cyc(hdr=%.1fus max=%.1fus pil=%.1fus) irc=%u last(sgn=%d rate=%d along=%d/%d pwr=%d sh=%u/%u/%u/%u) fault=(0x%08x,0x%08x)\n",
+                       cpc.magic, cpc.version, cpc.ready, cpc.heartbeat, cpc.req_seq, cpc.ack_seq,
+                       cpc.w_gen, cpc.w_slot, cpc.header_cnt, cpc.pilot_cnt,
+                       cpc.last_header_cyc / 416.0, cpc.max_header_cyc / 416.0, cpc.last_pilot_cyc / 416.0,
+                       cpc.irc_used_cnt, cpc.out_signs, cpc.out_rate, cpc.out_along, cpc.out_all,
+                       cpc.out_power_sum, cpc.out_share_q8[0], cpc.out_share_q8[1],
+                       cpc.out_share_q8[2], cpc.out_share_q8[3], cpc.fault_cfsr, cpc.fault_hfsr);
+            }
+        }
         rc = stream_ok || g_stop ? 0 : 1;
     }
     if (c->end == FPVOS_END_STOPPED && !g_stop)
@@ -2396,6 +2418,7 @@ int cmd_join(int argc, char **argv) {
     }
     free(ap);
     free(l1c);
+    free(cp);
 
     free(c->burst);
     free(c->rxq);
