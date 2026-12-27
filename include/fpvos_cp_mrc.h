@@ -697,6 +697,13 @@ static inline void fpvos_cp_smooth11_sym0_step4(const fpvos_cp_ci16 *x, fpvos_cp
     fpvos_cp_smooth11_point(x, y, n, n - 4u);
 }
 
+/* At the band's ends one neighbour is missing. The one inside taken twice pulls the channel its way by half a step, 11 degrees with the window's 1.4 a
+ * tone, which 64-QAM does not take: a line through the last three instead, its value at the last. */
+static inline uint32_t fpvos_cp_smooth3_end(uint32_t x0, uint32_t x1, uint32_t x2) {
+    const fpvos_cp_ci16 a = fpvos_cp_half_word(x0), b = fpvos_cp_half_word(x1), c = fpvos_cp_half_word(x2);
+    return fpvos_cp_pack(fpvos_cp_sat16((5 * (int32_t)a.i + 2 * (int32_t)b.i - c.i) * 5461 >> 15), fpvos_cp_sat16((5 * (int32_t)a.q + 2 * (int32_t)b.q - c.q) * 5461 >> 15));
+}
+
 /* Step-8/16 3-tap raised-cosine smoother over active sym0 tones (0, stp, ... below DC; half+1, half+1+stp, ... above DC).
  * Uses hardware 1-cycle SHADD16 to compute the exact [0.25, 0.50, 0.25] Hann raised-cosine filter in 2 cycles/anchor!
  *   scale_53 == 0: amplitude 1.0  (exact match to smooth11 on sym0 `first`)
@@ -711,7 +718,7 @@ static inline void fpvos_cp_smooth3_active_step(const fpvos_cp_ci16 *x, fpvos_cp
         const uint32_t xm = (t >= stp) ? xu[t - stp] : xu[stp];
         const uint32_t xc = xu[t];
         const uint32_t xp = (t + stp < half) ? xu[t + stp] : xu[half + 1u];
-        uint32_t v = fpvos_cp_shadd16(xc, fpvos_cp_shadd16(xm, xp));
+        uint32_t v = t ? fpvos_cp_shadd16(xc, fpvos_cp_shadd16(xm, xp)) : fpvos_cp_smooth3_end(xc, xp, xu[2u * stp]);
         if (scale_53) {
             const int16_t vi = fpvos_cp_sat16(((int32_t)(int16_t)(v & 0xffffu) * 27307) >> 14);
             const int16_t vq = fpvos_cp_sat16(((int32_t)(int16_t)(v >> 16) * 27307) >> 14);
@@ -724,7 +731,7 @@ static inline void fpvos_cp_smooth3_active_step(const fpvos_cp_ci16 *x, fpvos_cp
         const uint32_t xm = (c >= half + stp + 1u) ? xu[c - stp] : xu[half - stp];
         const uint32_t xc = xu[c];
         const uint32_t xp = (c + stp < n) ? xu[c + stp] : xu[c];
-        uint32_t v = fpvos_cp_shadd16(xc, fpvos_cp_shadd16(xm, xp));
+        uint32_t v = c + stp < n ? fpvos_cp_shadd16(xc, fpvos_cp_shadd16(xm, xp)) : fpvos_cp_smooth3_end(xc, xm, xu[c - 2u * stp]);
         if (scale_53) {
             const int16_t vi = fpvos_cp_sat16(((int32_t)(int16_t)(v & 0xffffu) * 27307) >> 14);
             const int16_t vq = fpvos_cp_sat16(((int32_t)(int16_t)(v >> 16) * 27307) >> 14);
@@ -809,8 +816,14 @@ static inline void fpvos_cp_quantize_bq(struct fpvos_cp_mrc_state *st) {
 static inline void fpvos_cp_weights_end(uint32_t *w, uint32_t n, uint32_t stp) {
     const fpvos_cp_ci16 a = fpvos_cp_half_word(w[n - 2u * stp]), b = fpvos_cp_half_word(w[n - stp]);
     const int32_t di = (int32_t)b.i - a.i, dq = (int32_t)b.q - a.q, by = (int32_t)(16u / stp);
+    /* That way is a circle, not a line: at 22 degrees between two anchors a line ends 7 % too far out, and 64-QAM's points with it. So back by
+     * |b - a|^2 / |b|^2 of b at a whole step, by the square of the way before. (Not by more than a quarter: then it is no turn, but a hole.) */
+    const float size = (float)b.i * (float)b.i + (float)b.q * (float)b.q, step = (float)di * (float)di + (float)dq * (float)dq;
+    const int32_t bent = 4.0f * step < size ? (int32_t)(step / size * 32768.0f) : 8192;
+    const int32_t bi = b.i * bent >> 15, bq = b.q * bent >> 15;
     for (uint32_t i = 1u; i < stp; i++) {
-        w[n - stp + i] = fpvos_cp_pack(fpvos_cp_sat16(b.i + (di * (int32_t)i * by >> 4)), fpvos_cp_sat16(b.q + (dq * (int32_t)i * by >> 4)));
+        const int32_t f = (int32_t)i * by;
+        w[n - stp + i] = fpvos_cp_pack(fpvos_cp_sat16(b.i + (di * f >> 4) - (bi * f * f >> 8)), fpvos_cp_sat16(b.q + (dq * f >> 4) - (bq * f * f >> 8)));
     }
 }
 

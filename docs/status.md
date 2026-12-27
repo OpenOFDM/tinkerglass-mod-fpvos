@@ -727,8 +727,10 @@ A new instruction in a kernel is right only once the kernel itself ran on the go
     | tone by tone, band's edge mended | 8.8 / 0.7 | 16.5 / 14.3 / 10.1 | 16.0 / 0.3 | 17.3 / 13.5 / 4.9 |
     | the same, and the squashing taken back | 8.8 / 0.7 | 15.7 / 5.4 / 2.5 | 16.0 / 0.3 | 16.4 / 4.6 / 0.6 |
 
-    The band's edge: the last 15 tones had the last anchor's weight, up to 20 degrees off, a wrong bit in nearly every pair of code words and so a pass each (`fpvos_cp_weights_end()`). MCS 10 still takes some 13 to 15
-    passes with a clean signal, one weight none at 20 MHz: open. With something else on the air, from one direction and at 20 dB: one weight loses 55 % and more from -5 dB against the signal on, tone by tone none up to +6 dB.
+    The band's edge: the last 15 tones had the last anchor's weight, up to 20 degrees off, a wrong bit in nearly every pair of code words and so a pass each (`fpvos_cp_weights_end()`). At MCS 10 it took
+    13 to 15 passes with a clean signal all the same, until 2026-12-27: (1) the average over three anchors took the inner neighbour twice at the band's ends, 11 degrees off there (`fpvos_cp_smooth3_end()`: a line through the last three
+    instead); (2) behind the last anchor the weights went on along a line, 7 % too large at the end (now along the circle). Now 0.0 as with one weight. MCS 8 gains too (the table is from before): 20 MHz, squashed, 26 dB: 5.8 -> 2.0, one weight 3.3;
+    21 dB: 9.5 -> 6.1, one weight 5.3; 40 MHz: 1.5 -> 0.6 and 6.4 -> 5.3, one weight 3.5 and 15.6. With something else on the air, from one direction and at 20 dB: one weight loses 55 % and more from -5 dB against the signal on, tone by tone none up to +6 dB.
     The last row is not on the DSP: what was sent is made again out of the combined tones, its size put right, and the difference added; two more transforms a symbol.
 
     With it: the log may grow to 4 MB (256 KB before: the first 68 s of that flight were gone). `BURST_PASS_US` is 13 (20). That brings hardly more passes, as the bridge reckons the time left anew for each job, but the

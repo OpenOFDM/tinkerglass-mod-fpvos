@@ -380,12 +380,60 @@ static void test_weights_end(void) {
             worst = fmax(worst, hypot(v.i - 12000.0 * cos(a * k), v.q - 12000.0 * sin(a * k)) / 12000.0);
         }
         printf("weights behind the last anchor, step %d: off by %.1f %% at most\n", stp, 100.0 * worst);
-        CHECK(worst < 0.16); /* held, as it was: 0.36 */
+        CHECK(worst < 0.03); /* the same between any two anchors; along a line: 0.13; held: 0.36 */
     }
+}
+
+/* So does the channel at the band's ends, where the average has one neighbour only */
+static void test_smooth_ends(void) {
+    static fpvos_cp_ci16 x[1728], y[1728];
+    for (int stp = 8; stp <= 16; stp += 8) {
+        const int n = stp == 8 ? 864 : 1728;
+        const double a = 2.0 * PI_D * 8.0 / (stp == 8 ? 1024.0 : 2048.0);
+        for (int k = 0; k < n; k++) x[k].i = (int16_t)lrint(8000.0 * cos(a * k)), x[k].q = (int16_t)lrint(8000.0 * sin(a * k));
+        fpvos_cp_smooth3_active_step(x, y, (uint32_t)n, (uint32_t)stp, 0);
+        double worst = 0.0;
+        for (int k = 0; k < n; k += stp) { /* above the middle it is the next tone's */
+            const double at = a * (k + (k >= n / 2)), turn = atan2(y[k].q * cos(at) - y[k].i * sin(at), y[k].i * cos(at) + y[k].q * sin(at));
+            worst = fmax(worst, fabs(turn) * 180.0 / PI_D);
+        }
+        printf("the channel at the anchors, step %d: turned by %.1f degrees at most\n", stp, worst);
+        CHECK(worst < 1.5); /* the inner neighbour taken twice: 11 */
+    }
+}
+
+/* What this comes to: a clean signal at MCS 10 needs hardly a pass, and took one for nearly every pair */
+static void test_clean_mcs10(void) {
+    static ar8030_burst_tables bt;
+    static ar8030_cf air[LEN];
+    static uint8_t sent[2 * WORDS][L];
+    static ar8030_ci16 x[4][LEN];
+    CHECK(ar8030_burst_tables_make(&bt, 4) == 0);
+    uint32_t all = 0u;
+    for (uint32_t b = 0u; b < 4u; b++) {
+        const int len = burst_test_air(&bt, 10, 0, 0, 900u + b, air, sent);
+        double sum = 0.0;
+        for (int i = LEAD; i < LEAD + 27 * bt.symbol; i++) sum += air[i].re * air[i].re + air[i].im * air[i].im;
+        const double size = 260.0 / sqrt(sum / (27.0 * bt.symbol)), noise = 260.0 * pow(10.0, -32.0 / 20.0) * sqrt((double)bt.fft / bt.tones / 2.0);
+        for (int a = 0; a < 4; a++) for (int i = 0; i < len; i++) {
+            const double c = cos(1.7 * a + b), s = sin(1.7 * a + b);
+            x[a][i].i = (int16_t)lround(fmax(-2048.0, fmin(2047.0, (air[i].re * c - air[i].im * s) * size + noise * nrand())));
+            x[a][i].q = (int16_t)lround(fmax(-2048.0, fmin(2047.0, (air[i].re * s + air[i].im * c) * size + noise * nrand())));
+        }
+        fpvos_comb_cov quiet;
+        measure_quiet(x, 256, &quiet);
+        uint32_t passes = 0u;
+        CHECK(decode_burst_per_tone(&bt, x, &quiet, 4u, 0u, 1, 1, 300.0, &passes, NULL) == 0);
+        all += passes;
+    }
+    printf("cp_mrc_test: MCS 10, clean: %u passes in 4 bursts\n", all);
+    CHECK(all <= 8u);
 }
 
 int main(void) {
     test_weights_end();
+    test_smooth_ends();
+    test_clean_mcs10();
     test_tables_match();
     test_precision_matrix();
     test_end_to_end_multipath_and_irc();
