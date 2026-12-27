@@ -687,7 +687,7 @@ static void join_width_setting(join_ctx *c) {
 
 /* The modem asks the air unit for the level that suits (fpvos_air_pwr.h). What it asked for and why, and the unit's own reports for it */
 static void join_power(join_ctx *c, const fpvos_rx_stats *st) {
-    static const char *const k_why[] = { "", "strong signal", "weak signal", "half bursts lost", "back at 5 MHz", "it says so", "fixed", "it does not answer" };
+    static const char *const k_why[] = { "", "strong signal", "weak signal", "half bursts lost", "back at 5 MHz", "it says so", "fixed", "it does not answer", "once more, to be sure" };
     pthread_mutex_lock(&c->s_mu);
     if (st->air.dbm4) c->air_said = (uint32_t)st->air.count << 8 | st->air.dbm4;
     pthread_mutex_unlock(&c->s_mu);
@@ -722,8 +722,10 @@ static void join_air(join_ctx *c, int linked, uint64_t now) {
         pthread_mutex_unlock(&c->s_mu);
     }
     pthread_mutex_lock(&c->s_mu);
-    c->air_most = linked ? fpvos_air_most(&want, &r) : 0;
+    const int most = linked ? fpvos_air_most(&c->air, &want, &r) : 0, news = most && most != c->air_most;
+    c->air_most = most;
     pthread_mutex_unlock(&c->s_mu);
+    if (news) printf("join: air unit: %s, up to %d dBm\n", r.models != c->air.models ? r.model : "it has not said its model", most);
     if (ask & FPVOS_AIR_ASK_POWER) printf("join: air unit: its power setting is %u, asking for %d (mW, one more: up to)\n", r.power, want.power);
     if (ask & FPVOS_AIR_ASK_LOW) printf("join: air unit: asking for low power while disarmed: %s\n", want.low_power ? "on" : "off");
     if (fpvos_air_text(say, value, text, sizeof text))

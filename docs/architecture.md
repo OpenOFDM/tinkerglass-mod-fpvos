@@ -444,6 +444,8 @@ is too high (45 in the first session, with 3 damaged pictures).
   power or leaving it is shown in DJI's own message box (`stock_osd_say()`), below any message of DJI's.
   The setting is a fixed 25 mW or "Up to" 100, 200 or 500 mW (kestrel-air's levels 101, 201, 501), 200 if nothing is set. The air unit
   keeps it, so **the first link can change what the air unit had**. The control loop never sends `0x22`.
+  How far that goes depends on the model, which kestrel-air says every 2 s in type 0x50 (text, `model=BETAFPV P1 Air`; up to 1 kB, gathered from several packets, CRC-32C): Ascent Lite 19 dBm, P1 23, Lite+ 26, Draco 28. The GT Pro
+  has 2 dB less by the same name (two antennas). The lower of that and the setting is the highest level we count on (`fpvos_air_most()`). A model we do not know counts as having the setting, and the readings show if not.
 - **How strong it sends within that** (`fpvos_air_pwr.h`, on the AP, every 50 ms, after rate and width). At full power the amplifier
   squashes the signal's peaks. While the signal is strong we ask for less, at most 2 dB at once, down to 16 dBm; when it gets
   weaker, or three half bursts are lost within 0.5 s, for the highest level at once. The measure is the signal over the noise before the burst, all antennas
@@ -454,6 +456,7 @@ is too high (45 in the first session, with 3 damaged pictures).
     into 3 replies, one for more into 6. The host sends 14 patterns once (`FPVOS_SAY_PWR_AT`), the AP puts the level together itself.
   - No less within 3 s of asking for more (longer each time if half bursts got lost within 10 s of a step down), nor within 1 s of another rate or width. None at 5 MHz: full power there.
   - The air unit announces its level in a control message we cannot read. The host passes on the reading in type 5 (1/4 dBm, up to 1.5 dB off on a P1). If it is more than 2 dB from what we
-    asked for, it is taken as right. Three short answers in a row count as heat (kestrel-air allows 20 dBm then), and we ask for more every 10 s only. Three times no change at all: we stop asking.
+    asked for, it is taken as right. Three short answers in a row: it has no more, or is hot (kestrel-air allows 20 dBm then). That counts as its highest level until it says more, and we ask for all of it every 10 s only.
+    "All of it" is always said a second time 0.8 s later: with 2 dB missing the reading would not show that it got lost. Three times no change at all: we stop asking.
   - None while it is in low power, or when its reports name another setting than ours. After a lost link both sides are at the highest level again.
   - Each request is in the log ("air unit's power:") with the reason, both levels, the signal, the passes since the last change and the reading.

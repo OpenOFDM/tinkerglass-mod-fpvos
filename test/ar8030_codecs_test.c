@@ -299,6 +299,43 @@ static void test_osd_and_air_commands(void) {
     assert(p.air.count == 3);
     assert(ar8030_osd_push(&p, ver, 21) == 0 && p.air.low_setting == 0); /* cut short */
 
+    /* Type 0x50: what it is, as kestrel-air's frame_build() makes it. Whole, in pieces of any size, with reports around it */
+    static const char k_info[] = "app=kestrel-air\nver=3a84d7e6\nboard=0\nmodel=BETAFPV P1 Air\nsensor=sc231ai\nradiofw=open8030\nfov=";
+    uint8_t info[1035];
+    const size_t body = 1001u, all = body + 11u;
+    memset(info, 'x', sizeof info);
+    info[0] = 0xfe; info[1] = 0xa5; info[3] = 9;
+    info[4] = (uint8_t)(body << 4); info[5] = (uint8_t)(body >> 4);
+    info[2] = (uint8_t)(info[3] + info[4] + info[5]);
+    info[6] = 0x50;
+    memcpy(info + 7, k_info, sizeof k_info - 1u);
+    info[6 + body] = 0;
+    const uint32_t icrc = ar8030_crc32c_raw(info, 7u + body);
+    for (int i = 0; i < 4; i++) info[7u + body + (size_t)i] = (uint8_t)(icrc >> (8 * i));
+    assert(!p.air.models && !p.air.model[0]);
+    uint32_t said = 0u;
+    for (size_t piece = 7u; piece <= all; piece += 83u) {
+        const uint64_t reports = p.air.count;
+        for (size_t at = 0u; at < all; at += piece) (void)ar8030_osd_push(&p, info + at, all - at < piece ? all - at : piece);
+        assert(p.air.models == ++said && !strcmp(p.air.model, "BETAFPV P1 Air"));
+        (void)ar8030_osd_push(&p, rep, sizeof rep);
+        assert(p.air.count == reports + 1u);
+    }
+    (void)ar8030_osd_push(&p, info, 600);           /* a piece lost: the report behind it counts, and so does the next one */
+    rep[2] = (uint8_t)(rep[3] + rep[4] + rep[5]);
+    const uint64_t reports = p.air.count;
+    (void)ar8030_osd_push(&p, rep, sizeof rep);
+    assert(p.air.count == reports + 1u && p.air.models == said);
+    (void)ar8030_osd_push(&p, info, all);
+    assert(p.air.models == ++said);
+    info[60] ^= 1u;                                 /* damaged */
+    (void)ar8030_osd_push(&p, info, all);
+    assert(p.air.models == said && !strcmp(p.air.model, "BETAFPV P1 Air"));
+    info[4] = info[5] = 0xffu;                      /* longer than there can be */
+    info[2] = (uint8_t)(info[3] + info[4] + info[5]);
+    (void)ar8030_osd_push(&p, info, sizeof info);
+    assert(p.air.models == said && !p.info_len);
+
     /* Type 2 MSP v2 cmd=182 DisplayPort screen writing "FPV" at (row=2, col=5) */
     uint8_t msp[32];
     size_t mp = 0;

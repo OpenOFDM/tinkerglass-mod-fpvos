@@ -79,9 +79,55 @@ void ar8030_osd_init(ar8030_osd_parser *p) {
     p->air.low_setting = -1;
 }
 
+/* What the air unit is (kestrel-air's KA_MSG_INFO): "key=value" lines. Only a whole one counts, by its CRC */
+static void info_read(ar8030_osd_parser *p, size_t body) {
+    static const char k_key[] = "model=";
+    const uint8_t *f = p->info, *end = f + 6u + body;
+    const uint32_t crc = (uint32_t)end[1] | (uint32_t)end[2] << 8 | (uint32_t)end[3] << 16 | (uint32_t)end[4] << 24;
+    if (ar8030_crc32c_raw(f, 7u + body) != crc) return;
+    for (const uint8_t *l = f + 7u; l < end;) {
+        const uint8_t *e = memchr(l, '\n', (size_t)(end - l));
+        if (!e) e = end;
+        const size_t key = sizeof k_key - 1u, n = (size_t)(e - l);
+        if (n > key && !memcmp(l, k_key, key)) {
+            const size_t size = n - key < sizeof p->air.model ? n - key : sizeof p->air.model - 1u;
+            for (size_t i = 0u; i < size; i++) p->air.model[i] = l[key + i] >= 0x20u && l[key + i] < 0x7fu ? (char)l[key + i] : '?';
+            p->air.model[size] = 0;
+            p->air.models++;
+            return;
+        }
+        l = e + 1;
+    }
+}
+
+/* It is longer than a packet may be: gathered on the side, so that a lost piece costs nothing else. The next one comes 2 s later */
+static void info_push(ar8030_osd_parser *p, const uint8_t *d, size_t n) {
+    if (n >= 6u && d[0] == 0xfeu && d[1] == 0xa5u && d[2] == (uint8_t)(d[3] + d[4] + d[5])) p->info_len = 0u; /* another message: the rest got lost */
+    for (size_t i = 0u; i < n;) {
+        if (!p->info_len) {
+            while (i + 7u <= n && !(d[i] == 0xfeu && d[i + 1u] == 0xa5u && d[i + 6u] == 0x50u && d[i + 2u] == (uint8_t)(d[i + 3u] + d[i + 4u] + d[i + 5u]))) i++;
+            if (i + 7u > n) return;
+        }
+        const uint8_t *h = p->info_len ? p->info : d + i;
+        const size_t body = (size_t)((uint32_t)h[4] | (uint32_t)h[5] << 8) >> 4, all = body + 11u;
+        if (all > sizeof p->info) {     /* (only at its beginning) */
+            i += 7u;
+            continue;
+        }
+        const size_t left = all - p->info_len, take = left < n - i ? left : n - i;
+        memcpy(p->info + p->info_len, d + i, take);
+        p->info_len += take;
+        i += take;
+        if (p->info_len < all) return;
+        p->info_len = 0u;
+        info_read(p, body);
+    }
+}
+
 int ar8030_osd_push(ar8030_osd_parser *p, const uint8_t *d, size_t n) {
     if (!p || !d) return 0;
     int fresh = 0;
+    info_push(p, d, n);
     for (size_t i = 0u; i + 11u <= n;) {
         if (d[i] != 0xfeu || d[i + 1u] != 0xa5u) {
             i++;

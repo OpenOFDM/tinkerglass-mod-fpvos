@@ -736,6 +736,7 @@ A new instruction in a kernel is right only once the kernel itself ran on the go
     "Now" is main's combining with the squashing undone, "tone by tone" is PR 13's. Half bursts lost: none, but in the last row. There 19 dBm loses 18.9 % at 40 MHz (now), and **automatic loses some too**:
     0.42 % at 40 MHz both ways, 0.05 % at 20 MHz (now), where 22 dBm loses none. It is one gap of some 45 ms until the air unit is back at full power.
     *Assumed:* 1 dB less from the air unit is 1 dB less here; the amplifier's curve between 13 and 22 dBm; four recorded channels stand for all at 40 MHz. The thresholds are from the P1, not tried for others.
+    *Its highest level by the model* (2026-12-27, host tests only, nothing live): "Up to 500 mW" on a P1 now counts as 23 dBm, not 26. To see in the log: "air unit: BETAFPV P1 Air, up to 22 dBm" within 2 s of the link.
     To do, on both P1s (they differ), with a fan and short runs: `FPVOS_AIR=1 join --air-power=DBM` (bench: holds one level; the setting must be "Up to" a higher one) at 13, 16, 18, 20, 22: does it take
     the request, squashing and passes at each; then automatic with a fade and a recovery. Before any install the transmitter checks of PR 11.
     1, 2 and 4 W air units are not in the menu: the model has to be read first, and someone has to test it.

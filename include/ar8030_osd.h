@@ -29,6 +29,7 @@ extern "C" {
 #define AR8030_OSD_ROWS      20
 #define AR8030_NO_TEMP       (-1000)
 #define AR8030_MSP_MAX_SIZE  8192u
+#define AR8030_INFO_MAX      1152u /* kestrel-air sends 1024 at most, and 11 around it */
 
 /* Ground -> air FE A5 command IDs */
 #define AR8030_CMD_VIDEO_MODE 0x08u /* payload: channel (0: live view), u16 LE width, height, u8 pictures a second. It is kept there */
@@ -57,6 +58,8 @@ typedef struct {
     uint8_t  no_picture; /* counts reads of the encoder that brought nothing */
     uint8_t  not_sent;   /* counts packets its radio did not take, 0..15 */
     uint64_t count;
+    char     model[32];  /* what it calls itself: "BETAFPV P1 Air" (type 0x50, every 2 s); "": not said */
+    uint32_t models;     /* so often it said that */
 } ar8030_air_report;
 
 typedef struct {
@@ -64,6 +67,8 @@ typedef struct {
     ar8030_air_report air;
     uint8_t           msp_buf[9 + AR8030_MSP_MAX_SIZE];
     size_t            msp_len;
+    uint8_t           info[AR8030_INFO_MAX]; /* its info message, which may come in pieces */
+    size_t            info_len;
 } ar8030_osd_parser;
 
 void     ar8030_osd_init(ar8030_osd_parser *p);

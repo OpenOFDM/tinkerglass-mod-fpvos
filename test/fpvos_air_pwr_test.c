@@ -47,7 +47,7 @@ static void run(double seconds, double sway) {
         look = now + 50000u;
         const int was = p.is, want = fpvos_pwr_step(&p, now, &seen);
         if (!want) continue;
-        assert(want == p.asked && want == p.is && want <= p.most);
+        assert(want == p.asked && p.is == (want < p.top ? want : p.top) && want <= p.most);
         u.asks++;
         u.ups += want > was;
         u.downs += want < was;
@@ -162,7 +162,7 @@ int main(void) {
     assert(u.level == 22 && p.why == FPVOS_PWR_NARROW);
     asks = u.asks;
     run(30.0, 1.0);
-    assert(u.asks == asks);
+    assert(u.asks == asks + 1);                             /* (once more) */
     /* Nor while the rate moves */
     seen.mhz = 20;
     g_way += 3.0;
@@ -229,6 +229,58 @@ int main(void) {
     g_way -= 25.0;
     run(0.3, 1.0);
     assert(u.level == 23);
+    /* The same with an amplifier that ends well below, and nothing known of the model: it finds out, and does as if that were the setting */
+    for (int most = 16; most <= 23; most++) {
+        for (double s = 18.0; s <= 38.0; s += 4.0) {
+            begin(26, s + 26.0 - most);
+            u.most = u.level = most;
+            run(40.0, 1.0);
+            const int found = u.level;
+            assert(p.top == most && p.is == u.level);
+            asks = u.asks;
+            run(60.0, 1.0);
+            assert(u.level == found && u.asks - asks <= (found == most ? 7 : 1));
+            begin(most, s);
+            run(40.0, 1.0);
+            assert(abs(u.level - found) <= 1);
+            begin(26, s + 26.0 - most);                     /* and all of it when the signal is gone, even if a request is lost */
+            u.most = u.level = most;
+            run(40.0, 1.0);
+            g_way -= 25.0;
+            u.lose = 1;
+            run(3.0, 1.0);
+            assert(u.level == most || (u.level == most - 1 && u.level == FPVOS_PWR_LEAST)); /* 1 dB is not worth asking */
+        }
+    }
+    begin(22, 27.0);                                        /* 2 dB down, and the request for all of it is lost: its reports do not tell */
+    run(20.0, 0.5);
+    assert(u.level == 20);
+    g_way -= 15.0;
+    u.lose = 1;
+    run(0.5, 1.0);
+    assert(u.level == 20 && p.is == 22);
+    run(1.0, 1.0);
+    assert(u.level == 22);
+    begin(22, 27.0);                                        /* both lost: then only half bursts that get lost can tell */
+    run(20.0, 0.5);
+    g_way -= 15.0;
+    u.lose = 2;
+    run(12.0, 1.0);
+    assert(u.level == 20 && p.is == 22);
+    seen.halves_bad += 4u;
+    run(0.2, 1.0);
+    assert(u.level == 22);
+    asks = u.asks;
+    for (int i = 0; i < 60; i++) seen.halves_bad += 4u, run(1.0, 1.0); /* it goes on: not asked all the time */
+    assert(u.asks - asks <= 6);
+    /* It was only hot: when it has more again, that is seen, and it is not taken for deaf */
+    begin(22, 21.0);
+    u.most = u.level = 18;
+    run(15.0, 0.2);
+    assert(p.top == 18);
+    u.most = u.level = 22;
+    run(2.0, 0.2);
+    assert(p.top == 22 && p.is == 22 && !p.deaf);
     begin(19, 40.0);                                        /* "up to 100 mW" */
     run(30.0, 1.0);
     assert(u.level == FPVOS_PWR_LEAST);

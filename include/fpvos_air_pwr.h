@@ -44,13 +44,14 @@
 #define FPVOS_PWR_SAYS_US      800000u  /* its report is older than the request until then */
 #define FPVOS_PWR_OFF_BY       8        /* 1/4 dB its reading may be off: 1.5 dB at 23 dBm, 0.75 at 19 on a P1 */
 #define FPVOS_PWR_DEAF         3u       /* so often it stayed where it was: it takes no requests */
-#define FPVOS_PWR_SHORT        3u       /* so often in a row it did not go up as far as asked: not a lost request, it is hot, */
-#define FPVOS_PWR_CAP_US       10000000u /* and not asked for more for so long, each time */
+#define FPVOS_PWR_SHORT        3u       /* so often in a row it did not go up as far as asked: not a lost request. It is hot, or has no more: that is
+                                         * its highest level then, */
+#define FPVOS_PWR_CAP_US       10000000u /* and only so often it is asked for more, if that is needed */
 #define FPVOS_PWR_UP_TIMES     6u       /* replies a request goes into */
 #define FPVOS_PWR_DOWN_TIMES   3u
 
 /* Why: also on the wire to the host */
-enum { FPVOS_PWR_NONE, FPVOS_PWR_STRONG, FPVOS_PWR_WEAK, FPVOS_PWR_FAILS, FPVOS_PWR_NARROW, FPVOS_PWR_SAID, FPVOS_PWR_FIXED, FPVOS_PWR_NO_ANSWER };
+enum { FPVOS_PWR_NONE, FPVOS_PWR_STRONG, FPVOS_PWR_WEAK, FPVOS_PWR_FAILS, FPVOS_PWR_NARROW, FPVOS_PWR_SAID, FPVOS_PWR_FIXED, FPVOS_PWR_NO_ANSWER, FPVOS_PWR_AGAIN };
 
 /* What is on the air at a look */
 typedef struct {
@@ -64,12 +65,13 @@ typedef struct {
     int32_t  most;          /* its highest level, dBm; 0: it takes no requests */
     int32_t  fixed;         /* bench: this one and no other; 0: as it suits */
     int32_t  is, asked;     /* the level we take it to have, the one last asked for */
+    int32_t  top;           /* how far it really goes: `most`, or less by its own reports */
     uint32_t on, deaf, short_of, why, requests;
+    uint32_t twice;         /* "all of it" is to be said once more: if that gets lost with 2 dB missing, its reports do not show it */
     int32_t  fast, low, last; /* signal over noise, 1/10 dB: of the last few bursts, the least of that since `t0`, as it was at the last request */
     uint32_t n;             /* bursts since */
     uint64_t t0, since;     /* since when `low` is; the last request */
-    uint64_t up_at, down_at, hold, rate_at, lost_at, cap_until;
-    int32_t  cap;
+    uint64_t up_at, down_at, hold, rate_at, lost_at;
     uint32_t lost, checked;
     uint64_t bad;
     int      rate, mhz;
@@ -110,8 +112,8 @@ static inline void fpvos_pwr_set(fpvos_air_pwr *a, int32_t most, int32_t fixed) 
 
 /* The level that suits a signal that is `snr` (1/10 dB) over the noise at level `at` */
 static inline int32_t fpvos_pwr_suits(const fpvos_air_pwr *a, int32_t snr, int32_t at) {
-    const int32_t least = a->most < FPVOS_PWR_LEAST ? a->most : FPVOS_PWR_LEAST, more = snr + 10 * (a->most - at) - FPVOS_PWR_ENOUGH;
-    const int32_t level = more > 0 ? a->most - more / FPVOS_PWR_SLOPE : a->most;
+    const int32_t least = a->top < FPVOS_PWR_LEAST ? a->top : FPVOS_PWR_LEAST, more = snr + 10 * (a->top - at) - FPVOS_PWR_ENOUGH;
+    const int32_t level = more > 0 ? a->top - more / FPVOS_PWR_SLOPE : a->top;
     return level < least ? least : level;
 }
 
@@ -125,14 +127,17 @@ static inline void fpvos_pwr_burst(fpvos_air_pwr *a, uint64_t now, int32_t snr) 
 
 static inline int32_t fpvos_pwr_ask(fpvos_air_pwr *a, uint64_t now, int32_t level, uint32_t why) {
     a->last = a->fast;
-    if (level > a->is) {
+    const int32_t gets = level < a->top ? level : a->top; /* "all of it" is always `most`: it may have more again than it had */
+    if (gets > a->is) {
         const int soon = why == FPVOS_PWR_FAILS && a->down_at && now - a->down_at < FPVOS_PWR_AGAIN_US;
         a->hold = !soon ? FPVOS_PWR_HOLD_US : a->hold >= FPVOS_PWR_HOLD_MAX / 2u ? FPVOS_PWR_HOLD_MAX : a->hold * 2u;
         a->up_at = now;
-    } else if (level < a->is) {
+    } else if (gets < a->is) {
         a->down_at = now;
     }
-    a->is = a->asked = level;
+    a->twice = level == a->most && why != FPVOS_PWR_AGAIN;
+    a->is = gets;
+    a->asked = level;
     a->why = why;
     a->since = now;
     a->requests++;
@@ -149,17 +154,18 @@ static inline void fpvos_pwr_said(fpvos_air_pwr *a, uint64_t now, int32_t said) 
     if (off <= FPVOS_PWR_OFF_BY && off >= -FPVOS_PWR_OFF_BY) {
         if (!a->checked && a->is < a->most - 2) a->deaf = 0u; /* (nearer the top the reading does not tell) */
         a->checked = 1u;
-        if (a->is == a->asked) a->short_of = 0u;
+        if (a->is == a->asked || a->is == a->top) a->short_of = 0u;
         return;
     }
     if (off > 0) {
         if (a->is >= a->most) return;   /* its reading runs high */
-        a->deaf++;                      /* it did not go down, or it is back */
         a->is = level < a->most ? level : a->most;
+        if (a->is > a->top) a->top = a->is; /* it has more than we thought: no longer hot */
+        else a->deaf++;                 /* it did not go down, or it is back */
     } else {
         a->is = level;                  /* it did not go up, or does so when hot */
         if (a->short_of < FPVOS_PWR_SHORT) a->short_of++;
-        if (a->short_of == FPVOS_PWR_SHORT) a->cap = level, a->cap_until = now + FPVOS_PWR_CAP_US;
+        if (a->short_of == FPVOS_PWR_SHORT && a->asked >= a->top) a->top = level;
     }
     a->why = FPVOS_PWR_SAID;
     a->checked = 1u;
@@ -176,12 +182,11 @@ static inline int32_t fpvos_pwr_step(fpvos_air_pwr *a, uint64_t now, const fpvos
     a->bad = s->halves_bad;
     if (!a->on) {
         a->on = 1u;
-        a->is = a->asked = a->most;
-        a->deaf = a->short_of = a->why = a->lost = a->checked = 0u;
-        a->cap = 0;
+        a->is = a->asked = a->top = a->most;
+        a->deaf = a->short_of = a->why = a->lost = a->checked = a->twice = 0u;
         a->hold = FPVOS_PWR_HOLD_US;
         a->up_at = a->rate_at = a->since = now;
-        a->down_at = a->cap_until = 0u;
+        a->down_at = 0u;
         a->rate = s->rate;
         a->mhz = s->mhz;
         fpvos_pwr_window(a, now);
@@ -198,18 +203,24 @@ static inline int32_t fpvos_pwr_step(fpvos_air_pwr *a, uint64_t now, const fpvos
         return a->is != least && now - a->since >= FPVOS_PWR_SAYS_US ? fpvos_pwr_ask(a, now, least, FPVOS_PWR_FIXED) : 0;
     }
     if (a->deaf >= FPVOS_PWR_DEAF) { /* once more all of it, in case it is not as deaf as that */
-        if (a->is >= a->most && a->why == FPVOS_PWR_NO_ANSWER) return 0;
+        if (a->why == FPVOS_PWR_NO_ANSWER) return 0;
+        a->top = a->most;
         a->is = a->most - 1;
         return fpvos_pwr_ask(a, now, a->most, FPVOS_PWR_NO_ANSWER);
     }
-    if (now >= a->cap_until) a->cap = 0;
-    const int32_t top = a->cap ? a->cap : a->most;
     if (s->changes) return 0;           /* what fails now says nothing */
     if (bad) {
         a->lost = a->lost && now - a->lost_at < FPVOS_PWR_LOST_US ? a->lost + (uint32_t)bad : (uint32_t)bad;
         a->lost_at = now;
     }
-    if (a->is < top) {
+    /* All of it once more. And if it says it has less: was that lost, or has it no more? */
+    if (now - a->since >= FPVOS_PWR_SAYS_US && (a->twice || (a->is < a->top && a->asked == a->most && a->short_of && a->short_of < FPVOS_PWR_SHORT)))
+        return fpvos_pwr_ask(a, now, a->most, FPVOS_PWR_AGAIN);
+    /* All it has, as far as we know, and that is not enough: now and then once more. It may have more again, or never have heard us */
+    const int fails = a->lost >= FPVOS_PWR_LOST && now - a->lost_at < FPVOS_PWR_LOST_US;
+    if (a->is >= a->top && now - a->since >= FPVOS_PWR_CAP_US &&
+        (fails || (a->top < a->most && (s->mhz < 10 || (a->n && fpvos_pwr_suits(a, a->fast, a->is) >= a->top))))) return fpvos_pwr_ask(a, now, a->most, FPVOS_PWR_AGAIN);
+    if (a->is < a->top) {
         if (s->mhz < 10) return fpvos_pwr_ask(a, now, a->most, FPVOS_PWR_NARROW);
         if (a->lost >= FPVOS_PWR_LOST) return fpvos_pwr_ask(a, now, a->most, FPVOS_PWR_FAILS);
         if (a->n && fpvos_pwr_suits(a, a->fast, a->is) >= a->is + FPVOS_PWR_UP_BY) return fpvos_pwr_ask(a, now, a->most, FPVOS_PWR_WEAK);
