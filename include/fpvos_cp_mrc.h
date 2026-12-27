@@ -803,6 +803,17 @@ static inline void fpvos_cp_quantize_bq(struct fpvos_cp_mrc_state *st) {
 
 /* ---- Synthesize Q15 per-subcarrier W[ants][tones] + effective power[tones] from H + Q ---- */
 
+/* Behind the last anchor there is no other one to go to: on as from the one before it to it. The channel turns there as everywhere (the window begins
+ * within the prefix: 1.4 degrees a tone at least). Held at the last anchor's, the last tones were read wrong however clean the signal, one in nearly
+ * every pair of code words: a pass each. */
+static inline void fpvos_cp_weights_end(uint32_t *w, uint32_t n, uint32_t stp) {
+    const fpvos_cp_ci16 a = fpvos_cp_half_word(w[n - 2u * stp]), b = fpvos_cp_half_word(w[n - stp]);
+    const int32_t di = (int32_t)b.i - a.i, dq = (int32_t)b.q - a.q, by = (int32_t)(16u / stp);
+    for (uint32_t i = 1u; i < stp; i++) {
+        w[n - stp + i] = fpvos_cp_pack(fpvos_cp_sat16(b.i + (di * (int32_t)i * by >> 4)), fpvos_cp_sat16(b.q + (dq * (int32_t)i * by >> 4)));
+    }
+}
+
 static inline int32_t fpvos_cp_synth_weights(struct fpvos_cp_mrc_state *st, int recompute_beta,
                                              fpvos_cp_ci16 *w_out[FPVOS_CP_MRC_MAX_ANTS],
                                              int16_t *power_out,
@@ -1087,8 +1098,7 @@ static inline int32_t fpvos_cp_synth_weights(struct fpvos_cp_mrc_state *st, int 
                     wa[k + 13u] = fpvos_cp_shadd16(m12, m14);
                     wa[k + 15u] = fpvos_cp_shadd16(m14, q);
                 }
-                const uint32_t last = wa[n - 16u];
-                for (uint32_t k = n - 15u; k < n; k++) wa[k] = last;
+                fpvos_cp_weights_end(wa, n, 16u);
             }
             for (uint32_t k = 0u; k + 16u < n; k += 16u) {
                 const int32_t p0 = power_out[k], p16 = power_out[k + 16u];
@@ -1130,8 +1140,7 @@ static inline int32_t fpvos_cp_synth_weights(struct fpvos_cp_mrc_state *st, int 
                     wa[k + 5u] = fpvos_cp_shadd16(m4, m6);
                     wa[k + 7u] = fpvos_cp_shadd16(m6, q);
                 }
-                const uint32_t last = wa[n - 8u];
-                for (uint32_t k = n - 7u; k < n; k++) wa[k] = last;
+                fpvos_cp_weights_end(wa, n, 8u);
             }
             for (uint32_t k = 0u; k + 8u < n; k += 8u) {
                 const int32_t p0 = power_out[k], p8 = power_out[k + 8u];

@@ -366,7 +366,26 @@ static void test_end_to_end_multipath_and_irc(void) {
     CHECK(fail_irc == 0);
 }
 
+/* The tones behind the last anchor go on turning as those before it do: 1.4 degrees a tone and more */
+static void test_weights_end(void) {
+    static uint32_t w[1728];
+    for (int stp = 8; stp <= 16; stp += 8) {
+        const int n = stp == 8 ? 864 : 1728;
+        const double a = 2.0 * PI_D * 8.0 / (stp == 8 ? 1024.0 : 2048.0);
+        for (int k = 0; k < n; k++) w[k] = k % stp ? 0u : fpvos_cp_pack((int16_t)lrint(12000.0 * cos(a * k)), (int16_t)lrint(12000.0 * sin(a * k)));
+        fpvos_cp_weights_end(w, (uint32_t)n, (uint32_t)stp);
+        double worst = 0.0;
+        for (int k = n - stp; k < n; k++) {
+            const fpvos_cp_ci16 v = fpvos_cp_half_word(w[k]);
+            worst = fmax(worst, hypot(v.i - 12000.0 * cos(a * k), v.q - 12000.0 * sin(a * k)) / 12000.0);
+        }
+        printf("weights behind the last anchor, step %d: off by %.1f %% at most\n", stp, 100.0 * worst);
+        CHECK(worst < 0.16); /* held, as it was: 0.36 */
+    }
+}
+
 int main(void) {
+    test_weights_end();
     test_tables_match();
     test_precision_matrix();
     test_end_to_end_multipath_and_irc();
