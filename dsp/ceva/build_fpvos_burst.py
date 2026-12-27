@@ -1600,6 +1600,15 @@ def emit_symbol(a: ca.CevaAsm, s: Shape, t: Tables) -> None:
     a.nop(6)
     a.mac(13, False, 13, False, 7)
     a.nop(6)
+    load(a, num("DUE"), 9)
+    a.shift(7, -1, 10, logical=True)
+    a.nop(5)
+    a.mpy(9, False, 9, False, 9)
+    a.nop(6)
+    a.sub(10, 9, 9)
+    a.nop(5)
+    a.shift(9, -31, 9)                  # 0: twice the power it should have
+    a.nop(5)
     load(a, num("SHIFT"), 0)
     a.sub_imm(0, 9, 0)
     a.nop(5)
@@ -1616,12 +1625,24 @@ def emit_symbol(a: ca.CevaAsm, s: Shape, t: Tables) -> None:
     a.vstdw("vi0", 3)
     a.nop(2)
     load(a, SUMS, 7)
+    load(a, num("SHIFT"), 10)
+    a.nop(1)
+    if_zero(a, 9, "much_louder")
+    jump(a, "louder")
+    a.label("much_louder")
+    a.shift(7, -3, 7, logical=True)
+    a.sub_imm(10, 3, 10)
+    a.nop(5)
+    a.label("louder")                   # than there is room for: by half, and once more
     a.shift(7, -15, 8, logical=True)
     a.nop(5)
     if_zero(a, 8, "not_over")
-    a.mov32_d(32767, 7)
+    a.shift(7, -1, 7, logical=True)
+    a.sub_imm(10, 1, 10)
     a.nop(5)
+    jump(a, "louder")
     a.label("not_over")
+    store(a, 10, SHIFT_BY)
     load(a, num("LESS"), 5)
     a.mov32_d(LIMIT, 6)
     a.nop(5)
@@ -1647,7 +1668,7 @@ def emit_symbol(a: ca.CevaAsm, s: Shape, t: Tables) -> None:
     a.nop(5)
     pointer(a, 0, num("SUMS") + 12, 2, 16)
     a.ldw(0, 3)
-    load(a, num("SHIFT"), 4)
+    load(a, SHIFT_BY, 4)
     a.nop(1)
     a.sub(4, 3, 4)
     a.nop(5)
@@ -3065,13 +3086,16 @@ CASES = ((4, 3, 1, 7.0, 300.0, 0.5, 48), (4, 5, 0, 11.0, 60.0, 0.4, 48), (4, 0, 
          (2, 8, 0, 17.0, 200.0, 0.4, 48),
          (4, 8, 0, 25.0, 300.0, 0.0, 96), (4, 6, 0, 14.0, 300.0, 0.0, 96),
          (4, 6, 0, 6.0, 300.0, 0.0, 96), (4, 8, 1, 9.0, 300.0, 0.0, 96), (2, 6, 0, 6.0, 300.0, 0.0, 48),
-         (4, 10, 0, 12.5, 300.0, 0.0, 72), (4, 10, 1, 19.5, 60.0, 0.4, 72), (2, 10, 0, 20.0, 300.0, 0.4, 36), (1, 10, 1, 25.0, 300.0, 0.0, 18))
+         (4, 10, 0, 12.5, 300.0, 0.0, 72), (4, 10, 1, 19.5, 60.0, 0.4, 72), (2, 10, 0, 20.0, 300.0, 0.4, 36), (1, 10, 1, 25.0, 300.0, 0.0, 18),
+         (4, 8, 0, 20.0, 200.0, 0.4, 96), (2, 6, 1, 14.0, 200.0, 0.4, 48))
 # These: four antennas, each in a ring of its own, at a noise that one of them alone is not read through (test/ar8030_burst_test.c)
 QUADS = range(18, 22)
 KEPT = 19           # this one's second half is kept first (OP_SYMBOLS), and its ring is lost while the first is corrected
 QUAD_SIZE, QUAD_PHASE, QUAD_LATE = (1.0, 0.7, 0.9, 0.5), (0.7, 2.1, -1.3, 2.9), (0, 4, 0, 8)     # as there; bytes
 # For emit_follow(): a reflection that moves, its size and the symbol without a signal
 FOLLOWING = {16: (0.5, 5), 17: (0.25, -9)}
+# The signal gets so many times as loud, from this data symbol on
+LOUDER = {25: (2.0, 9.5), 26: (3.0, 5.5)}
 # For emit_bend(): how squashed it is told a burst is, 2^12 is 1; for emit_still(): FPVOS_BEND_NEAR, if not as at 20 MHz
 BENDING = {1: 1400, 16: 500, 18: 500, 22: 500, KEPT: 1100}
 NEAR = {11: 0, 12: W["NEAR_40"], 17: W["NEAR_40"], 21: W["NEAR_40"], KEPT: W["NEAR_40"]}
@@ -3234,6 +3258,9 @@ def verify(case: int) -> None:
                 sim.load_bytes(RING + lane * STRIDE + at, part[:STRIDE - at])
                 sim.load_bytes(RING + lane * STRIDE, part[STRIDE - at:])
     else:
+        by, since = LOUDER.get(case, (1.0, 0.0))
+        ctypes.c_double.in_dll(lib, "burst_test_louder").value = by
+        ctypes.c_int.in_dll(lib, "burst_test_from").value = lead + int((3 + since) * s.symbol)
         n = lib.burst_test_make(ctypes.byref(t), mcs, which, ctypes.c_double(snr), ctypes.c_double(carrier), ctypes.c_double(loud), 5 + case, x, sent)
         if FOLLOWING.get(case):
             carrier, (reflection, gone) = 0.0, FOLLOWING[case]

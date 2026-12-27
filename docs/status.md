@@ -690,6 +690,22 @@ A new instruction in a kernel is right only once the kernel itself ran on the go
     the same gain step or the next, at 20 MHz as at 40. At full power with the motors running, which it is for, it has not been tried.
     `--width=5` (bench only) crashed the video output: the table for MCS 10 went 5 KB past its buffer.
 
+    **A signal that gets louder within a burst** (2026-12-27, simulator and host tests only, not on the goggles yet). In 4 of the 9 losses of the flight of 2026-12-25 19:22 the pilots got twice as large
+    from data symbol 5 or 9 on and stayed so; in one it went up, down and up again, which no gain write of ours does. What did it is open. That the bursts were lost was ours, however clean the
+    signal: the C model lost 64 of 64 code words at 20 dB, as flown. Three things went by the burst's beginning. (1) The soft values' scale had room for 1.5 to 3 times the power; above it the borders between the
+    points stayed behind and the points ran over 16 bits. Now such a symbol is scaled down, and one with twice the power counts for an eighth, as it is mostly the one it happened in (`ar8030_burst_symbol()`,
+    `emit_symbol()`). (2) The samples ran over 16 bits before the transform, and (3) the amplifier's curve was one for smaller samples. Now the bridge looks at each symbol's pilots and shifts the next samples up by less;
+    for those it has kept already it moves the curve (`include/fpvos_ease.h`). Words lost of 576 at 24 dB, nine levels, twice as loud from symbol 5 or 9 on, as it was / with (1) / with all three: MCS 8 without
+    a curve 512 / 197 / 0; a weak curve 547 / 219 / 77; a strong one 576 / 576 / 11. At 3 times many are still lost (32 to 259). Without a jump nothing changes: fading at 20 and 40 m/s with a direct path 5 dB above the rest loses the same.
+    With no direct path at 40 m/s, where two thirds are lost anyway, it is a few per cent more (77 / 63 %, 72 / 58 before; 60 bursts).
+    When it happens in a first half at MCS 6 or 8, the log says by how much on each antenna ("a burst got louder"), and samples of all four, before and after, go to `jumps.bin` next to `samples.bin`
+    (`fpvos_peek.h`, at most 200). All four by the same: a gain, here or in the air unit. Not by the same: something on the air.
+
+    With it: the log may grow to 4 MB (256 KB before: the first 68 s of that flight were gone). `BURST_PASS_US` is 13 (20). That brings hardly more passes, as the bridge reckons the time left anew for each job, but the
+    first half gets its share: at 3 passes a pair at MCS 10 and 20 MHz the first half is read and the second is not, before neither was. **MCS 10 at 20 MHz** in that flight took 38 to 59 passes a half burst
+    of some 60 there is time for, and lost one burst of nine. The modem's average began at 0, so it noticed too late; now it is a true mean from the start, and MCS 10 is left at the fourth half burst
+    when they take more than 1.5 passes a pair (`FPVOS_FALL_LIMIT6_20`). That ends a trial sooner, it does not make MCS 10 hold there: the signal was some 2 dB short.
+
     **The probe** (`FPVOS_JOIN_PROBE`) did not begin on 4e137c9 (the link stayed at MCS 0), likely since the AP makes the requests (c28af87). 293b44b has the host ask by itself again; not tried since.
     On the ground none of 6,045 failed. No overrun. The rate still changed 44 times in 50 s.
     **The channel follows the pilots within a burst** (2026-12-25, 20 and 40 MHz; simulator, recordings and the DSP's simulator, not on the goggles yet). Half bursts

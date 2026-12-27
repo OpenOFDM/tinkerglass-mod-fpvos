@@ -42,6 +42,7 @@
 #define FPVOS_BURST_SHIFT     9
 #define FPVOS_BURST_DUE       10     /* what the pilots' sum / 16 m should be by the channel */
 #define FPVOS_BURST_BEND      11     /* from the bridge: how squashed the bursts are | 1 << 16 if that is corrected | FPVOS_BEND_NEAR << 24 */
+#define FPVOS_BURST_EASED     12     /* [2], from the bridge: FPVOS_EASE_BITS for each data symbol, fpvos_ease.h */
 #define FPVOS_BURST_SUMS      16     /* [24][4] */
 #define FPVOS_BURST_NUM_WORDS 112
 

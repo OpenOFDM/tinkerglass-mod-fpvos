@@ -392,9 +392,15 @@ void ar8030_burst_symbol(const ar8030_burst_tables *t, ar8030_burst_state *st, c
     out[2] = (int32_t)(((uint32_t)re & 0xffffu) | (uint32_t)im << 16);
     out[3] = twice;
 
-    const int shift = num[FPVOS_BURST_SHIFT], left = shift - twice;
-    const uint32_t scaled = shift < 9 ? size >> (9 - shift) : size << (shift - 9);
-    const int32_t q = scaled >> 15 ? 32767 : (int32_t)scaled;
+    /* One louder than that is scaled by half, or a quarter ...: its points are where they belong, and all it loses is weight against the others. (Until
+     * 2026-12-27 its borders stayed behind and its points ran over: a signal that got twice as loud within a burst was lost, however clean.) With twice the
+     * power it should have, something has happened in it or right before (fpvos_ease.h), and it is not to be trusted much: an eighth of the weight. */
+    int shift = num[FPVOS_BURST_SHIFT];
+    uint32_t scaled = shift < 9 ? size >> (9 - shift) : size << (shift - 9);
+    if ((int32_t)(size >> 1) >= num[FPVOS_BURST_DUE] * num[FPVOS_BURST_DUE]) scaled >>= 3, shift -= 3;
+    for (; scaled >> 15; scaled >>= 1) shift--;
+    const int left = shift - twice;
+    const int32_t q = (int32_t)scaled;
     const int32_t f = q * num[FPVOS_BURST_LESS] >> 15, limit = q * AR8030_SOFT_LIMIT >> 15;
     for (int i = 0; i < n; i++) {
         const ar8030_ci16 z = mulc16(x[i], by);

@@ -198,7 +198,8 @@ typedef struct {
     struct {                    /* a session's samples (fpvos_peek.h) on their way to a file; head, tail, full: __atomic */
         uint8_t *slots;
         uint32_t head, tail, full, n[2]; /* the air unit is at full power; how many are written: low, full */
-        FILE    *f;
+        uint32_t jumps;                  /* bursts that got louder within */
+        FILE    *f, *jf;
     } peek;
     struct {                    /* bursts of a wide link that stay away: USB thread; `over`, `told`: __atomic */
         uint32_t n, at, mhz, finds, low, high, gain[2], over, told;
@@ -787,16 +788,49 @@ static void join_gap_report(join_ctx *c) {
 #define PEEK_QUEUE 64u
 #define PEEK_LOW   150u
 #define PEEK_FULL  1100u
+#define PEEK_JUMPS 200u  /* whole slots, 2 MB, in a file of their own */
+/* A burst that got louder (fpvos_peek.h): by how much on each antenna, to the log; and as it is, to the file */
+static void join_jump_write(join_ctx *c, const uint32_t *s, const uint32_t *jump) {
+    double db[4];
+    if (c->peek.jumps >= PEEK_JUMPS) return;
+    for (int a = 0; a < 4; a++) {
+        double p[2];
+        for (int part = 0; part < 2; part++) {
+            const uint32_t *v = jump + FPVOS_PEEK_INFO + (part * 4 + a) * FPVOS_JUMP_EACH;
+            double re = 0.0, im = 0.0, all = 0.0;
+            for (int i = 0; i < FPVOS_JUMP_EACH; i++) {
+                const double x = (int16_t)(v[i] & 0xffffu), y = (int16_t)(v[i] >> 16);
+                re += x, im += y, all += x * x + y * y;
+            }
+            p[part] = (all - (re * re + im * im) / FPVOS_JUMP_EACH) / FPVOS_JUMP_EACH;
+        }
+        db[a] = 10.0 * log10((p[1] + 1e-3) / (p[0] + 1e-3));
+    }
+    printf("join: a burst got louder within its first half, %u MHz: antennas %+.1f %+.1f %+.1f %+.1f dB, shift %u, less by %06x\n", s[6] & 0xffu, db[0], db[1], db[2], db[3],
+           jump[FPVOS_JUMP_TIMES], jump[FPVOS_JUMP_EASED]);
+    if (!c->peek.jf) {
+        char path[256];
+        if (fpvos_run_file(path, sizeof path, "jumps.bin") != 0 || !(c->peek.jf = fopen(path, "wb"))) c->peek.jumps = PEEK_JUMPS;
+    }
+    if (c->peek.jf && fwrite(s, 1, FPVOS_BURST_SLOT, c->peek.jf) != FPVOS_BURST_SLOT) c->peek.jumps = PEEK_JUMPS;
+    if (c->peek.jf) (void)fflush(c->peek.jf);
+    c->peek.jumps++;
+}
 static void join_peek_write(join_ctx *c) {
     if (!c->session) return;
     if (!c->peek.slots) {
-        uint8_t *q = malloc((size_t)PEEK_QUEUE * FPVOS_PEEK_FILE);
+        uint8_t *q = malloc((size_t)PEEK_QUEUE * FPVOS_BURST_SLOT);
         __atomic_store_n(&c->peek.slots, q, __ATOMIC_RELEASE);
         return;
     }
     const uint32_t head = __atomic_load_n(&c->peek.head, __ATOMIC_ACQUIRE);
     for (; c->peek.tail != head; __atomic_store_n(&c->peek.tail, c->peek.tail + 1u, __ATOMIC_RELEASE)) {
-        const uint32_t *s = (const uint32_t *)(const void *)(c->peek.slots + (size_t)(c->peek.tail % PEEK_QUEUE) * FPVOS_PEEK_FILE);
+        const uint32_t *s = (const uint32_t *)(const void *)(c->peek.slots + (size_t)(c->peek.tail % PEEK_QUEUE) * FPVOS_BURST_SLOT);
+        const uint32_t *jump = fpvos_jump_there(s);
+        if (jump) {
+            join_jump_write(c, s, jump);
+            continue;
+        }
         const uint32_t full = s[3]; /* join_peek_slot()'s */
         if (c->peek.n[full] >= (full ? PEEK_FULL : PEEK_LOW)) continue;
         if (!c->peek.f) {
@@ -815,10 +849,15 @@ static void join_peek_write(join_ctx *c) {
 /* USB thread: word 3, the bridge's clock, gives way to what is known of the power */
 static void join_peek_slot(join_ctx *c, const uint8_t *slot) {
     uint8_t *q = __atomic_load_n(&c->peek.slots, __ATOMIC_ACQUIRE);
-    if (!q || !fpvos_peek_there((const uint32_t *)(const void *)slot) || c->peek.head - __atomic_load_n(&c->peek.tail, __ATOMIC_ACQUIRE) >= PEEK_QUEUE) return;
-    q += (size_t)(c->peek.head % PEEK_QUEUE) * FPVOS_PEEK_FILE;
-    memcpy(q, slot, FPVOS_PEEK_FILE_TLM);
-    memcpy(q + FPVOS_PEEK_FILE_TLM, slot + FPVOS_BURST_SLOT_TLM, FPVOS_PEEK_FILE - FPVOS_PEEK_FILE_TLM);
+    const int jump = fpvos_jump_there((const uint32_t *)(const void *)slot) != NULL;
+    if (!q || !(jump || fpvos_peek_there((const uint32_t *)(const void *)slot)) || c->peek.head - __atomic_load_n(&c->peek.tail, __ATOMIC_ACQUIRE) >= PEEK_QUEUE) return;
+    q += (size_t)(c->peek.head % PEEK_QUEUE) * FPVOS_BURST_SLOT;
+    if (jump) {
+        memcpy(q, slot, FPVOS_BURST_SLOT);
+    } else {
+        memcpy(q, slot, FPVOS_PEEK_FILE_TLM);
+        memcpy(q + FPVOS_PEEK_FILE_TLM, slot + FPVOS_BURST_SLOT_TLM, FPVOS_PEEK_FILE - FPVOS_PEEK_FILE_TLM);
+    }
     const uint32_t full = __atomic_load_n(&c->peek.full, __ATOMIC_RELAXED);
     memcpy(q + 12u, &full, sizeof full);
     __atomic_store_n(&c->peek.head, c->peek.head + 1u, __ATOMIC_RELEASE);
