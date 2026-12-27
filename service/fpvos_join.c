@@ -150,11 +150,18 @@ typedef struct {
     int              say_login;     /* what the modem goes on saying */
     /* The modem chooses the rate (fpvos_reply_loop.h). `rate` has who decides, and what the modem last said of it */
     uint32_t         say_rates;     /* so many of its patterns for a rate have been sent */
+    uint32_t         say_pwrs;      /* and for the air unit's power */
     int              policy_want, say_policy; /* FPVOS_POLICY() without `linked`, s_mu; the whole one it has, -1: none */
     uint32_t         rate_report;   /* FPVOS_RATE_REPORT, atomic */
     /* ... and the width. `widths` has how wide it may get */
     uint32_t         say_asks;      /* so many of the packets that ask for a width have been sent */
     int              widths_want, say_widths; /* FPVOS_WIDTHS(), s_mu; the one it has, -1: none */
+    /* ... and how strong the air unit sends */
+    int              air_most, say_most;   /* the highest level it may be asked for, dBm, s_mu; the one the modem has, -1: none */
+    int              air_fixed, say_fixed; /* --air-power=DBM (bench): that level and no other; 0: as it suits; the one the modem has */
+    uint32_t         air_said, say_said;   /* a report's count << 8 | the level in it, 1/4 dBm, s_mu; the one the modem has */
+    uint32_t         pwr_report, pwr_was;  /* FPVOS_PWR_REPORT, atomic; at the last look */
+    uint64_t         pwr_halves, pwr_passes; /* the receiver's counters then */
     uint32_t         width_report, width_was; /* FPVOS_WIDTH_REPORT, atomic; at the last look */
     uint32_t         keys_report, keys_was; /* FPVOS_KEYS_REPORT, atomic; at the last look */
     uint32_t         correct[2];    /* S2_FIQ_CORRECT_OFF, for the log */
@@ -234,7 +241,6 @@ static uint64_t join_now_us(void) {
 /* ---- optional stream profiling (FPVOS_JOIN_PROF=1) ---- */
 static int      g_jp_on;
 static uint64_t g_jp_last_frame;
-static uint32_t g_jp_ap[8];
 static uint32_t g_jp_last_seq, g_jp_frames, g_jp_skipped;
 static uint32_t g_jp_gap_hist[8]; /* host gaps between FIQ callbacks: <1.5,<3,<5,<10,<20,<50,<100,>=100 ms */
 
@@ -245,7 +251,6 @@ static void jp_frame(const uint8_t *slot) {
     if (g_jp_frames && (int32_t)(seq - g_jp_last_seq) > 1) g_jp_skipped += seq - g_jp_last_seq - 1u;
     g_jp_last_seq = seq;
     g_jp_frames++;
-    memcpy(g_jp_ap, slot + S2_FIQ_DXPROF_OFF, sizeof g_jp_ap);
 }
 
 static void jp_gap(void) {
@@ -261,7 +266,7 @@ static void jp_gap(void) {
 
 static void jp_report(void) {
     if (!g_jp_on) return;
-    printf("prof frames=%u skipped(L1C seq gaps)=%u | AP: idle %ums frames %u\n", g_jp_frames, g_jp_skipped, g_jp_ap[6], g_jp_ap[7]);
+    printf("prof frames=%u skipped(L1C seq gaps)=%u\n", g_jp_frames, g_jp_skipped);
     printf("prof fiq cb gaps <1.5/<3/<5/<10/<20/<50/<100/>=100ms: %u %u %u %u %u %u %u %u\n",
            g_jp_gap_hist[0], g_jp_gap_hist[1], g_jp_gap_hist[2], g_jp_gap_hist[3], g_jp_gap_hist[4], g_jp_gap_hist[5],
            g_jp_gap_hist[6], g_jp_gap_hist[7]);
@@ -680,6 +685,26 @@ static void join_width_setting(join_ctx *c) {
     fpvos_width_most(&c->widths, most);
 }
 
+/* The modem asks the air unit for the level that suits (fpvos_air_pwr.h). What it asked for and why, and the unit's own reports for it */
+static void join_power(join_ctx *c, const fpvos_rx_stats *st) {
+    static const char *const k_why[] = { "", "strong signal", "weak signal", "half bursts lost", "back at 5 MHz", "it says so", "fixed", "it does not answer" };
+    pthread_mutex_lock(&c->s_mu);
+    if (st->air.dbm4) c->air_said = (uint32_t)st->air.count << 8 | st->air.dbm4;
+    pthread_mutex_unlock(&c->s_mu);
+    const uint32_t r = __atomic_load_n(&c->pwr_report, __ATOMIC_RELAXED), was = c->pwr_was, why = r >> 12 & 15u;
+    if (!((r ^ was) & 0x00ffffffu)) return;
+    const uint64_t n = st->halves - c->pwr_halves;
+    char took[32] = "-";
+    if (n && st->halves >= c->pwr_halves) (void)snprintf(took, sizeof took, "%.1f", (double)(st->passes - c->pwr_passes) / (double)n);
+    if (why && why < sizeof k_why / sizeof k_why[0])
+        printf("join: air unit's power: %s %u dBm, %u before: %s; signal %u dB over the noise, %s passes at MCS %d since the last change; it says %.2f dBm\n",
+               why == FPVOS_PWR_SAID ? "taken to be" : "asking for", why == FPVOS_PWR_SAID ? r & 63u : r >> 6 & 63u, was & 63u, k_why[why], r >> 24 & 63u, took,
+               c->rate.received >= 0 ? k_fpvos_rate[c->rate.received].mcs : -99, st->air.dbm4 / 4.0);
+    c->pwr_was = r;
+    c->pwr_halves = st->halves;
+    c->pwr_passes = st->passes;
+}
+
 /* Once a second in a session: the air unit's power by the settings, and a message when it goes to low power or leaves it */
 static void join_air(join_ctx *c, int linked, uint64_t now) {
     const fpvos_air_want want = fpvos_setting_air();
@@ -696,7 +721,10 @@ static void join_air(join_ctx *c, int linked, uint64_t now) {
         if (ask & FPVOS_AIR_ASK_LOW) fpvos_link_ask_low(&c->link, want.low_power);
         pthread_mutex_unlock(&c->s_mu);
     }
-    if (ask & FPVOS_AIR_ASK_POWER) printf("join: air unit: %u mW is set, asking for %d\n", r.power, want.power);
+    pthread_mutex_lock(&c->s_mu);
+    c->air_most = linked ? fpvos_air_most(&want, &r) : 0;
+    pthread_mutex_unlock(&c->s_mu);
+    if (ask & FPVOS_AIR_ASK_POWER) printf("join: air unit: its power setting is %u, asking for %d (mW, one more: up to)\n", r.power, want.power);
     if (ask & FPVOS_AIR_ASK_LOW) printf("join: air unit: asking for low power while disarmed: %s\n", want.low_power ? "on" : "off");
     if (fpvos_air_text(say, value, text, sizeof text))
         printf("join: \"%s\"%s\n", text, fpvos_osd_link_say(&c->osd, say, value) ? "" : " (the goggles' UI does not listen)");
@@ -890,6 +918,8 @@ static int join_fiq_cb(const uint8_t *slot, void *ctx) {
     __atomic_store_n(&c->rate_report, say, __ATOMIC_RELAXED);
     memcpy(&say, slot + S2_FIQ_WIDTH_OFF, sizeof say);
     __atomic_store_n(&c->width_report, say, __ATOMIC_RELAXED);
+    memcpy(&say, slot + S2_FIQ_PWR_OFF, sizeof say);
+    __atomic_store_n(&c->pwr_report, say, __ATOMIC_RELAXED);
     memcpy(c->correct, slot + S2_FIQ_CORRECT_OFF, sizeof c->correct);
     memcpy(c->hurt, slot + S2_FIQ_HURT_OFF, sizeof c->hurt);
     memcpy(&say, slot + S2_FIQ_KEYS_OFF, sizeof say);
@@ -999,6 +1029,22 @@ static int join_say_next(join_ctx *c, uint64_t now) {
             c->say_rates++;
             join_say_order(c, FPVOS_SAY_RATE, FPVOS_SAY_RATE_AT(rate, set & 1u, set >> 1));
             return 1;
+        } else if (c->say_pwrs < 2u * FPVOS_SAY_PWR_PARTS) {
+            /* The same for a request for the air unit's power: one for 0 dBm, and what each bit of the level turns over */
+            const uint32_t part = c->say_pwrs % FPVOS_SAY_PWR_PARTS, command = c->say_pwrs / FPVOS_SAY_PWR_PARTS;
+            uint32_t none[FPVOS_LOOP_WORDS];
+            a.login = 0;
+            a.mcs = FPVOS_LINK_NO_MCS;
+            if (command) a.key_left = 1u;
+            fpvos_link b = a;
+            a.dbm = part ? 1 : 0;
+            b.dbm = part ? 1 + (1 << (part - 1u)) : 1;
+            if (fpvos_link_message(&a, 1u, c->carrier_hz, c->tx_rms, none) != 0 ||
+                fpvos_link_message(&b, 1u, c->carrier_hz, c->tx_rms, c->say_msg) != 0) return 0;
+            for (uint32_t i = 0u; i < FPVOS_LOOP_WORDS; i++) c->say_msg[i] ^= none[i];
+            c->say_pwrs++;
+            join_say_order(c, FPVOS_SAY_RATE, FPVOS_SAY_PWR_AT(part, command));
+            return 1;
         } else if (c->width && c->say_asks < 4u) {
             /* The packets that ask the air unit for a width. Once, they stay with the modem too. */
             a.login = 0;
@@ -1026,6 +1072,18 @@ static int join_say_next(join_ctx *c, uint64_t now) {
         } else if ((c->policy_want | (l->login ? 0 : 1 << 5)) != c->say_policy) {
             c->say_policy = c->policy_want | (l->login ? 0 : 1 << 5);
             join_say_order(c, FPVOS_SAY_POLICY, (uint32_t)c->say_policy);
+            return 1;
+        } else if (c->air_fixed != c->say_fixed) {
+            c->say_fixed = c->air_fixed;
+            join_say_order(c, FPVOS_SAY_AIR_FIXED, (uint32_t)c->say_fixed);
+            return 1;
+        } else if (c->air_most != c->say_most) {
+            c->say_most = c->air_most;
+            join_say_order(c, FPVOS_SAY_AIR_MOST, (uint32_t)c->say_most);
+            return 1;
+        } else if (c->say_most && c->air_said != c->say_said) {
+            c->say_said = c->air_said;
+            join_say_order(c, FPVOS_SAY_AIR_SAID, c->say_said & 0xffu);
             return 1;
         } else {
             return 0;
@@ -1278,7 +1336,7 @@ static void join_fill_args(int argc, char **argv, int *ok, const char **assets, 
         else if (!strcmp(a, "--no-rx-mute")) fe->rx_mute = 0u; /* ant 0/1 */
         else if (i == 2 && !strcmp(a, "--session")) { /* handled by cmd_join */ }
         else if (!strcmp(a, "--free-run") || !strcmp(a, "--no-seek") || !strcmp(a, "--no-both") || !strncmp(a, "--width=", 8) || !strncmp(a, "--video=", 8) || !strcmp(a, "--free-panel") ||
-                 !strcmp(a, "--quad") || !strncmp(a, "--region=", 9) || !strncmp(a, "--tx-power=", 11) || !strncmp(a, "--tx-cap=", 9) ||
+                 !strcmp(a, "--quad") || !strncmp(a, "--region=", 9) || !strncmp(a, "--tx-power=", 11) || !strncmp(a, "--tx-cap=", 9) || !strncmp(a, "--air-power=", 12) ||
                  !strncmp(a, "--tx-rms=", 9) || !strcmp(a, "--no-tx-cal")) { /* handled by cmd_join */ }
         else {
             fprintf(stderr, "join: unknown option %s\n", a);
@@ -1694,6 +1752,7 @@ static void *join_ctl_worker(void *arg) {
                 join_width_setting(c);
                 join_air(c, 1, now);
             }
+            join_power(c, &st);
             uint32_t shown = 0u, verr = 0u;
             if (c->vout) fpvos_video_stats(c->vout, NULL, &shown, NULL, &verr);
             char gstr[40], sstr[40], astr[96];
@@ -1841,7 +1900,7 @@ int cmd_join(int argc, char **argv) {
     join_ctx *c = calloc(1, sizeof *c);
     if (!c) return 1;
     c->carrier_hz = JOIN_CARRIER_HZ;
-    c->say_policy = c->say_key = c->say_widths = c->widths_want = -1;
+    c->say_policy = c->say_key = c->say_widths = c->widths_want = c->say_most = -1;
     (void)fpvos_rate_parse(&c->probe_rate, "6");
     c->tx_rms = 500.0f;
     c->ul_us = 3285.0; /* on air some 20 us later: the latency was calibrated on leakage (docs/status.md) */
@@ -1877,6 +1936,10 @@ int cmd_join(int argc, char **argv) {
             else ok = 0;
         }
         else if (!strcmp(argv[i], "--no-tx-cal")) do_tx_cal = 0;
+        else if (!strncmp(argv[i], "--air-power=", 12)) { /* bench: with FPVOS_AIR=1, and the air unit set to "up to" a higher one */
+            c->air_fixed = atoi(argv[i] + 12);
+            if (c->air_fixed < 13 || c->air_fixed > 26) ok = 0;
+        }
     }
     uint32_t reg_blk = FPVOS_TX_REGION_CE;
     int reg_auto = 1;
@@ -1943,7 +2006,7 @@ int cmd_join(int argc, char **argv) {
         fprintf(stderr, "usage: fpvos_view join --assets=DIR [--live-tx] [--bind] [--channel=N] [--seconds=N]\n"
                         "         [--mcs=-1|0|3|5|6|8|10|auto[:MAX]] [--width=5|10|20|40|auto:MAX] [--video=1280x720@90 [--free-panel]]\n"
                         "         [--ant=0..3|auto] [--no-both|--quad] [--no-seek] [--no-rx-mute] [--rx-off]\n"
-                        "         [--tx-gain=0x00..0x15] [--tx-power=DBM] [--tx-cap=DBM] [--region=auto|ce|fcc|0..14]\n"
+                        "         [--tx-gain=0x00..0x15] [--tx-power=DBM] [--tx-cap=DBM] [--air-power=13..26] [--region=auto|ce|fcc|0..14]\n"
                         "         [--tx-rms=LSB] [--no-tx-cal] [--fem2=TX:RX] [--ul-us=US] [--latency=TICKS]\n"
                         "         [--carrier-hz=HZ] [--slots=A,B] [--free-run]\n");
         free(c);
@@ -2245,7 +2308,7 @@ int cmd_join(int argc, char **argv) {
         c->tlm_valid = 0;
         c->say_no = c->say_done = 0u; /* the bridge begins anew, but keeps the messages */
         c->say_step = c->say_step == SAY_NEWS ? SAY_GO : SAY_STOP;
-        c->say_policy = c->say_key = c->say_widths = -1;
+        c->say_policy = c->say_key = c->say_widths = c->say_most = c->say_fixed = -1;
         c->track = 0u;
         pthread_mutex_lock(&c->q_mu);
         c->rxq_live = 1;

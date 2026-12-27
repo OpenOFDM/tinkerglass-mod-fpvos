@@ -95,6 +95,7 @@ int ar8030_osd_push(ar8030_osd_parser *p, const uint8_t *d, size_t n) {
             p->air.power = (uint16_t)((uint16_t)d[i + 15u] | ((uint16_t)d[i + 16u] << 8));
             if (len >= 31u && i + 37u <= n && d[i + 36u] != 0u) {
                 float cur = (float)d[i + 36u] / 4.0f;
+                p->air.dbm4 = d[i + 36u];
                 p->air.dbm = (p->air.dbm != 0.0f) ? (p->air.dbm + (cur - p->air.dbm) / 4.0f) : cur;
             }
             p->air.low_power = (len >= 30u && i + 36u <= n) ? (int8_t)(d[i + 35u] & 1u) : (int8_t)-1;

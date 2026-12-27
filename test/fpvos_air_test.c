@@ -92,7 +92,9 @@ static void test_say(void) {
     step(on, 1);
     assert(say == FPVOS_AIR_SAY_LOW);
     quiet(on, 5);
-    r.temp_c = 97;                                                      /* hot: it was at low power before */
+    r.temp_c = 97;                                                      /* hot: it was at low power before, so only that */
+    step(on, 1);
+    assert(say == FPVOS_AIR_SAY_WARM && value == 97);
     quiet(on, 5);
     r.low_power = 0;                                                    /* armed */
     step(on, 1);
@@ -130,6 +132,23 @@ static void test_say(void) {
     quiet(on, 5);
     fresh(-1, -1, 200, 50);
     quiet(on, 10);
+}
+
+/* The setting, and how far the modem may go with it */
+static void test_most(void) {
+    assert(fpvos_air_parse("25 mW", 7) == 25 && fpvos_air_parse("Up to 100 mW", 7) == 101 && fpvos_air_parse("Up to 200 mW", 7) == 201);
+    assert(fpvos_air_parse("Up to 500 mW", 7) == 501 && fpvos_air_parse("200 mW", 7) == 201 && fpvos_air_parse("Keep", 7) == 7 && fpvos_air_parse("", 7) == 7);
+    const fpvos_air_want w201 = { 201, 1 }, w25 = { 25, 1 }, keep = { 0, 1 };
+    fresh(0, 1, 201, 50);
+    assert(fpvos_air_most(&w201, &r) == 22 && !fpvos_air_most(&w25, &r) && !fpvos_air_most(&keep, &r));
+    r.power = 200;                                                      /* a fixed one: it has not taken ours */
+    assert(!fpvos_air_most(&w201, &r));
+    r.power = 25;
+    assert(!fpvos_air_most(&w25, &r));
+    fresh(1, 1, 201, 50);                                               /* low power, or it does not say */
+    assert(!fpvos_air_most(&w201, &r));
+    r.low_power = -1;
+    assert(!fpvos_air_most(&w201, &r));
 }
 
 static void test_text(void) {
@@ -175,6 +194,7 @@ int main(void) {
     test_warm();
     test_ask();
     test_say();
+    test_most();
     test_text();
     test_link();
     printf("fpvos_air_test: OK\n");

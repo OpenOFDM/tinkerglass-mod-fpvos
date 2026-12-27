@@ -167,8 +167,7 @@ int fpvos_setting_width(void) {
 
 fpvos_air_want fpvos_setting_air(void) {
     char line[128];
-    const int mw = atoi(setting(TG_FPVOS_AIR_POWER_KEY, line, sizeof line)); /* "Keep": 0 */
-    fpvos_air_want w = { .power = mw == 25 || mw == 100 || mw == 200 ? mw : 0 };
+    fpvos_air_want w = { .power = fpvos_air_parse(setting(TG_FPVOS_AIR_POWER_KEY, line, sizeof line), TG_FPVOS_AIR_POWER_DEFAULT) };
     w.low_power = *setting(TG_FPVOS_LOW_POWER_KEY, line, sizeof line) != '0';
     return w;
 }

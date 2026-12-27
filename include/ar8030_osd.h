@@ -49,6 +49,7 @@ typedef struct {
     int      temp_c;    /* AR8030_NO_TEMP if invalid */
     uint16_t power;     /* configured power setting */
     float    dbm;       /* smoothed TSSI dBm, 0 if unreported */
+    uint8_t  dbm4;      /* the last one as it came, 1/4 dBm */
     int8_t   low_power; /* 1 = standby/low-power, 0 = normal, -1 = unknown */
     int8_t   low_setting; /* 1: its setting is low power while disarmed, 0: not, -1 = unknown (type 4, every 2 s) */
     int8_t   encoder;   /* 1: its video encoder runs, -1 = unknown */

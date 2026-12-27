@@ -42,6 +42,14 @@ jobs:
             service/fpvos_reply.c service/ar8030_ldpc.c service/ar8030_osd.c service/open8030_mac.c \
             service/open8030_dev.c service/ar8030_tx.c service/ar8030_dsp_rx.c test/fpvos_reply_test.c -lm -o /tmp/fpvos_reply_test
           /tmp/fpvos_reply_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude \
+            service/fpvos_reply.c service/ar8030_ldpc.c service/ar8030_osd.c service/open8030_mac.c \
+            service/open8030_dev.c service/ar8030_tx.c service/ar8030_dsp_rx.c test/fpvos_air_pwr_test.c -lm -o /tmp/fpvos_air_pwr_test
+          /tmp/fpvos_air_pwr_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude \
+            service/fpvos_reply.c service/ar8030_ldpc.c service/ar8030_osd.c service/open8030_mac.c \
+            service/open8030_dev.c service/ar8030_tx.c service/ar8030_dsp_rx.c test/fpvos_air_test.c -lm -o /tmp/fpvos_air_test
+          /tmp/fpvos_air_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen \
             service/ar8030_dsp_rx.c service/s2_loader.c service/ar8030_tx.c service/fpvos_rx.c \
             service/ar8030_ldpc.c service/ar8030_stream.c service/ar8030_osd.c \
