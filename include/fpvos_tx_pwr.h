@@ -208,6 +208,14 @@ static inline void fpvos_tx_temps_eval(int16_t pa0_c, int16_t pa1_c, int16_t die
                                die_d10 >= FPVOS_TX_TEMP_DIE_CUTOFF_D) ? 1u : 0u);
 }
 
+/* A cutoff for heat stays until every sensor is below its throttle threshold again, so TX does not flap at the limit. A sensor
+ * that cannot be read stops TX too, but only while that lasts. `hot`: what this returned last time (0 at first). */
+static inline uint8_t fpvos_tx_temps_hold(struct fpvos_tx_temps *t, uint8_t hot) {
+    if (t->valid) hot = (uint8_t)((t->cutoff || (hot && t->throttle)) ? 1u : 0u);
+    if (hot) t->cutoff = 1u;
+    return hot;
+}
+
 /* Exact Band 3/4/5 48-point TX resonator lookup (Banks 9/2/3/8). */
 static inline void fpvos_tx_resonator_lookup(uint32_t freq_khz, uint8_t *reg45_out,
                                              uint8_t *reg41_out, uint8_t *b9b2_45_out) {
@@ -407,7 +415,7 @@ static inline void fpvos_tx_pwr_solve(const struct fpvos_tx_pwr_query *q,
     int32_t cap = (int32_t)reg_cap;
     if (q->mimo_2tx) cap -= 6;
     if (temps && temps->throttle) cap -= 12;
-    int32_t ucap = user_cap_hdb ? user_cap_hdb : FPVOS_TX_DEFAULT_CAP_HDB;
+    int32_t ucap = user_cap_hdb; /* 0 is 0 dBm */
     if (ucap < FPVOS_TX_MIN_PWR_HDB) ucap = FPVOS_TX_MIN_PWR_HDB;
     if (ucap > FPVOS_TX_MAX_CAP_HDB) ucap = FPVOS_TX_MAX_CAP_HDB;
     if (cap > ucap) cap = ucap;

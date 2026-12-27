@@ -153,6 +153,18 @@ static void test_blob_validation_and_temps(void) {
     /* Die >= 95.0 C -> hard cutoff */
     fpvos_tx_temps_eval(60, 60, 950, &t);
     CHECK(t.valid == 1u && t.cutoff == 1u);
+
+    /* A cutoff for heat stays down to the throttle threshold, one for an unreadable sensor only as long as that lasts */
+    static const struct { int16_t pa0, die; uint8_t hot, cutoff; } k[] = {
+        { 84, 600, 0u, 0u }, { 0, 600, 0u, 1u }, { 84, 600, 0u, 0u }, { 85, 600, 1u, 1u }, { 84, 600, 1u, 1u }, { 80, 600, 1u, 1u },
+        { 0, 600, 1u, 1u }, { 82, 600, 1u, 1u }, { 79, 600, 0u, 0u }, { 84, 600, 0u, 0u }, { 60, 950, 1u, 1u }, { 60, 900, 1u, 1u }, { 60, 899, 0u, 0u },
+    };
+    uint8_t hot = 0u;
+    for (size_t i = 0u; i < sizeof k / sizeof k[0]; i++) {
+        fpvos_tx_temps_eval(k[i].pa0, 60, k[i].die, &t);
+        hot = fpvos_tx_temps_hold(&t, hot);
+        CHECK(hot == k[i].hot && t.cutoff == k[i].cutoff);
+    }
 }
 
 static void test_resonator_and_lpf(void) {
@@ -216,6 +228,12 @@ static void test_solver_chain(void) {
     /* User cap clamps below pwr.bin (+8.0 dBm = 16 hdb) */
     fpvos_tx_pwr_solve(&q, pwr, rf, amt, 0x07u, 16, &t_ok, &sol);
     CHECK(sol.reject_mask == 0u && sol.eff_target_hdb == 16);
+
+    /* A cap of 0 is 0 dBm, not the default; and below the table's end it is that */
+    fpvos_tx_pwr_solve(&q, pwr, rf, amt, 0x07u, 0, &t_ok, &sol);
+    CHECK(sol.reject_mask == 0u && sol.eff_target_hdb == 0);
+    fpvos_tx_pwr_solve(&q, pwr, rf, amt, 0x07u, -20, &t_ok, &sol);
+    CHECK(sol.reject_mask == 0u && sol.eff_target_hdb == FPVOS_TX_MIN_PWR_HDB);
 
     /* MIMO -3 dB (6 half-dBm) backoff */
     q.req_pwr_hdb = 25;

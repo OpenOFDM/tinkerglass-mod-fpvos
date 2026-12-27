@@ -2003,7 +2003,7 @@ int cmd_join(int argc, char **argv) {
                 tuned = 0;
             }
             int32_t cap_hdb = (int32_t)llround(tx_cap_dbm * 2.0);
-            if (cap_hdb < 0) cap_hdb = 0;
+            if (cap_hdb < FPVOS_TX_MIN_PWR_HDB) cap_hdb = FPVOS_TX_MIN_PWR_HDB; /* no lower gain in the table */
             if (cap_hdb > TG_S2DSP_TX_PWR_MAX_CAP_HDB) cap_hdb = TG_S2DSP_TX_PWR_MAX_CAP_HDB;
             struct fpvos_l1c_tx_tlm tx_tlm;
             memset(&tx_tlm, 0, sizeof tx_tlm);

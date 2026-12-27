@@ -71,7 +71,7 @@ enum fpvos_l1c_cmd {
     FPVOS_L1C_CMD_CAL_DCOC       = 9, /* a0: ant_mask (0=active), a1: mode (0=cal, 1=reset), a2: 0 */
     FPVOS_L1C_CMD_STOP           = 10,/* args: 0, 0, 0 */
     FPVOS_L1C_CMD_SET_LPF        = 11,/* bench: a0: RX LPF mult (FPVOS_L1C_LPF_MULT_*), until the next change of rate */
-    FPVOS_L1C_CMD_TX_PWR_INIT    = 12,/* a0: region_id (0=FCC,1=CE), a1: user_cap_hdb (0=default), a2: 0 */
+    FPVOS_L1C_CMD_TX_PWR_INIT    = 12,/* a0: region_id (0=FCC,1=CE), a1: user_cap_hdb (0 = 0 dBm), a2: 0 */
     FPVOS_L1C_CMD_TX_PWR_SET     = 13,/* a0: freq_khz (0=cur), a1: packed query, a2: 0=apply | 1=dry-run solve */
     FPVOS_L1C_CMD_TX_CAL_SET     = 14,/* a0: lane|(flags<<8)|(rx_dcoc_byp<<16), a1: c_phase|(g_q<<16), a2: dc_i|(dc_q<<16) */
     FPVOS_L1C_CMD_TX_LOOPBACK    = 15,/* zero-emission PA-OFF internal RFIC1 TX->RX loopback burst (0x5200c814==0) */
