@@ -14,6 +14,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "ar8030_osd.h"
@@ -26,7 +27,7 @@
 #define FPVOS_AIR_LEAST_MW 25         /* 13 dBm: low power is no less */
 
 typedef struct {
-    int power;      /* mW, 0: as it is */
+    int power;      /* mW, and 1 for "up to" that many: 25, 101, 201, 501; 0: as it is (bench) */
     int low_power;  /* low power while disarmed: 0, 1 */
 } fpvos_air_want;
 
@@ -37,12 +38,38 @@ typedef struct {
     fpvos_air_want want;
     int      heard;                 /* a report since the link began, */
     uint64_t heard_us;              /* the first one's time */
-    uint64_t count;                 /* reports when there was no link */
+    uint64_t count;                 /* reports when there was no link, */
+    uint32_t models;                /* and how often a model had been named: the next link may be another one's */
     unsigned power_tries, low_tries;
     uint64_t power_us, low_us;
     int      told;                  /* the last FPVOS_AIR_SAY_*, also one that was not worth saying */
     int      warm;                  /* that it gets hot has been said */
 } fpvos_air;
+
+/* The setting "Air unit power": "25 mW", "Up to 200 mW". Every level but the lowest is an "up to" one, so what an older version of the menu had
+ * ("200 mW") counts as that; anything else ("Keep") as `other`. */
+static inline int fpvos_air_parse(const char *s, int other) {
+    while (*s && (*s < '0' || *s > '9')) s++;
+    const int mw = atoi(s);
+    return mw == 25 ? 25 : mw == 100 || mw == 200 || mw == 500 ? mw + 1 : other;
+}
+
+/* What the air unit with this name can send at most, dBm (kestrel-air's model_max_dbm(), 2026-12-26); 0: not a name we know. `gt`: its levels are
+ * lower by name, two antennas share the power */
+static inline int fpvos_air_can(const char *model, int *gt) {
+    *gt = strstr(model, "GT Pro") != NULL;
+    return *gt ? 34 : strstr(model, "P1 Air") ? 23 : strstr(model, "Draco") ? 28 : strstr(model, "Ascent Lite+") ? 26 : strstr(model, "Ascent Lite") ? 19 : 0;
+}
+
+/* The highest level the modem may ask it for (fpvos_air_pwr.h), dBm; 0: it takes no requests now. By kestrel-air's power_levels.h and the model, if it
+ * has said that since this link began; else the modem finds out itself if it has less. In low power it has that one level and no other. */
+static inline int fpvos_air_most(const fpvos_air *a, const fpvos_air_want *want, const ar8030_air_report *r) {
+    if (r->low_power != 0 || !want->power || r->power != want->power) return 0;
+    int gt;
+    const int can = fpvos_air_can(r->models != a->models ? r->model : "", &gt), level = r->power == 101 ? 19 : r->power == 201 ? 22 : r->power == 501 ? 26 : 0;
+    if (!level) return 0;
+    return gt ? level - 2 : can && can < level ? can : level;
+}
 
 static inline int fpvos_air_due(unsigned *tries, uint64_t *last, uint64_t now) {
     if (*tries >= FPVOS_AIR_TRIES || (*tries && now - *last < FPVOS_AIR_EVERY_US)) return 0;
@@ -61,6 +88,7 @@ static inline int fpvos_air_power(fpvos_air *a, const fpvos_air_want *want, cons
     if (!linked) {
         a->heard = 0;
         a->count = r->count;
+        a->models = r->models;
         a->power_tries = a->low_tries = 0u;
         return 0;
     }

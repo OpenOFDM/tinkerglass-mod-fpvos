@@ -744,6 +744,27 @@ A new instruction in a kernel is right only once the kernel itself ran on the go
     recordings stay the same within the noise. `test/ar8030_burst_fade.c` is the tool.
     To do: `join --width=20 --mcs=8`, then `--width=40` on the goggles, failed half bursts, passes and overruns (against the build before it, as the switch is gone); then in flight.
     Open: a signal that is weak because of distance, not of our gain. To look at there: hunting between two rates, and the longest DSP job.
+    **Automatic power of the air unit** (2026-12-27, `fpvos_air_pwr.h`; **never on the goggles**). How it works: architecture.md, "Higher layers".
+    *Measured before:* peaks squashed by 0.30 to 0.35 at full power on both P1s, some 0.03 at 13 dBm. Nothing reliable in between.
+    *Tested on the host:* the request's bytes are the same as Open8030's own code makes for 9 to 39 dBm, and its rule gives the level asked for however often it is said. The AP's reply is bit for bit
+    the one made in full. Fade, close range, lost requests, a new link, heat, fixed level, no hunting: `test/fpvos_air_pwr_test.c`.
+    *Simulated:* C model with the recorded channels, MCS 8, 16 s each, one seed. Passes a half burst at 19 dBm / 22 dBm / automatic (that one begins at 22):
+
+    | Way | 20 MHz, now | 20 MHz, tone by tone | 40 MHz, now | 40 MHz, tone by tone |
+    |---|---|---|---|---|
+    | near | 0.03 / 4.2 / 0.9 | 1.2 / 8.9 / 2.5 | 0.06 / 1.9 / 0.5 | 0.2 / 3.2 / 0.7 |
+    | middle | 0.4 / 5.6 / 1.6 | 2.8 / 11.2 / 5.0 | 14.0 / 11.3 / 11.5 | 1.6 / 6.2 / 2.5 |
+    | far | 20.2 / 16.9 / 16.9 | 18.2 / 16.5 / 16.5 | 39.4 / 27.9 / 27.9 | 26.5 / 17.3 / 17.3 |
+    | fades | 5.1 / 7.2 / 5.9 | 5.7 / 11.2 / 8.8 | 11.1 / 8.9 / 8.4 | 6.6 / 7.2 / 6.2 |
+    | 17 dB less at once | 13.0 / 10.6 / 9.0 | 12.5 / 13.3 / 10.1 | 34.3 / 15.1 / 14.4 | 15.6 / 11.9 / 10.8 |
+
+    "Now" is main's combining with the squashing undone, "tone by tone" is PR 13's. Half bursts lost: none, but in the last row. There 19 dBm loses 18.9 % at 40 MHz (now), and **automatic loses some too**:
+    0.42 % at 40 MHz both ways, 0.05 % at 20 MHz (now), where 22 dBm loses none. It is one gap of some 45 ms until the air unit is back at full power.
+    *Assumed:* 1 dB less from the air unit is 1 dB less here; the amplifier's curve between 13 and 22 dBm; four recorded channels stand for all at 40 MHz. The thresholds are from the P1, not tried for others.
+    *Its highest level by the model* (2026-12-27, host tests only, nothing live): "Up to 500 mW" on a P1 now counts as 23 dBm, not 26. To see in the log: "air unit: BETAFPV P1 Air, up to 22 dBm" within 2 s of the link.
+    To do, on both P1s (they differ), with a fan and short runs: `FPVOS_AIR=1 join --air-power=DBM` (bench: holds one level; the setting must be "Up to" a higher one) at 13, 16, 18, 20, 22: does it take
+    the request, squashing and passes at each; then automatic with a fade and a recovery. Before any install the transmitter checks of PR 11.
+    1, 2 and 4 W air units are not in the menu: the model has to be read first, and someone has to test it.
 
 ## Bench rules
 

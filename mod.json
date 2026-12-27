@@ -138,10 +138,10 @@
     "air_power": {
       "type": "enum",
       "label": "Air unit power",
-      "default": "Keep",
-      "options": ["Keep", "25 mW", "100 mW", "200 mW"],
+      "default": "Up to 200 mW",
+      "options": ["25 mW", "Up to 100 mW", "Up to 200 mW", "Up to 500 mW"],
       "live": true,
-      "help": "The power the air unit sends its video with. Keep leaves it as it is. The air unit remembers it, and stays below it where its hardware or its heat ask for that."
+      "help": "The most the air unit may send its video with. While the signal is strong it uses less, which gives a cleaner picture, and all of it as soon as that is needed. The air unit remembers this, and stays below it where its hardware or its heat ask for that. Mind what is allowed where you fly: 25 mW is a fixed level."
     },
     "low_power": {
       "type": "bool",

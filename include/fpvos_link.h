@@ -39,6 +39,7 @@ typedef struct {
     uint8_t  mode[6];             /* the video mode asked for, as it is sent */
     int      mcs;                 /* the rate last asked for */
     uint32_t mcs_left;            /* replies that still ask */
+    int      dbm;                 /* 1 + the level this reply asks the air unit to send at, 0: none. For the modem's patterns: it asks by itself */
 } fpvos_link;
 
 static inline void fpvos_link_init(fpvos_link *l, const uint8_t ground[4], uint8_t channel, int bind, uint8_t first_msg) {
@@ -64,7 +65,7 @@ static inline void fpvos_link_ask_mode(fpvos_link *l, unsigned width, unsigned h
     l->mode_no = l->msg_no++;
 }
 
-/* Its power when armed, one of its levels in mW, and whether it sends at low power until then. It keeps both over a restart. */
+/* Its power when armed, one of its levels in mW (and 1: up to that), and whether it sends at low power until then. It keeps both over a restart. */
 static inline void fpvos_link_ask_power(fpvos_link *l, unsigned mw) {
     l->power[0] = (uint8_t)mw;
     l->power[1] = (uint8_t)(mw >> 8);
@@ -190,6 +191,8 @@ static inline size_t fpvos_link_next(fpvos_link *l, uint8_t *seq, uint8_t packet
         fpvos_reply_ctl_rate(ctl, l->mcs, 1);
     } else if (!l->login && l->mcs != FPVOS_LINK_NO_MCS && (*seq & 1u)) {
         fpvos_reply_ctl_rate(ctl, l->mcs, 0);
+    } else if (!l->login && l->dbm) {
+        fpvos_reply_ctl_power(ctl, l->dbm - 1);
     } else {
         fpvos_reply_ctl_none(ctl);
     }

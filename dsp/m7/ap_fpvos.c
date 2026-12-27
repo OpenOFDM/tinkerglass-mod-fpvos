@@ -479,7 +479,6 @@ static void sched_tlm(volatile uint32_t *out) {
 static uint32_t g_dx_addr, g_dx_left, g_dx_sink;
 static uint32_t g_dx_hold, g_dx_hold_addr, g_dx_hold_len, g_dx_hold_inline;
 static uint32_t g_dx_next_cmd;
-static uint32_t g_dx_prof[8];
 static fpvos_bins_sched g_bins;
 static fpvos_bins_step  g_bins_step;
 static uint32_t         g_bins_words;
@@ -517,7 +516,6 @@ static void duplex_reset(void) {
     g_burst_go = g_carry = g_says = g_rate_seq = 0u;
     g_seek.good = 0;
     g_lite_pwr[0] = g_lite_pwr[1] = g_lite_pwr[2] = g_lite_pwr[3] = 0u;
-    for (uint32_t i = 0u; i < 8u; i++) g_dx_prof[i] = 0u;
 }
 
 /* ---- RX gain, set by the L1C ---- */
@@ -1369,8 +1367,6 @@ static uint32_t wide_fill(uint32_t b0, uint32_t b1, uint32_t src, uint32_t ant, 
 static void stream_tlm(uint32_t at) {
     volatile uint32_t *tw = (volatile uint32_t *)(uintptr_t)at;
     sched_tlm(tw);
-    g_dx_prof[7]++;
-    for (uint32_t i = 0u; i < 8u; i++) tw[16u + i] = g_dx_prof[i];
     tw[16] = FPVOS_RATE_REPORT(g_loop.rate.target, g_loop.rate.received, g_loop.rate.requests, g_loop.policy);
     tw[17] = !g_loop.width.steps ? 0u : FPVOS_WIDTH_REPORT(g_loop.width.at[g_loop.width.step], g_loop.width.at[g_loop.width.from],
                                                             g_loop.width.waits, g_loop.width.mcs, g_loop.moves & 0xffu);
@@ -1379,6 +1375,7 @@ static void stream_tlm(uint32_t at) {
     tw[19] = g_correct_bb;          /* how long a pass of the correction takes: the jobs' ticks, */
     tw[20] = (g_correct_passes & 0xfffffu) | g_correct_jobs << 20; /* their passes and how many they were */
     tw[18] = FPVOS_KEYS_REPORT(g_loop.keys, g_loop.lost.mended, g_loop.lost.gone, g_loop.lost.spared);
+    tw[23] = !g_loop.pwr.on ? 0u : FPVOS_PWR_REPORT(g_loop.pwr.is, g_loop.pwr.asked, g_loop.pwr.why, g_loop.pwr.requests, g_loop.pwr.last > 0 ? g_loop.pwr.last / 10 : 0);
     tw[24] = g_rxg_tlm[0];
     tw[25] = g_rxg_tlm[1];
     tw[26] = g_comb_tlm;
@@ -2374,6 +2371,7 @@ static void burst_begin(void) {
     g_comb.least[0] = g_b.quiet_p;
     fpvos_comb_cov_copy(&g_comb.quiet[0], &g_b.quiet);
     fpvos_comb_weigh(&g_comb, &g_b.cov, 3);
+    if (g_b.quiet_p) fpvos_pwr_burst(&g_loop.pwr, 1000u * (uint64_t)ap_now_ms(), fpvos_pwr_snr10(g_b.cov.p, g_b.quiet.p, g_b.ants, g_comb.excl));
     uint32_t times = fpvos_burst_times(loud);
     for (uint32_t i = 0u; i < 2u * g_b.ants; i++) {
         const int32_t v = g_b.quiet_sum[i] < 0 ? -g_b.quiet_sum[i] : g_b.quiet_sum[i];
@@ -3157,7 +3155,6 @@ static void handle_fpvs_cmd(const struct fpvs_req *req) {
                 if (dt > 0u) {
                     idle_ms += dt;
                     idle_t0 = now;
-                    g_dx_prof[6] += dt;
                     if (idle_ms == dt) SCHED->rsv0[1] = l1c[6u];
                     SCHED->rsv0[0] = l1c[0u];
                     SCHED->rsv0[2] = l1c[6u];
