@@ -23,6 +23,7 @@
 
 #define FPVOS_LOST_AGAIN    1u      /* worth asking for again */
 #define FPVOS_LOST_GONE     2u      /* one was given up with this block */
+#define FPVOS_LOST_DUP      4u      /* a packet that had come whole came whole again */
 
 typedef struct {
     uint32_t now;                   /* blocks so far */
@@ -56,6 +57,7 @@ static inline uint32_t fpvos_lost_block(fpvos_lost *l, int known, uint8_t seq, i
         r |= FPVOS_LOST_AGAIN;
     } else if (fpvos_lost_recent(l, seq)) {
         if (!whole) l->spared++;    /* the host has it */
+        else if (l->now - l->whole[seq] >= 3u) r |= FPVOS_LOST_DUP; /* >= +3 blocks: reply-loss repeat (not MCS-change +1/+2) */
     } else {
         const int ahead = (int8_t)(uint8_t)(seq - l->top);
         if (!l->have || ahead < -FPVOS_LOST_BACK) {

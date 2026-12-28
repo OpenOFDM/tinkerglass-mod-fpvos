@@ -2,20 +2,29 @@
 /*
  * fpvos_tx_tpc.h — Closed-loop 5.8 GHz TDD dynamic transmit power control (TPC).
  *
- * Pure freestanding C (no libc, no floating-point, no 64-bit division, no clock/I/O)
- * so the exact same control logic runs on host/device and in host unit tests.
+ * Pure freestanding C (no libc, no floating-point, no 64-bit division, no clock/I/O),
+ * designed to run directly on the Sparrow2 AP bridge (fpvos_reply_loop.h) alongside
+ * rate, width, and air-unit power control, as well as in host unit tests.
  *
  * Physics & design:
  *   - Downlink (air -> goggles) and uplink (goggles -> air) share the same 5.8 GHz
  *     channel ~3 ms apart, so path loss is reciprocal:
  *         PL ~= air_tx_dbm - (RX_REF_DBM + 2*atten_step + pwr_rel_db)
  *         req_tx_dbm = PL + AIR_RX_TARGET_DBM + stress_margin
- *   - Asymmetric dynamics: fast attack on fades, missed bursts, quality drops, or
- *     link loss (+3..+6 dB per 200 ms tick); slow, hysteresis-damped step-down
+ *   - Downlink block errors (LDPC failures / MCS falls) are NOT used to drive TX power:
+ *     interference at the goggles or air-unit PA compression does not mean the air unit
+ *     cannot hear our replies.
+ *   - Direct uplink feedback on wide links: an unprovoked duplicate whole block from
+ *     fpvos_lost.h (a packet already received whole that arrives whole again when we did
+ *     not spoil its reply via fpvos_again.h) indicates the air unit missed our reply and
+ *     triggers a fast upward step.
+ *   - Asymmetric dynamics: fast attack on lost replies, multi-burst fades, range loss,
+ *     or unlinked state (+3..+6 dB per 200 ms tick); slow, hysteresis-damped step-down
  *     (-1 dB per 500 ms after 2 s link-up hold-off and 1 s sustained margin).
- *   - Defense-in-depth: TPC outputs a requested target in 0.5 dB steps (hdb), which
- *     L1C still hard-clamps against pwr.bin, user_cap, amt.bin, live scp.img thermal
- *     throttle/cutoff, and the 100 ms duty-cycle guard before touching RF hardware.
+ *   - Thermal respect & defense-in-depth: while L1C's live thermal throttle is active,
+ *     TPC suppresses upward steps while still permitting cool-down step-downs. L1C
+ *     independently enforces pwr.bin, user_cap, amt.bin, live scp.img thermal throttle /
+ *     cutoff, and the 100 ms duty-cycle guard on every update.
  */
 #ifndef FPVOS_TX_TPC_H
 #define FPVOS_TX_TPC_H
@@ -30,22 +39,24 @@
 #define FPVOS_TPC_START_HDB         FPVOS_TX_DEFAULT_CAP_HDB /* +12.5 dBm safe startup */
 #define FPVOS_TPC_MAX_HDB           FPVOS_TX_MAX_CAP_HDB     /* +31.0 dBm hard ceiling */
 #define FPVOS_TPC_DEFAULT_AIR_HDB   40        /* +20.0 dBm (100 mW) before first air report */
-#define FPVOS_TPC_RX_REF_HDB        (-160)    /* -80.0 dBm @ RFIC max gain (step 0) & GAIN_TARGET */
-#define FPVOS_TPC_AIR_TARGET_HDB    (-110)    /* -55.0 dBm target at air unit (>35 dB fade margin) */
-#define FPVOS_TPC_MARGIN_HDB        (FPVOS_TPC_AIR_TARGET_HDB - FPVOS_TPC_RX_REF_HDB) /* +25.0 dB */
+#define FPVOS_TPC_RX_REF_HDB        (-170)    /* -85.0 dBm @ RFIC max gain (step 0) & GAIN_TARGET (measured CH 24) */
+#define FPVOS_TPC_AIR_TARGET_HDB    (-130)    /* -65.0 dBm target at air unit (~25+ dB fade margin) */
+#define FPVOS_TPC_MARGIN_HDB        (FPVOS_TPC_AIR_TARGET_HDB - FPVOS_TPC_RX_REF_HDB) /* +20.0 dB */
 
 #define FPVOS_TPC_HYST_UP_HDB       4         /* +2.0 dB deadband before stepping up */
 #define FPVOS_TPC_HYST_DOWN_HDB     6         /* -3.0 dB deadband before stepping down */
-#define FPVOS_TPC_STEP_UP_HDB       6         /* +3.0 dB normal ramp step */
-#define FPVOS_TPC_STEP_FAST_HDB     12        /* +6.0 dB fast jump on deep fade or link loss */
+#define FPVOS_TPC_STEP_UP_HDB       6         /* +3.0 dB normal ramp / single lost-reply step */
+#define FPVOS_TPC_STEP_FAST_HDB     12        /* +6.0 dB fast jump on deep fade, bursty lost replies, or unlink */
 #define FPVOS_TPC_STEP_DOWN_HDB     2         /* -1.0 dB gentle step-down */
-#define FPVOS_TPC_STRESS_STEP_HDB   4         /* +2.0 dB per mild link-stress event */
-#define FPVOS_TPC_STRESS_MAX_HDB    12        /* +6.0 dB max link-stress boost */
+#define FPVOS_TPC_STRESS_STEP_HDB   6         /* +3.0 dB per lost-reply tick */
+#define FPVOS_TPC_STRESS_MAX_HDB    16        /* +8.0 dB max uplink/fade stress boost */
 
+#define FPVOS_TPC_TICK_US           200000u   /* 200 ms nominal TPC tick (5 Hz) */
 #define FPVOS_TPC_HOLDOFF_US        2000000u  /* 2.0 s after link-up before any step-down */
 #define FPVOS_TPC_DOWN_HOLD_US      1000000u  /* 1.0 s sustained margin before stepping down */
 #define FPVOS_TPC_DOWN_PACE_US      500000u   /* 0.5 s min interval between -1 dB steps (-2 dB/s) */
-#define FPVOS_TPC_STRESS_HOLD_US    3000000u  /* 3.0 s clean link before stress decays / step-down */
+#define FPVOS_TPC_STRESS_HOLD_US    2000000u  /* 2.0 s clean link before stress decays */
+#define FPVOS_TPC_STRESS_DECAY_HDB  4         /* -2.0 dB per 500 ms stress decay step */
 #define FPVOS_TPC_UNLINK_RAMP_US    1000000u  /* 1.0 s between +3 dB boosts while trying to login */
 
 enum fpvos_tpc_reason {
@@ -56,21 +67,22 @@ enum fpvos_tpc_reason {
     FPVOS_TPC_WHY_FADE     = 4,
     FPVOS_TPC_WHY_UNLINKED = 5,
     FPVOS_TPC_WHY_CAP      = 6,
+    FPVOS_TPC_WHY_REPLY    = 7,
 };
 
 struct fpvos_tx_tpc_in {
-    uint64_t now_us;           /* monotonic host timestamp (microseconds) */
+    uint64_t now_us;           /* monotonic timestamp (microseconds) */
     int      linked;           /* 1 = active LINK; 0 = LOGIN / searching */
     int      gain_valid;       /* 1 = atten_step came from live RFIC AGC telemetry */
     uint32_t atten_step;       /* RFIC RX attenuation step (0..43, 2.0 dB / step) */
-    uint32_t rx_power;         /* peak burst mean I^2+Q^2 (0 = unknown -> treat as GAIN_TARGET) */
-    int32_t  air_dbm_hdb;      /* air unit reported TX power in 0.5 dB (0 = unknown) */
+    uint32_t rx_power;         /* burst mean I^2+Q^2 (0 = unknown -> treat as GAIN_TARGET) */
+    int32_t  air_dbm_hdb;      /* air unit TX power in 0.5 dB (0 = unknown) */
     int32_t  extra_margin_hdb; /* optional antenna-mismatch margin (e.g. +8 hdb in 2-ant mode) */
-    int      quality;          /* recent downlink block quality 0..100 (100 = clean) */
-    uint32_t missed_bursts;    /* newly missed downlink bursts since previous tick */
-    uint32_t rate_falls;       /* newly observed MCS/width fallback events since previous tick */
+    uint32_t lost_replies;     /* newly detected unprovoked duplicate whole blocks (wide link) */
+    uint32_t missed_bursts;    /* newly missed downlink bursts since previous tick (monotonic delta) */
+    uint32_t missed_streak;    /* consecutive missed bursts right now */
     int32_t  reg_cap_hdb;      /* live L1C pwr.bin ceiling in 0.5 dB (0 = unknown/use max_hdb) */
-    int      thermal_throttle; /* 1 = L1C live thermal -6 dB throttle active */
+    int      thermal_throttle; /* 1 = L1C live thermal -6 dB throttle active (suppresses step-up) */
 };
 
 struct fpvos_tx_tpc_out {
@@ -110,6 +122,7 @@ static inline const char *fpvos_tpc_reason_str(enum fpvos_tpc_reason r) {
     case FPVOS_TPC_WHY_FADE:     return "fade";
     case FPVOS_TPC_WHY_UNLINKED: return "unlinked";
     case FPVOS_TPC_WHY_CAP:      return "cap";
+    case FPVOS_TPC_WHY_REPLY:    return "reply";
     default:                     return "none";
     }
 }
@@ -120,7 +133,7 @@ static inline int32_t fpvos_tpc_clamp(int32_t v, int32_t lo, int32_t hi) {
     return v;
 }
 
-/* Compute 20*log10(rx_power / 158000) in 0.5 dB (hdb) units without floating-point or division.
+/* Compute 2 * 10*log10(rx_power / 158000) in 0.5 dB (hdb) units without floating-point or division.
  * Returns 0 when rx_power == 0 (unknown / neutral at FPVOS_GAIN_TARGET). Clamped to [-48..+24] hdb. */
 static inline int32_t fpvos_tpc_pwr_rel_hdb(uint32_t rx_power) {
     if (rx_power == 0u) return 0;
@@ -195,23 +208,26 @@ static inline void fpvos_tx_tpc_step(struct fpvos_tx_tpc *t,
 
     const uint64_t now = in->now_us;
 
-    /* 1. Unlinked / LOGIN state: boost rapidly so re-login succeeds reliably at range. */
+    /* 1. Unlinked / LOGIN state: boost rapidly so re-login succeeds reliably at range
+     *    (suppressed while L1C's thermal throttle is active). */
     if (!in->linked) {
         t->down_since_us = 0u;
         int32_t nxt = t->cur_hdb;
         if (t->was_linked) {
-            /* Link just dropped: immediate fast boost (at least startup level). */
             t->was_linked     = 0;
             t->unlink_us      = now;
             t->last_stress_us = now;
             t->stress_hdb     = FPVOS_TPC_STRESS_MAX_HDB;
-            int32_t jump = t->cur_hdb + FPVOS_TPC_STEP_FAST_HDB;
-            int32_t min_relink = (t->start_hdb <= cap) ? t->start_hdb : cap;
-            if (jump < min_relink) jump = min_relink;
-            nxt = fpvos_tpc_clamp(jump, floor_hdb, cap);
+            if (!in->thermal_throttle) {
+                int32_t jump = t->cur_hdb + FPVOS_TPC_STEP_FAST_HDB;
+                int32_t min_relink = (t->start_hdb <= cap) ? t->start_hdb : cap;
+                if (jump < min_relink) jump = min_relink;
+                nxt = fpvos_tpc_clamp(jump, floor_hdb, cap);
+            }
         } else {
             if (t->unlink_us == 0u) t->unlink_us = now;
-            if (now - t->unlink_us >= FPVOS_TPC_UNLINK_RAMP_US && t->cur_hdb < cap) {
+            if (!in->thermal_throttle &&
+                now - t->unlink_us >= FPVOS_TPC_UNLINK_RAMP_US && t->cur_hdb < cap) {
                 t->unlink_us = now;
                 nxt = fpvos_tpc_clamp(t->cur_hdb + FPVOS_TPC_STEP_UP_HDB, floor_hdb, cap);
             }
@@ -235,25 +251,38 @@ static inline void fpvos_tx_tpc_step(struct fpvos_tx_tpc *t,
         t->down_since_us = 0u;
     }
 
-    /* 2. Update link-stress margin based on downlink integrity. */
-    int severe_fade = (in->missed_bursts > 0u || in->quality < 85);
-    int mild_stress = (!severe_fade && (in->quality < 98 || in->rate_falls > 0u));
-    if (severe_fade) {
+    /* 2. Update uplink/fade stress margin.
+     *    - Direct lost-reply signal (unprovoked whole-block repeat): +3 dB per lost reply
+     *      (+6 dB fast jump when >= 2 lost replies occur in one tick).
+     *    - Multi-burst downlink fade (missed_bursts >= 2 or missed_streak >= 2): fast jump.
+     *    - Isolated single missed burst: pause step-down only, do not boost. */
+    const int lost_rep   = (in->lost_replies > 0u);
+    const int deep_fade  = (in->missed_bursts >= 2u || in->missed_streak >= 2u);
+    const int single_mis = (!deep_fade && in->missed_bursts == 1u);
+
+    if (deep_fade) {
         t->last_stress_us = now;
         t->down_since_us  = 0u;
         t->stress_hdb     = FPVOS_TPC_STRESS_MAX_HDB;
-    } else if (mild_stress) {
+    } else if (lost_rep) {
         t->last_stress_us = now;
         t->down_since_us  = 0u;
-        t->stress_hdb    += FPVOS_TPC_STRESS_STEP_HDB;
+        int32_t add = (in->lost_replies >= 2u) ? FPVOS_TPC_STEP_FAST_HDB : FPVOS_TPC_STRESS_STEP_HDB;
+        t->stress_hdb += add;
         if (t->stress_hdb > FPVOS_TPC_STRESS_MAX_HDB) t->stress_hdb = FPVOS_TPC_STRESS_MAX_HDB;
-    } else if (in->quality >= 99 && t->stress_hdb > 0 &&
+    } else if (single_mis) {
+        t->down_since_us = 0u;
+    } else if (t->stress_hdb > 0 &&
                now >= t->last_stress_us &&
                now - t->last_stress_us >= FPVOS_TPC_STRESS_HOLD_US) {
-        t->stress_hdb -= FPVOS_TPC_STEP_DOWN_HDB;
-        if (t->stress_hdb < 0) t->stress_hdb = 0;
-        /* Pace subsequent -1 dB stress decay steps every 500 ms while clean. */
-        t->last_stress_us = now - FPVOS_TPC_STRESS_HOLD_US + FPVOS_TPC_DOWN_PACE_US;
+        t->stress_hdb -= FPVOS_TPC_STRESS_DECAY_HDB;
+        if (t->stress_hdb <= 0) {
+            t->stress_hdb     = 0;
+            t->last_stress_us = 0u; /* stress cleared: normal DOWN_HOLD_US gates step-down */
+        } else {
+            /* Pace subsequent -2 dB stress decay steps every 500 ms while clean. */
+            t->last_stress_us = now - FPVOS_TPC_STRESS_HOLD_US + FPVOS_TPC_DOWN_PACE_US;
+        }
     }
 
     /* 3. Update reciprocal 5.8 GHz path-loss estimate from AGC step + burst power + air TX dBm. */
@@ -285,8 +314,10 @@ static inline void fpvos_tx_tpc_step(struct fpvos_tx_tpc *t,
                                                : ((t->rx_lvl_q4 - 8) / 16);
         t->est_pl_hdb = air_hdb - (FPVOS_TPC_RX_REF_HDB + rx_lvl_s);
         want = air_hdb + FPVOS_TPC_MARGIN_HDB + in->extra_margin_hdb + t->stress_hdb - rx_lvl_s;
-    } else if (severe_fade || mild_stress) {
-        want = t->cur_hdb + (severe_fade ? FPVOS_TPC_STEP_FAST_HDB : FPVOS_TPC_STRESS_STEP_HDB);
+    } else if (deep_fade || lost_rep) {
+        int32_t bump = (deep_fade || in->lost_replies >= 2u) ? FPVOS_TPC_STEP_FAST_HDB
+                                                             : FPVOS_TPC_STEP_UP_HDB;
+        want = t->cur_hdb + bump;
     }
 
     t->want_hdb     = want;
@@ -297,13 +328,16 @@ static inline void fpvos_tx_tpc_step(struct fpvos_tx_tpc *t,
     int32_t nxt    = t->cur_hdb;
     enum fpvos_tpc_reason why = FPVOS_TPC_WHY_NONE;
 
-    /* 4. Severe fade -> immediate fast boost regardless of AGC lag. */
-    if (severe_fade) {
-        int32_t boost = t->cur_hdb + FPVOS_TPC_STEP_FAST_HDB;
+    /* 4. Upward steps (suppressed while L1C's thermal throttle is active). */
+    if (!in->thermal_throttle && (deep_fade || lost_rep)) {
+        int32_t bump = (deep_fade || in->lost_replies >= 2u) ? FPVOS_TPC_STEP_FAST_HDB
+                                                             : FPVOS_TPC_STEP_UP_HDB;
+        int32_t boost = t->cur_hdb + bump;
         if (boost < want_c) boost = want_c;
         nxt = fpvos_tpc_clamp(boost, floor_hdb, cap);
-        if (nxt > t->cur_hdb) why = FPVOS_TPC_WHY_FADE;
-    } else if (want >= t->cur_hdb + FPVOS_TPC_HYST_UP_HDB && want_c > t->cur_hdb) {
+        if (nxt > t->cur_hdb) why = lost_rep ? FPVOS_TPC_WHY_REPLY : FPVOS_TPC_WHY_FADE;
+    } else if (!in->thermal_throttle &&
+               want >= t->cur_hdb + FPVOS_TPC_HYST_UP_HDB && want_c > t->cur_hdb) {
         /* 5. Path loss / stress requires higher TX power -> fast asymmetric slew up. */
         t->down_since_us = 0u;
         int32_t delta = want_c - t->cur_hdb;
@@ -311,15 +345,16 @@ static inline void fpvos_tx_tpc_step(struct fpvos_tx_tpc *t,
                      : (delta > FPVOS_TPC_STEP_UP_HDB)    ? FPVOS_TPC_STEP_UP_HDB
                                                           : delta;
         nxt = fpvos_tpc_clamp(t->cur_hdb + step, floor_hdb, cap);
-        if (nxt > t->cur_hdb) why = mild_stress ? FPVOS_TPC_WHY_FADE : FPVOS_TPC_WHY_RANGE;
+        if (nxt > t->cur_hdb) why = FPVOS_TPC_WHY_RANGE;
     } else if (in->gain_valid &&
-               in->quality >= 99 && in->missed_bursts == 0u && in->rate_falls == 0u &&
+               !deep_fade && !lost_rep && !single_mis &&
                t->stress_hdb == 0 &&
                now >= t->link_up_us && (now - t->link_up_us >= FPVOS_TPC_HOLDOFF_US) &&
                (t->last_stress_us == 0u || (now >= t->last_stress_us &&
                                             now - t->last_stress_us >= FPVOS_TPC_STRESS_HOLD_US)) &&
                want <= t->cur_hdb - FPVOS_TPC_HYST_DOWN_HDB && want_c < t->cur_hdb) {
-        /* 6. Sustained high link margin -> gentle hysteresis-damped step-down. */
+        /* 6. Sustained high link margin -> gentle hysteresis-damped step-down
+         *    (always permitted, including while thermally throttled to aid cool-down). */
         if (t->down_since_us == 0u) t->down_since_us = now;
         if (now - t->down_since_us >= FPVOS_TPC_DOWN_HOLD_US &&
             (t->last_down_us == 0u || now - t->last_down_us >= FPVOS_TPC_DOWN_PACE_US)) {

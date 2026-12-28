@@ -47,15 +47,16 @@ On the bench:
 ```sh
 fpvos_view tx-safe audit                                              # zero-emission TX cal/safety audit (PA OFF)
 fpvos_view join --assets=DIR --live-tx --seconds=20 --bind            # pair
-fpvos_view join --assets=DIR --live-tx --seconds=16                   # link, 5 MHz (stock-calibrated +12.5 dBm default)
+fpvos_view join --assets=DIR --live-tx --seconds=16                   # link, 5 MHz (auto dynamic TX TPC default)
 fpvos_view join --assets=DIR --live-tx --seconds=16 --width=auto:20   # as the menu starts it
 python3 test/bench_eval.py --serial SERIAL --tg-dir /path/to/tinkerglass          # auto 5->20->40 MHz + live 1080p frame snap/check
 python3 test/bench_eval.py --attach --serial SERIAL --tg-dir /path/to/tinkerglass # check running goggles UI session + live 1080p frames
 ```
 
-- Live TX uses stock-calibrated power limits, live `scp.img` thermal protection, cold-switching RFC order, and PA-OFF
-  internal-loopback TX IQMC/LO calibration ([tx_power_and_cal.md](tx_power_and_cal.md)); `--region=auto|ce|fcc|0..14`,
-  `--tx-power=DBM`, `--tx-cap=DBM`, and `--no-tx-cal` override the defaults.
+- Live TX uses stock-calibrated power limits, AP-side closed-loop dynamic TX power control (`--tx-power=auto` default),
+  live `scp.img` thermal protection, cold-switching RFC order, and PA-OFF internal-loopback TX IQMC/LO calibration
+  ([tx_power_and_cal.md](tx_power_and_cal.md)); `--region=auto|ce|fcc|0..14`, `--tx-power=auto|DBM`, `--tx-min=DBM`,
+  `--tx-cap=DBM`, and `--no-tx-cal` override the defaults.
 
 - Start the pairing run, then press the air unit's button. The other way round, wait 8 s after its `pairing: start`: before
   that it cannot be locked to. It pairs on CH 15 only.

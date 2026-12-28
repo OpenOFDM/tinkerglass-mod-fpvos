@@ -117,7 +117,7 @@ int s2_bridge_tx_stage(const void *iq_ci16, size_t n_samples, int timeout_ms);
 /* On USB such a slot is short: up to these words, then the telemetry and the last word */
 #define S2_WIRE_WORDS        3072u
 #define S2_WIRE_WORDS_TLM    2752u
-#define S2_WIRE_TLM_BYTES    144u
+#define S2_WIRE_TLM_BYTES    148u
 #define S2_FIQ_RAW2_BYTES    44800u      /* payload of a slot at 11.2 MS/s: the radio's rate once our DSP image runs */
 #define S2_FIQ_DDC_BYTES     22400u      /* payload of a slot our DSP image has resampled (ar8030_slot_ddc) */
 #define S2_FIQ_MAX_FRAMES    4096u       /* max continuous frames per CMD_STREAM_FIQ call */
@@ -203,6 +203,7 @@ int s2_bridge_stream_fiq(uint32_t ant_select, uint32_t n_frames,
 #define S2_FIQ_TXPWR1_OFF    61636u /* 1 word: L1C tx_tlm.solved_word1 (reg_cap | eff_target<<8 | amt_trim<<16 | tcomp<<24) */
 #define S2_FIQ_TXTEMP_OFF    61640u /* 1 word: L1C tx_tlm.temps_word (pa0_c | pa1_c<<8 | die_d10<<16) */
 #define S2_FIQ_TXFLAG_OFF    61644u /* 1 word: (temp_flags&0xff) | ((reject_mask&0xff)<<8) | ((duty_rej&0xffff)<<16) */
+#define S2_FIQ_TPC_OFF       61648u /* 1 word: FPVOS_TPC_REPORT (AP-side closed-loop TX power controller) */
 #define S2_FIQ_RATE_OFF      61568u /* 1 word: FPVOS_RATE_REPORT */
 #define S2_FIQ_WIDTH_OFF     61572u /* 1 word: FPVOS_WIDTH_REPORT */
 #define S2_FIQ_KEYS_OFF      61576u /* 1 word: FPVOS_KEYS_REPORT */
@@ -275,7 +276,6 @@ void s2_sched_tlm_from_slot(const uint8_t slot[S2_FIQ_SLOT_BYTES], s2_sched_tlm 
 #define S2_FIQ_WIDE_PACKED   0x20u
 #define S2_DUPLEX_OP_TURN    7u /* a1 = len: what the DSP is to do and its table (FPVOS_ORDER_*) */
 #define S2_DUPLEX_OP_BINS    8u /* a0 = block, a1 = where in it symbol 0's window lies (samples / 4096, signed); a0 = 0: samples */
-#define S2_DUPLEX_OP_TXPWR   11u /* a0 = packed TX power query (ant|mode|mimo|papr|req_hdb|lpf), a1 = freq_khz (0 = current) */
 #define S2_DUPLEX_OP_END     5u /* sent by s2_bridge_stream_duplex on stop: AP leaves the stream */
 
 typedef struct {

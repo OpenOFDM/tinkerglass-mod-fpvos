@@ -67,6 +67,10 @@ static void test_blocks(void) {
     for (int i = 0; i < 40; i++) assert(lost() & FPVOS_LOST_AGAIN);
     assert(good(240) == 0u && good(241) == 0u && good(242) == 0u && good(243) == 0u);
     assert(good(244) == FPVOS_LOST_GONE && L.gone > 2u);
+    /* back-to-back repeats (+1/+2, MCS rate step) are NOT flagged as lost replies */
+    assert(good(244) == 0u && good(244) == 0u);
+    /* one that already came whole >= 3 blocks earlier comes whole again: flagged as a lost-reply repeat */
+    assert(good(241) == FPVOS_LOST_DUP);
 }
 
 /* The header's bits in the words as the DSP leaves them, by ar8030_words_bits() */

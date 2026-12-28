@@ -129,7 +129,6 @@
 #define DUPLEX_OP_BINS      8u
 #define DUPLEX_OP_SAY       9u
 #define DUPLEX_OP_WIDE      10u /* FPVOS_BURST_ORDER_SHIFT; bench: a0 = 1: 22.4 MS/s, 2: 44.8, in pieces of one ring; 0: back; | WIDE_QUAD, WIDE_PACKED */
-#define DUPLEX_OP_TXPWR     11u /* a0 = packed TX power query, a1 = freq_khz (0 = current) */
 #define DUPLEX_MAX_CHUNK    16384u
 #define DUPLEX_CONTINUOUS   0xffffffffu
 #define DUPLEX_RX_ARM       17408u /* 17 x 1024 B >= 16 B hdr + 16384 B payload */
@@ -552,6 +551,7 @@ static uint32_t         g_aside, g_halves; /* tries next to the place, TRACK_PLA
 static int32_t          g_aside_by; /* how far from the place they are by now */
 static uint32_t         g_carry, g_carry_tx, g_carry_frac, g_says, g_rate_seq; /* told so often; the L1C has been told the ring's rate */
 static uint32_t         g_txpwr_due, g_txpwr_packed, g_txpwr_freq, g_txpwr_seq;
+static uint32_t         g_tpc_pwr_peak[4];
 #define BURST_SHIFT(mhz) g_burst_shift[(mhz) == 40u ? 2u : (mhz) == 20u ? 1u : 0u]
 
 static void duplex_reset(void) {
@@ -566,6 +566,7 @@ static void duplex_reset(void) {
     g_txpwr_due = g_txpwr_seq = 0u;
     g_seek.good = 0;
     g_lite_pwr[0] = g_lite_pwr[1] = g_lite_pwr[2] = g_lite_pwr[3] = 0u;
+    g_tpc_pwr_peak[0] = g_tpc_pwr_peak[1] = g_tpc_pwr_peak[2] = g_tpc_pwr_peak[3] = 0u;
 }
 
 /* ---- RX gain, set by the L1C ---- */
@@ -626,7 +627,10 @@ static void rxgain_lite_done(uint32_t n_ant, uint32_t bad) {
     for (uint32_t a = 0u; a < n_ant; a++) {
         uint32_t k = mb->gain_idx[a], byte = mb->gain_byte[a];
         g_rxg_tlm[a] = 0x80000000u | ((k & 0x7fu) << 24) | ((g_rxg_err & 0xffu) << 16) | (k << 8) | byte;
-        if (!bad && g_rxg[a].wait) g_comb_new = 4u;
+        if (!bad && g_rxg[a].wait) {
+            g_comb_new = 4u;
+            g_tpc_pwr_peak[a] = 0u;
+        }
         if (!bad) fpvos_rx_gain_written(&g_rxg[a]);
     }
     g_rxg_err += bad;
@@ -810,7 +814,7 @@ static uint32_t ring_next(uint32_t base, uint32_t *end_bb28) {
 #define DSP_UNTOUCHED       0x80008000u
 #define WIRE_WORDS          3072u
 #define WIRE_WORDS_TLM      2752u
-_Static_assert(64u + FPVOS_WORDS_END + 16u <= WIRE_WORDS_TLM && WIRE_WORDS_TLM + 148u <= WIRE_WORDS, "short slot");
+_Static_assert(64u + FPVOS_WORDS_END + 16u <= WIRE_WORDS_TLM && WIRE_WORDS_TLM + 152u <= WIRE_WORDS, "short slot");
 #define TRACK_SURE          32u
 #define TRACK_ANCHOR        128u
 #define TRACK_OFF           (3 * FPVOS_BINS_ONE)  /* the prefix leaves 16 samples either way */
@@ -915,14 +919,60 @@ static uint32_t g_correct_bb, g_correct_passes, g_correct_jobs; /* of a wide lin
 /* Bench, FPVOS_RXGAIN_HURT0: packets of half bursts that were made unreadable, and whether they come again */
 static struct { uint32_t bursts, left[2], tried[2], came[2], took[2]; uint8_t seq[2]; } g_hurt;
 static uint32_t burst_taken(void);
+static uint32_t burst_ants_cur(void);
+static uint32_t burst_missed_cur(void);
+
+static void reply_tpc(uint64_t now_us) {
+    if (!g_loop.tpc.enabled) return;
+    if (g_loop.tpc_at && now_us - g_loop.tpc_at < FPVOS_TPC_TICK_US) return;
+    const uint32_t n_ant = g_burst_mhz ? burst_ants_cur() : (g_comb_on == 2u ? 4u : 2u);
+    uint32_t ref_ant = 0xffu;
+    if (g_loop.tpc_ant < n_ant && (g_rxg_tlm[g_loop.tpc_ant] & 0x80000000u)) {
+        ref_ant = g_loop.tpc_ant;
+    } else {
+        uint32_t best_down = 0xffu;
+        for (uint32_t a = 0u; a < n_ant; a++) {
+            if (!(g_rxg_tlm[a] & 0x80000000u)) continue;
+            uint32_t d = (g_rxg_tlm[a] >> 24) & 0x7fu;
+            if (d < best_down) { best_down = d; ref_ant = a; }
+        }
+    }
+    const int gain_valid = (ref_ant < 4u) ? 1 : 0;
+    const uint32_t atten_step = gain_valid ? ((g_rxg_tlm[ref_ant] >> 24) & 0x7fu) : 0u;
+    const uint32_t rx_power = gain_valid ? g_tpc_pwr_peak[ref_ant] : 0u;
+    const int32_t extra_margin = (gain_valid && ref_ant != g_loop.tpc_ant) ? 8 : 0;
+    g_tpc_pwr_peak[0] = g_tpc_pwr_peak[1] = g_tpc_pwr_peak[2] = g_tpc_pwr_peak[3] = 0u;
+
+    const uint32_t missed_streak = g_burst_mhz ? burst_missed_cur() : g_track.missed;
+    const volatile struct fpvos_l1c_tx_tlm *tt =
+        (const volatile struct fpvos_l1c_tx_tlm *)(uintptr_t)FPVOS_L1C_TX_TLM_GLOBAL;
+    int32_t reg_cap = 0;
+    int therm_throt = 0;
+    if (tt->magic == FPVOS_L1C_TX_TLM_MAGIC) {
+        reg_cap = (int32_t)(int8_t)(tt->solved_word1 & 0xffu);
+        therm_throt = (int)((tt->temp_flags >> 1) & 1u);
+    }
+    if (fpvos_loop_tpc(&g_loop, now_us, gain_valid, atten_step, rx_power,
+                       extra_margin, missed_streak, reg_cap, therm_throt)) {
+        g_loop.tpc_new = 0u;
+        g_txpwr_packed = ((uint32_t)g_loop.tpc_ant & 0x0fu)
+                       | (2u << 4)
+                       | (((uint32_t)(uint8_t)(int8_t)g_loop.tpc.cur_hdb) << 16);
+        g_txpwr_freq = 0u;
+        g_txpwr_due  = 1u;
+    }
+}
+
 static void reply_policy(void) {
     static uint32_t last;
     const uint32_t now = ap_now_ms();
     if ((uint32_t)(now - last) < 50u) return;
     last = now;
+    const uint64_t now_us = 1000u * (uint64_t)now;
     const uint32_t sure = g_burst_mhz ? burst_taken() >= FPVOS_WIDE_SURE : g_ul_known;
-    fpvos_loop_policy(&g_loop, 1000u * (uint64_t)now, g_burst_mhz ? g_burst_mhz : 5u,
+    fpvos_loop_policy(&g_loop, now_us, g_burst_mhz ? g_burst_mhz : 5u,
                       (sure ? FPVOS_LOOP_SURE : 0u) | (g_seek_on ? FPVOS_LOOP_SEEKS : 0u));
+    reply_tpc(now_us);
     if (!g_loop.go_new) return;
     g_loop.go_new = 0u;
     g_burst_go = g_loop.go;
@@ -1000,6 +1050,7 @@ static uint32_t comb_block(uint32_t src) {
             cnt++;
         }
         g_lite_pwr[a] = cnt ? (acc / cnt) : 0u;
+        if (g_lite_pwr[a] > g_tpc_pwr_peak[a]) g_tpc_pwr_peak[a] = g_lite_pwr[a];
     }
     if (g_bins_words && g_bins.on && g_track.taken && !g_track.missed) {
         const int32_t period = g_bins.period / FPVOS_BINS_ONE;
@@ -1198,6 +1249,7 @@ static void track_block(uint32_t num) {
     if (g_bins_step.k + g_bins_step.count != FPVOS_BINS_SYMS) return;
     if (g_carry == CARRY_LAST) g_carry = CARRY_SEEN;
     fpvos_track_burst(&g_track, &g_bins);
+    if (g_track.missed > 0u) g_loop.missed_total++;
     if (g_seek_on) {
         const int right = fpvos_words_right((const volatile uint32_t *)(uintptr_t)(num + FPVOS_WORDS_AT));
         if (fpvos_seek_burst(&g_seek, g_rr_seq, &g_bins, &g_track, right) && SCHED->enable == FPVOS_SCHED_MAGIC) {
@@ -1289,6 +1341,8 @@ static uint32_t ring_fill_slot(uint32_t b0, uint32_t b1, uint32_t src, uint32_t 
             }
             g_lite_pwr[0] = fpvos_l1c_mean_power_iq16(s0 << 2);
             g_lite_pwr[1] = fpvos_l1c_mean_power_iq16(s1 << 2);
+            if (g_lite_pwr[0] > g_tpc_pwr_peak[0]) g_tpc_pwr_peak[0] = g_lite_pwr[0];
+            if (g_lite_pwr[1] > g_tpc_pwr_peak[1]) g_tpc_pwr_peak[1] = g_lite_pwr[1];
         }
     }
     for (uint32_t i = 0u; i < 4u; i++) {
@@ -1460,6 +1514,15 @@ static void stream_tlm(uint32_t at) {
                  (((tt->temp_flags >> 8) & 0xffffu) << 16);
     } else {
         tw[32] = tw[33] = tw[34] = tw[35] = 0u;
+    }
+    if (g_loop.tpc.enabled) {
+        int32_t pl_db = (g_loop.tpc.est_pl_hdb + 1) >> 1;
+        if (pl_db < 0) pl_db = 0;
+        if (pl_db > 255) pl_db = 255;
+        tw[36] = FPVOS_TPC_REPORT(g_loop.tpc.cur_hdb, g_loop.tpc_why, g_loop.tpc.updates,
+                                  (uint32_t)pl_db, g_loop.lost_replies);
+    } else {
+        tw[36] = 0u;
     }
 }
 
@@ -1698,11 +1761,6 @@ static uint32_t duplex_poll(uint32_t max_pkts) {
                 g_wide_four_want = h.a0 & WIDE_QUAD ? WIDE_QUAD : h.a0 & WIDE_PACKED ? WIDE_PACKED : 0u;
                 g_wide_lpf = h.a1;
             }
-            (void)s2_dwc3_bulk_rx_arm(&g_usb, DUPLEX_RX_ARM);
-        } else if (h.cmd == DUPLEX_OP_TXPWR) {
-            g_txpwr_packed = h.a0;
-            g_txpwr_freq   = h.a1;
-            g_txpwr_due    = 1u;
             (void)s2_dwc3_bulk_rx_arm(&g_usb, DUPLEX_RX_ARM);
         } else if (h.cmd == DUPLEX_OP_END) {
             g_duplex_end = 1u;
@@ -1953,6 +2011,8 @@ static const volatile uint32_t *burst_yhead0_ptr(void) {
 
 static uint32_t burst_now(void) { return fpvos_wide_time(&g_b.t.s, bb_now()) / 16u; }
 static uint32_t burst_taken(void) { return g_b.t.taken; }
+static uint32_t burst_ants_cur(void) { return g_b.ants; }
+static uint32_t burst_missed_cur(void) { return g_b.t.missed; }
 /* a - b in samples, the shorter way round */
 static int32_t burst_from(uint32_t a, uint32_t b) { return fpvos_wide_from(&g_b.t.s, a * 16u, b * 16u) / 16; }
 static uint32_t burst_add(uint32_t a, int32_t b) { return fpvos_wide_add(&g_b.t.s, a * 16u, b * 16) / 16u; }
@@ -2231,6 +2291,7 @@ static void burst_on(uint32_t base, uint32_t ant) {
     g_b.job = BURST_NOTHING;
     g_b.gain_seq = g_b.jumps_after = g_b.gap = g_b.made = g_b.sent = g_b.finds = g_b.overruns = g_b.longest = g_b.silent = g_b.seen_rate = g_b.was = 0u;
     g_b.heard_bb = g_b.told_bb = bb_now();
+    fpvos_loop_spoilt(&g_loop);
     if (seen) burst_carry(5u, g_carry_tx, g_carry_frac);
     else burst_find();
 }
@@ -2287,6 +2348,7 @@ static void burst_change(uint32_t base, uint32_t ant) {
     g_b.tries = 0u;
     g_b.t.taken = g_b.t.missed = g_b.gap = 0u;
     fpvos_again_none(&g_b.again);
+    fpvos_loop_spoilt(&g_loop);
     g_b.was = from;
     g_b.was_bb = bb_now();
     if (sure) burst_carry(from, tx, frac);
@@ -2327,6 +2389,7 @@ static void burst_again(void) {
     for (uint32_t i = 0u; i < 2u; i++)
         if (g_b.again.bad[i]) due |= (uint32_t)fpvos_again_due(&g_b.again, i, sooner - burst_us_to(g_b.again.at[i]), sc->slot[k].state == FPVOS_SLOT_PLAYING);
     if (!due) return;
+    fpvos_loop_spoilt(&g_loop);
     volatile uint32_t *head = (volatile uint32_t *)(uintptr_t)(sc->slot[k].addr + FPVOS_SLOT_SYM_AT);
     for (uint32_t i = 0u; i < 2u * FPVOS_SLOT_SYM_SAMPLES; i++) head[i] = 0u;
     cm7_dsb();
@@ -2349,6 +2412,7 @@ static void burst_next(int looked) {
     if (g_b.aside_by) t->at = fpvos_wide_add(&t->s, t->at, -g_b.aside_by); /* found nowhere: the next one is due at the place again */
     g_b.aside_by = 0;
     g_b.aside = 0u;
+    if (looked <= 0) fpvos_loop_spoilt(&g_loop);
     for (uint32_t i = g_b.k >= 15u && g_b.keep != 1u; looked <= 0 && i < 2u; i++) { /* from symbol 15 on the first has been read */
         (void)fpvos_loop_block(&g_loop, 0, 0u, 0);
         burst_unread(i);
@@ -2363,6 +2427,7 @@ static void burst_next(int looked) {
     } else {
         fpvos_wide_next(t, 0);
     }
+    if (t->missed > 0u) g_loop.missed_total++;
     g_b.state = BURST_QUIET;
     if (g_b.says >= 2u) {
         g_b.says = 0u;
@@ -2483,7 +2548,10 @@ static void burst_begin(void) {
         while (times && (v / (int32_t)FPVOS_WIDE_TAKEN) << times > 8000) times--;
     }
     burst_offsets(times);
-    for (uint32_t a = 0u; a < g_b.ants; a++) g_lite_pwr[a] = fpvos_l1c_comb_cov_power(g_b.cov.p[a]);
+    for (uint32_t a = 0u; a < g_b.ants; a++) {
+        g_lite_pwr[a] = fpvos_l1c_comb_cov_power(g_b.cov.p[a]);
+        if (g_lite_pwr[a] > g_tpc_pwr_peak[a]) g_tpc_pwr_peak[a] = g_lite_pwr[a];
+    }
     g_b.times = g_b.loud = times;
     g_b.eased = g_b.curve = g_b.bend_up = g_b.jumped = 0u;
     for (uint32_t i = 0u; i < 2u; i++) BURST_DSP(FPVOS_BURST_AT_NUM + 4u * (FPVOS_BURST_EASED + i)) = 0u;
