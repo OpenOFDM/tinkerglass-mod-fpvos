@@ -142,8 +142,8 @@ static inline int fpvos_air_set_step(fpvos_air_set *s, const int32_t want[FPVOS_
         s->infos = r->infos;
         return -1;
     }
-    if (!s->known) {
-        if (r->infos == s->infos) return -1;
+    if (!s->known || (r->run && r->run != s->told.run)) { /* (a short restart may pass without the link counting as gone) */
+        if (!s->known && r->infos == s->infos) return -1;
         s->known = 1;
         const int other = memcmp(s->told.air, air, 4u) != 0;
         if (other || !r->run || r->run != s->told.run) { /* (one that does not say a number: at each link) */

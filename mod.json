@@ -174,10 +174,10 @@
     "strips": {
       "type": "enum",
       "label": "Strips",
-      "default": "Off",
+      "default": "2",
       "options": ["Off", "2", "3", "4"],
       "live": true,
-      "help": "New, not yet tried on the Goggles 3: at worst they restart, so do not fly with it yet. Each picture is sent as strips of rows, the top one sooner: 3 to 4 ms less delay. After a try that did not end well it stays off until another number is chosen. Air units without strips send whole pictures."
+      "help": "Each picture is sent as strips of rows, the top one sooner: some 5 ms less delay with 2, about 1 ms less again with 3. New: tried on the bench, not yet in flight. After a try that did not end well it stays off until another number is chosen. Air units without strips send whole pictures."
     },
     "refresh_sync": {
       "type": "bool",

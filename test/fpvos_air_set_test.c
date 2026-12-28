@@ -103,6 +103,8 @@ static void test_restart(void) {
     r.run = 8u;                                                   /* the air unit started anew: all but the turning */
     link_up(k_air);
     assert(step(k_air, 1, 0) == FPVOS_SET_EXPOSURE && step(k_air, 1, 0) == -1);
+    r.run = 9u;                                                   /* so fast that the link never counted as gone */
+    assert(step(k_air, 1, 0) == FPVOS_SET_EXPOSURE && step(k_air, 1, 0) == -1);
     link_up(k_other);                                             /* another one: all */
     assert(step(k_other, 1, 0) == FPVOS_SET_ROTATE && step(k_other, 1, 0) == FPVOS_SET_EXPOSURE && step(k_other, 1, 0) == -1);
     r.run = 0u;                                                   /* one that does not say when it started: at each link */

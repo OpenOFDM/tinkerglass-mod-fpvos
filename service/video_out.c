@@ -634,10 +634,11 @@ static void lead_step(fpvos_video_out *v, uint64_t vb) {
     v->arrived_n = 0u;
     const double fastest = v->follow ? 0.0 : v->lead_fastest;
     const double screen = fpvos_hz_over(&v->screen_hz) >= 2.0 ? fpvos_hz_of(&v->screen_hz) : 0.0;
-    const double camera = fpvos_hz_over(&v->camera_hz) >= 2.0 ? fpvos_hz_of(&v->camera_hz) : 0.0;
+    /* by the air unit's own clock: the first pictures come late after a pause, and by ours that reads as another rate for seconds */
+    const double camera_us = fpvos_hz_over(&v->camera_hz) >= 2.0 ? v->camera_hz.period : 0.0;
     pthread_mutex_unlock(&v->mu);
     const int was_running = r->running, was_held = r->running && r->lead.held;
-    if (fpvos_lead_vblank(r, vb, in, n, screen > 0.0 ? 1e6 / screen : 0.0, camera > 0.0 ? 1e6 / camera : 0.0, fastest)) {
+    if (fpvos_lead_vblank(r, vb, in, n, screen > 0.0 ? 1e6 / screen : 0.0, camera_us, fastest)) {
         pthread_mutex_lock(&v->mu);
         v->lead_period = r->period_q8, v->lead_anchor = r->anchor, v->lead_seq = r->seq;
         pthread_mutex_unlock(&v->mu);

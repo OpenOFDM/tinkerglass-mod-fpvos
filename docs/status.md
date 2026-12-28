@@ -170,22 +170,23 @@ in `run/fpvos/told`. After Rotate the video mode is sent again, because the pict
 go to the modem with the policy (`FPVOS_POLICY_PROFILE`). As in fpvOS, MCS 10 at 40 MHz is for "Quality" only, and "Low latency" waits 10 to 80 s before a rate that failed is tried again. Power is a list of its own (`channels --power`, kept in the data directory's `power`) with what the last air unit linked has, by its model as in fpvOS's own receiver
 (`fpvos_air_offer()`, the session's note in `run/fpvos/vtx`); before one has said it, 25, 100 and 200 mW. An air unit gets the next lower one of a level it does not have (`fpvos_air_fit()`), since it would take an unknown one for "up to 500 mW".
 
-The defaults are fpvOS's too: 25 mW, up to 40 MHz, Balanced. Only "Strips" is off here and 2 there, see below. Power, video mode and the camera's settings are kept for each air unit (`fpvos_unit.h`), the others count for all, as there.
+The defaults are fpvOS's too: 25 mW, up to 40 MHz, Balanced, 2 strips. Power, video mode and the camera's settings are kept for each air unit (`fpvos_unit.h`), the others count for all, as there.
 Host tests only, neither the exchange with a second air unit nor these defaults have run on the goggles. An air unit without a `power` file gets 25 mW, **so choose more in "Air unit power" before a flight**.
 Left out: fixed levels of power (at the user's word), "Auto" as a bandwidth (it is the same as 40 MHz with kestrel-air), MCS 1, 2, 4, 7, 9 and 11 (the radio has no such rates; it takes the next lower one) and 10 (the same as no limit).
 
 Seen in the log of 2026-12-28: a P1 names itself and gets its list of power (25, 100, 150, 200 mW); all 12 settings it has were sent once, at their defaults,
-and not again after two restarts of the receiver. Reported to work, without a log of it: Saturation at 10, 720p 60, Rotate, the channel move. Open: a loss
-of 10 s, after which nothing may be sent again; Max MCS and the profiles in flight; any other air unit, so also the GT Pro's 1 to 4 W.
+and not again after two restarts of the receiver. Reported to work, without a log of it: Saturation at 10, 720p 60, Rotate, the channel move. An air unit that
+starts anew gets all of them again, also if it is back before the link counts as gone (that case in the host test only). Open: Max MCS and the profiles in flight; any other air unit, so also the GT Pro's 1 to 4 W.
 
-**Strips and Refresh Sync** (2026-12-28, from the n3 branch; [architecture.md](architecture.md)). **Neither has run on the Goggles 3.** Tried only against a stand-in for
-DJI's library on a computer: the strips come together right at 2, 3 and 4 of them, also enlarged and with strips missing, and no decoder opens beside one that decodes.
-- "Strips" is off: DJI's decoder driver has restarted the N3 when a decoder began beside one that already decoded. That no longer happens by the order of things, but
-  the fault itself was not found and the way around it has not run on any goggles. So first on the bench, 2 at 1080p 60: the log says `their decoders run`, then `latency` should be 3 to 4 ms less.
-  If all is well at 2, 3 and 4 and at 720p, make 2 the default, as in fpvOS.
+**Strips and Refresh Sync** (2026-12-28, from the n3 branch; [architecture.md](architecture.md)). **Tried on the bench only, not in flight**, with a P1 that kept overheating,
+so in runs of 20 to 45 s. Against a stand-in for DJI's library on a computer, 2, 3 and 4 strips come together right, also enlarged and with strips missing, and no decoder opens beside one that decodes.
+- "Strips" is 2, as in fpvOS. Live with 2 at 1080p 60, 720p 60 and 1408x1056 50, and with 3 at 1080p 60: no decoder errors, no tearing seen, no restart of the goggles. Delay at 1080p 60, median: 39.6 ms
+  whole, 34.1 with 2 (41 s), some 33 with 3 (62 s). 4 has not run. Some strips are dropped as a link starts, while the decoders open.
+- DJI's decoder driver has restarted the N3 when a decoder began beside one that already decoded. The order of things here avoids that, but the fault itself was not found.
 - If a try does not end well (`strips_try` in the data directory outlasts it), the next start takes whole pictures until another number is chosen.
-- "Refresh Sync" is on, as in fpvOS, whose AUTO is LEAD for a screen like ours. It does something at 50 and 100 pictures a second only: the log says `lead: the camera is in step`, and `panel` in
-  `latency` should fall from some 6 ms to 3. On the n3 branch it was seen to lock with a P1.
+- "Refresh Sync" is on, as in fpvOS, whose AUTO is LEAD for a screen like ours. It does something at 50 and 100 pictures a second only: the log says `lead: the camera is in step`.
+  Live on 2026-12-28 with a P1 at 1408x1056 50: it locked, twice. It makes the delay steady rather than shorter: 42 to 44 ms from second to second, against 33 to 48
+  while the camera drifted past the refreshes. `panel` stays at some 6 ms, because the radio's delay varies by nearly a refresh from picture to picture; 5 to 8 % of the pictures still came one refresh late.
 
 **Channel move.** While the picture is there, the channel list offers "Move to CH n". It writes `run/fpvos/move`; the
 receiver sends the list of that one channel (0x29), a second later the move (0x21), and ends for the next one to listen there. Not while armed. The air

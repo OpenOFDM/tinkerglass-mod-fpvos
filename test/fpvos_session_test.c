@@ -168,7 +168,7 @@ static void settings_more(int fd) {
     unlink(own);
     assert(rmdir(dir) == 0);
     unsetenv("TG_DATA_DIR");
-    assert(fpvos_setting_max_mcs() == -1 && fpvos_setting_strips() == 1 && fpvos_setting_sync() == 1 && fpvos_setting_profile() == 0);
+    assert(fpvos_setting_max_mcs() == -1 && fpvos_setting_strips() == 2 && fpvos_setting_sync() == 1 && fpvos_setting_profile() == 0);
     fpvos_setting_air_set(want);
     for (int i = 0; i < FPVOS_SETS; i++) assert(want[i] == k_fpvos_set[i].usual);
     assert(pwrite(fd, text, sizeof text - 1u, 0) == (ssize_t)(sizeof text - 1u));

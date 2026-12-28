@@ -235,9 +235,9 @@ int fpvos_setting_profile(void) {
 }
 
 int fpvos_setting_strips(void) {
-    static const fpvos_choice k[] = { { "2", 2 }, { "3", 3 }, { "4", 4 }, { NULL, 0 } };
+    static const fpvos_choice k[] = { { "Off", 1 }, { "3", 3 }, { "4", 4 }, { NULL, 0 } };
     char line[128];
-    return fpvos_choice_parse(k, setting(TG_FPVOS_STRIPS_KEY, line, sizeof line), 1);
+    return fpvos_choice_parse(k, setting(TG_FPVOS_STRIPS_KEY, line, sizeof line), 2);
 }
 
 int fpvos_setting_sync(void) {
