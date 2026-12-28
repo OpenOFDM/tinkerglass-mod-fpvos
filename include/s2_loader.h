@@ -101,6 +101,7 @@ int s2_bridge_tx_stage(const void *iq_ci16, size_t n_samples, int timeout_ms);
 #define S2_STREAM_F_RING     0x100u      /* take the samples from the radio's IQ dump ring (6 ms), not the L1C's copy; it never pauses */
 #define S2_STREAM_F_BOTH     0x1000u     /* with RING and DDC, once our DSP image runs: antennas 0 and 1 combined (16-bit);
                                           * the antenna is then the one for samples as they are */
+#define S2_STREAM_F_HOPS     0x4000u     /* go with the air unit to another channel, and look for a lost one on the others (fpvos_hop.h) */
 #define S2_STREAM_F_QUAD     0x2000u     /* with RING and DDC, once our DSP image runs: all 4 antennas combined (native 4x8-bit) */
 #define S2_FIQ_SLOT_BYTES    65536u      /* 64 B hdr + 61,440 B IQ + pad + seq_tail @ 0xfffc */
 #define S2_FIQ_PAYLOAD_BYTES 61440u      /* 15,360 complex int16 = 1.000 ms @ 15.36 MS/s */

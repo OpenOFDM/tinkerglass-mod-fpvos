@@ -161,14 +161,21 @@ static void test_link(void) {
     memcpy(l.air, k_air, 4);
     l.have_air = 1;
     assert(!fpvos_link_commands(&l));
-    fpvos_link_ask_move(&l, 5770000u, 0);
+    static const int list[4] = { 5770000, 5740000, 5805000, 5839000 };
+    static const uint8_t four[16] = { 0x10, 0x0b, 0x58, 0, 0xe0, 0x95, 0x57, 0, 0xc8, 0x93, 0x58, 0, 0x98, 0x18, 0x59, 0 };
+    static const uint8_t hop[6] = { 1, 0, 0x10, 0x0b, 0x58, 0 };
+    fpvos_link_ask_channels(&l, list, 1);
     assert(fpvos_link_commands(&l));
     const fpvos_link always = fpvos_link_always(&l);
     assert(!fpvos_link_commands(&always));
     assert(count(&l, 0x29, khz + 2, 4) == (int)FPVOS_LINK_REPEAT && !fpvos_link_commands(&l));
     const uint8_t no = l.set_no;
-    fpvos_link_ask_move(&l, 5770000u, 1);
+    fpvos_link_ask_move(&l, 5770000u, 0);
     assert(l.set_no != no && count(&l, 0x21, khz, 6) == (int)FPVOS_LINK_REPEAT);
+    fpvos_link_ask_channels(&l, list, 4);
+    assert(count(&l, 0x29, four, 16) == (int)FPVOS_LINK_REPEAT);
+    fpvos_link_ask_move(&l, 5770000u, 1);
+    assert(count(&l, 0x21, hop, 6) == (int)FPVOS_LINK_REPEAT);
 }
 
 int main(void) {

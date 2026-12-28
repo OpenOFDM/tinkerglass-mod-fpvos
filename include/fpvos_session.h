@@ -35,8 +35,7 @@ enum {
     FPVOS_END_LOST,
     FPVOS_END_SCREEN,       /* no picture possible, so nothing to transmit for */
     FPVOS_END_SETTING,      /* a setting has changed that it cannot change to */
-    FPVOS_END_NO_MODE,      /* the air unit does not send the size of video asked for */
-    FPVOS_END_MOVED         /* the air unit was told to go to the channel in run/fpvos/move */
+    FPVOS_END_NO_MODE       /* the air unit does not send the size of video asked for */
 };
 
 #define FPVOS_SESSION_FAILS     4       /* failures in a row before it gives up */
@@ -55,26 +54,11 @@ static inline int fpvos_session_again(fpvos_session_policy *p, int code, int64_t
     case FPVOS_END_LOST:
     case FPVOS_END_SETTING:
     case FPVOS_END_NO_MODE:
-    case FPVOS_END_MOVED:
         p->fails = 0;   /* the radio works */
         return 1;
     default:
         if (ran_ms >= FPVOS_SESSION_STEADY_MS) p->fails = 0;
         return ++p->fails < FPVOS_SESSION_FAILS;
-    }
-}
-
-/* The channels of a session: the one in fpvos.conf, the one to listen on now, and the one the air unit was moved to, -1: none */
-typedef struct { int home, now, away; } fpvos_session_place;
-
-/* The receiver ended with `code`. An air unit forgets a move when it starts anew, so once moved it is on either of two: from a receiver that
- * heard nothing to the other one each time. */
-static inline void fpvos_session_channel(fpvos_session_place *p, int code, int moved_to) {
-    if (code == FPVOS_END_MOVED) {
-        p->now = moved_to;
-        p->away = moved_to == p->home ? -1 : moved_to;
-    } else if (code == FPVOS_END_NO_AIR_UNIT && p->away >= 0) {
-        p->now = p->now == p->home ? p->away : p->home;
     }
 }
 

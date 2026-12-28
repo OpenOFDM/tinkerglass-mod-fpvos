@@ -29,6 +29,8 @@
 #include "fpvos_air.h"
 #include "fpvos_air_set.h"
 #include "fpvos_channels.h"
+#include "fpvos_hop.h"
+#include "fpvos_l1c_lite.h"
 #include "fpvos_rec.h"
 #include "fpvos_reply_loop.h"
 #include "fpvos_rate.h"
@@ -78,6 +80,8 @@
 #define JOIN_SEEK_FRAMES    100u    /* the modem needs some 20 */
 #define JOIN_SEEK_TRIES     10
 #define JOIN_SEEK_AGAIN     3
+#define JOIN_SEEK_ELSEWHERE 2       /* on each of the other channels, */
+#define JOIN_SEEK_EVERY     15      /* and once more after so many tries on the first one */
 #define JOIN_LOCK_TRIES     25      /* 5 s */
 #define JOIN_LOCK_TRIES_SESSION 150 /* 30 s, then the radio is loaded anew: some starts hear nothing */
 #define JOIN_LEVEL_US       5000000u /* the status is on flash: new signal bars at most this often */
@@ -264,8 +268,12 @@ typedef struct {
     int              turn;          /* the picture is to be turned: the video mode has to be sent again */
     int              armed;         /* 1: the flight controller is, as far as the air unit's power tells */
     char             vtx[96];       /* what run/fpvos/vtx says */
-    int              move_step, move_row; /* seconds into a move of the air unit, 0: none; to which of FPVOS_CH */
-    uint8_t          channel;
+    const char      *data;          /* where fpvos.conf is */
+    char             channel_path[320]; /* run/fpvos/channel */
+    fpvos_place      place;         /* getting it to the channel that is chosen */
+    fpvos_ch_levels  levels;        /* AUTO: how loud they were */
+    uint8_t          channel, on_air; /* the one the link is on; the one the modem says it is on */
+    uint32_t         hops;          /* changes, as the modem counts them */
     int              level;         /* signal bars in the status, and since when */
     uint64_t         level_us;
 } join_ctx;
@@ -919,7 +927,7 @@ static void join_air_set(join_ctx *c, int linked) {
     const int busy = c->link.set_left || c->link.mode_left;
     memcpy(air, c->link.air, 4u);
     pthread_mutex_unlock(&c->s_mu);
-    if (linked && (busy || c->move_step || !m.width)) return; /* (without a picture yet the mode is not known) */
+    if (linked && (busy || c->place.step == 2 || !m.width)) return; /* (without a picture yet the mode is not known) */
     if (linked && c->turn) {
         c->turn = 0;
         pthread_mutex_lock(&c->s_mu);
@@ -956,7 +964,7 @@ static void join_strips(join_ctx *c, int linked, uint64_t now) {
         g_stop = 1;
         return;
     }
-    if (next == c->strips || c->armed || c->move_step) {
+    if (next == c->strips || c->armed || c->place.step > 1) {
         c->strips_step = 0;
     } else if (!c->strips_step || next != c->strips_next) {
         c->strips_next = next;
@@ -1038,27 +1046,93 @@ static void join_video_setting(join_ctx *c, int linked) {
     g_stop = 1;
 }
 
-/* The channel list wants the air unit on another channel (run/fpvos/move): it is told which one it may use, a second later to go there, and after
- * another one the next receiver listens there. The file stays for the session then. */
-static void join_move(join_ctx *c, int linked) {
-    char path[320];
-    if (fpvos_run_file(path, sizeof path, TG_FPVOS_MOVE_FILE) != 0 || (!c->move_step && access(path, F_OK) != 0) || g_stop) return;
-    if (!c->move_step) c->move_row = fpvos_ch_row(fpvos_ch_file(path));
-    if (c->move_step < 2 && (!linked || c->armed || !c->live_tx || c->move_row < 0 || FPVOS_CH[c->move_row].index == c->channel)) {
-        printf("join: move: not done (%s)\n", !linked ? "no link" : c->armed ? "armed" : "no such channel, or it is there");
-        c->move_step = 0;
-        (void)unlink(path);
-        return;
-    }
-    if (++c->move_step == 4) {
-        c->end = FPVOS_END_MOVED;
-        g_stop = 1;
-    }
-    if (c->move_step > 2) return;
-    if (c->move_step == 1) printf("join: move: telling the air unit to go to CH %d, %d MHz\n", FPVOS_CH[c->move_row].index, FPVOS_CH[c->move_row].mhz);
+/* Once a second: the link goes to the channel that is chosen (fpvos_channels.h), armed or not. The modem goes along by itself: for that it has to
+ * follow the bursts by itself. */
+static void join_place(join_ctx *c, int linked) {
+    if (!c->session && !c->seek) return; /* --no-seek */
+    if (!linked || !c->live_tx || fpvos_ch_row(c->channel) < 0 || !(c->track & S2_FIQ_TRACK_REPLIES) || !join_width_seek(c)) return;
     pthread_mutex_lock(&c->s_mu);
-    fpvos_link_ask_move(&c->link, (uint32_t)FPVOS_CH[c->move_row].mhz * 1000u, c->move_step == 2);
+    const int busy = c->link.set_left != 0u;
+    const uint32_t links = c->link.links;
     pthread_mutex_unlock(&c->s_mu);
+    if (busy) return;
+    fpvos_place *p = &c->place;
+    const uint64_t came = __atomic_load_n(&c->burst_us, __ATOMIC_RELAXED);
+    const int told = came && join_now_us() < came + WIDTH_GONE_US && __atomic_load_n(&c->burst_head[5], __ATOMIC_RELAXED) >= 64u;
+    const int clean = told ? (int)(__atomic_load_n(&c->burst_head[15], __ATOMIC_RELAXED) >> 24) : 0;
+    const int chosen = fpvos_ch_load(c->data), step = fpvos_place_step(p, chosen, links, c->channel, &c->levels, clean), hop = chosen == FPVOS_CH_HOP;
+    if (step == FPVOS_PLACE_LIST && chosen == FPVOS_CH_AUTO)
+        printf("join: channel: AUTO: %d MHz (on %d, the signal %d dB over the noise there; 0: not known)\n", fpvos_ch_mhz(p->to), fpvos_ch_mhz(c->channel), clean);
+    if (step == FPVOS_PLACE_LIST || step == FPVOS_PLACE_GO) {
+        pthread_mutex_lock(&c->s_mu);
+        if (step == FPVOS_PLACE_LIST) fpvos_link_ask_channels(&c->link, p->khz, p->n);
+        else fpvos_link_ask_move(&c->link, (uint32_t)fpvos_ch_mhz(p->to) * 1000u, hop);
+        pthread_mutex_unlock(&c->s_mu);
+    }
+    if (step == FPVOS_PLACE_GO && hop) printf("join: channel: AUTO HOP: the air unit chooses from now on, from %d MHz\n", fpvos_ch_mhz(p->to));
+    else if (step == FPVOS_PLACE_GO) printf("join: channel: %s: telling the air unit to go to %d MHz (on %d)\n", chosen > 0 ? "chosen" : "AUTO", fpvos_ch_mhz(p->to), fpvos_ch_mhz(c->channel));
+    else if (step == FPVOS_PLACE_THERE && !hop) printf("join: channel: on %d MHz\n", fpvos_ch_mhz(c->channel));
+    else if (step == FPVOS_PLACE_NOT) printf("join: channel: the air unit does not go to %d MHz: it stays on %d\n", fpvos_ch_mhz(p->to), fpvos_ch_mhz(c->channel));
+}
+
+/* The link is on this channel from now on. s_mu is held, or nothing runs yet. */
+static void join_on_channel(join_ctx *c, uint8_t channel) {
+    c->channel = c->link.channel = channel;
+    if (c->session) fpvos_ch_note(c->channel_path, channel);
+}
+
+/* Between streams: listen on another channel */
+static int join_tune(join_ctx *c, int channel) {
+    s2_rx_stats st;
+    if (s2_bridge_tune_5g((uint32_t)fpvos_ch_mhz(channel), 0x104u, &st, 5000) != 0) return -1;
+    pthread_mutex_lock(&c->s_mu);
+    join_on_channel(c, (uint8_t)channel);
+    c->on_air = 0u; /* said before that */
+    pthread_mutex_unlock(&c->s_mu);
+    return 0;
+}
+
+/* AUTO: how loud each channel is, before the link. The gain settles first; then the radio's own measure of a millisecond now and then. */
+#define LEVEL_SETTLE_US 90000u
+#define LEVEL_EVERY_US  8000u
+#define LEVEL_TIMES     16
+static int join_float_cmp(const void *a, const void *b) {
+    const float x = *(const float *)a, y = *(const float *)b;
+    return (x > y) - (x < y);
+}
+static void join_levels(join_ctx *c) {
+    const int from = c->channel;
+    c->levels.known = 0;
+    for (int i = 0; i < FPVOS_NCH && !g_stop; i++) {
+        float p[LEVEL_TIMES], sum = 0.0f, low = 0.0f;
+        int n = 0;
+        if (join_tune(c, FPVOS_CH[i].index) != 0) return;
+        usleep(LEVEL_SETTLE_US);
+        for (int k = 0; k < LEVEL_TIMES; k++) {
+            struct fpvos_l1c_mbox mb;
+            usleep(LEVEL_EVERY_US);
+            if (s2_bridge_read_shm((uint32_t)TG_S2DSP_L1C_DTCM_GLOBAL, &mb, sizeof mb, 1000) != 0) return;
+            if (mb.rx_power[0] == 0u || mb.rx_power[1] == 0u) continue; /* it is just being measured */
+            p[n] = 1e-3f;
+            for (int a = 0; a < 2; a++) {
+                const float by = powf(10.0f, 0.2f * (float)mb.gain_idx[a]); /* 2 dB less gain a step */
+                p[n] += (float)mb.rx_power[a] * by;
+            }
+            sum += p[n++];
+        }
+        if (n < LEVEL_TIMES / 2) {
+            (void)join_tune(c, from);
+            return;
+        }
+        qsort(p, (size_t)n, sizeof *p, join_float_cmp);
+        for (int k = 0; k < n / 4; k++) low += p[k];
+        c->levels.mean[i] = 10.0f * log10f(sum / (float)n);
+        c->levels.low[i] = 10.0f * log10f(low / (float)(n / 4));
+    }
+    if (join_tune(c, from) != 0 || g_stop) return;
+    c->levels.known = 1;
+    printf("join: channel: how loud, on average / when quiet:");
+    for (int i = 0; i < FPVOS_NCH; i++) printf(" %d MHz %.1f/%.1f dB%s", FPVOS_CH[i].mhz, (double)c->levels.mean[i], (double)c->levels.low[i], i + 1 < FPVOS_NCH ? "," : "\n");
 }
 
 /* Once a second. Too many of its blocks failed: have the DSP send samples again and record them, once a run. They are
@@ -1237,6 +1311,9 @@ static int join_fiq_cb(const uint8_t *slot, void *ctx) {
     memcpy(&c->comb_tlm, slot + S2_FIQ_COMB_OFF, sizeof c->comb_tlm);
     memcpy(&c->comb_tlm2, slot + S2_FIQ_COMB2_OFF, sizeof c->comb_tlm2);
     memcpy(&c->comb_excl, slot + S2_FIQ_COMB_EXCL_OFF, sizeof c->comb_excl);
+    c->on_air = (uint8_t)fpvos_hop_channel(c->comb_excl >> 8 & 0xffffu);
+    __atomic_store_n(&c->hops, c->comb_excl >> 24, __ATOMIC_RELAXED);
+    c->comb_excl &= 15u;
     jp_frame(slot);
     jp_gap();
     uint32_t len;
@@ -1321,6 +1398,17 @@ static void join_say_order(join_ctx *c, uint32_t kind, uint32_t count) {
 static int join_say_next(join_ctx *c, uint64_t now) {
     fpvos_link *l = &c->link, a = fpvos_link_always(l);
     if (!l->have_air) return 0;
+    if (c->on_air && c->on_air != l->channel && c->say_step != SAY_ALWAYS_GOES_ON && c->say_step != SAY_GO) {
+        /* The link is on another channel, and our reports name it: the messages the modem keeps are to be made anew, as it goes on */
+        printf("join: channel: the link is on %d MHz now\n", fpvos_ch_mhz(c->on_air));
+        join_on_channel(c, c->on_air);
+        if (c->say_step == SAY_NEWS) {
+            a = fpvos_link_always(l);
+            c->say_asks = 0u;
+            c->say_key = -1;
+            c->say_step = SAY_ALWAYS_GOES_ON;
+        }
+    }
     if (c->say_step == SAY_NEWS && l->login && (!c->say_login || now - c->say_t0 >= JOIN_LOGIN_US)) {
         c->slot_for = -1;
         c->say_step = SAY_STOP;
@@ -1730,7 +1818,7 @@ static void join_mode(join_ctx *c, join_ctl *k, uint64_t now) {
     k->mode_told = is;
     const int size = is.width == c->mode.width && is.height == c->mode.height;
     const int rate = is.fps == c->mode.fps || is.fps == fpvos_video_fps(&c->mode);
-    if ((size && (rate || !c->mode_rate || c->armed)) || c->turn || c->move_step || c->mode_step > 1 || (k->mode_asks && now - k->mode_t < MODE_EVERY_US)) return;
+    if ((size && (rate || !c->mode_rate || c->armed)) || c->turn || c->place.step == 2 || c->mode_step > 1 || (k->mode_asks && now - k->mode_t < MODE_EVERY_US)) return;
     if (k->mode_asks >= MODE_ASKS) {
         if (!c->session || size) return;
         printf("join: video: the air unit does not send %ux%u\n", c->mode.width, c->mode.height);
@@ -1779,7 +1867,7 @@ static void join_air_text(const ar8030_air_report *a, char *out, size_t cap) {
 
 static void join_status(join_ctx *c, const char *tone, const char *detail, const char *shortv, int level) {
     char name[48];
-    snprintf(name, sizeof name, "CH %u  \xc2\xb7  %u MHz", c->channel, open8030_channel_freq_khz(c->channel) / 1000u);
+    snprintf(name, sizeof name, "%u MHz", open8030_channel_freq_khz(c->channel) / 1000u);
     if (c->session) fpvos_session_status(tone, name, detail, shortv, level);
 }
 
@@ -2116,7 +2204,7 @@ static void *join_ctl_worker(void *arg) {
                 join_air(c, ours, now);
                 if (ours || !linked) {
                     join_video_setting(c, linked);
-                    join_move(c, linked);
+                    join_place(c, linked);
                 }
                 if (c->vout) join_strips(c, linked, now); /* before the settings, which take a second each: the decoders wait for it */
                 join_air_set(c, ours);
@@ -2124,6 +2212,7 @@ static void *join_ctl_worker(void *arg) {
             } else if (getenv("FPVOS_AIR")) { /* bench: the settings' width and power also without a session */
                 join_width_setting(c);
                 join_air(c, 1, now);
+                join_place(c, !login && !unpaired);
             }
             if (!c->session && c->vout) join_strips(c, !login && !unpaired, now);
             join_power(c, &st);
@@ -2147,7 +2236,7 @@ static void *join_ctl_worker(void *arg) {
                          (c->comb_tlm & 0xffffu) * 100u >> 15, (c->comb_tlm >> 16) * 100u >> 15);
             }
             printf("join: t=%3llus %s seq=%u | fire=%u miss=%u late=%u wd=%u wait=%u slots=%u/%u | "
-                   "ul=%.1f au=%u bcn=%u peer=%08x mac=%u %s T=%.2fus rms=%.2fus ovf=%u logins=%u bursts=%llu/%llu miss=%llu vbytes=%llu shown=%u vdrop=%u verr=%u peak=%.0f gain=%s sum=%s bad=%llu/%llu,%llu/%llu,%llu/%llu,%llu/%llu,%llu/%llu passes=%.1f base=%llu/%llu,%llu/%llu gaps=%llu late=%llu again=%llu mended=%llu bins=%llu words=%llu/%llu track=%u%s link=%dkbps/%d%% ask=%u falls=%u air=%s\n",
+                   "ul=%.1f au=%u bcn=%u peer=%08x mac=%u %s T=%.2fus rms=%.2fus ovf=%u logins=%u bursts=%llu/%llu miss=%llu vbytes=%llu shown=%u vdrop=%u verr=%u peak=%.0f gain=%s sum=%s bad=%llu/%llu,%llu/%llu,%llu/%llu,%llu/%llu,%llu/%llu passes=%.1f base=%llu/%llu,%llu/%llu gaps=%llu late=%llu again=%llu mended=%llu bins=%llu words=%llu/%llu track=%u%s link=%dkbps/%d%% ask=%u falls=%u air=%s ch=%d/%u\n",
                    (unsigned long long)((now - k->t0) / 1000000u), login ? "LOGIN" : "LINK",
                    t.consume_seq, t.fires, t.misses, t.late, t.wd_trips, t.last_wait,
                    t.slot_state[0], t.slot_state[1], c->ul_meas_us, aus, c->beacons, c->ap_peer, c->mac_pkts,
@@ -2167,17 +2256,17 @@ static void *join_ctl_worker(void *arg) {
                    (unsigned long long)st.mac_missing, (unsigned long long)st.mac_late, (unsigned long long)st.mac_resent, (unsigned long long)st.mac_mended,
                    (unsigned long long)st.slots_bins, (unsigned long long)st.slots_words, (unsigned long long)st.slots_ok,
                    c->track & ~S2_FIQ_TRACK_REPLIES, c->track & S2_FIQ_TRACK_REPLIES ? "+replies" : "",
-                   kbps, quality, c->rate.requests, k->falls, astr);
+                   kbps, quality, c->rate.requests, k->falls, astr, fpvos_ch_mhz(c->channel), __atomic_load_n(&c->hops, __ATOMIC_RELAXED));
             join_latency_status(c);
             if (st.slots_wide) {
                 uint32_t h[16];
                 memcpy(h, c->burst_head, sizeof h);
                 const uint32_t now0 = c->correct[0], now1 = c->correct[1];
                 const uint32_t jobs = ((now1 >> 20) - (k->correct[1] >> 20)) & 0xfffu; /* (in this second) */
-                printf("join: wide: %u MHz slots=%llu halves=%llu taken=%u missed=%u finds=%u again=%u late=%+.2f carrier=%+.1f Hz place=%u lag=%u power=%u/%u over=%x state=%u longest=%u us, correction jobs %u of %.0f us and %.2f passes\n", h[6] & 0xffu,
+                printf("join: wide: %u MHz %u dB over the noise slots=%llu halves=%llu taken=%u missed=%u finds=%u again=%u late=%+.2f carrier=%+.1f Hz place=%u lag=%u power=%u/%u over=%x state=%u longest=%u us, correction jobs %u of %.0f us and %.2f passes\n", h[6] & 0xffu, h[15] >> 24,
                        (unsigned long long)st.slots_wide, (unsigned long long)st.halves_wide, h[5], h[9] & 0xffffu, h[9] >> 16 & 0xffu, h[9] >> 24, (int32_t)h[10] / 16.0,
                        (int32_t)h[8] / 4294967296.0 * 11.2e6 * ((h[6] & 0xffu) == 40u ? 4.0 : (h[6] & 0xffu) == 20u ? 2.0 : 1.0) + 480062.5,
-                       h[11] & 0xfffffu, h[11] >> 20, h[12], h[13], h[14] & 0xffffffu, h[14] >> 24 & 15u, (unsigned)(h[15] / 123u),
+                       h[11] & 0xfffffu, h[11] >> 20, h[12], h[13], h[14] & 0xffffffu, h[14] >> 24 & 15u, (unsigned)((h[15] & 0xffffffu) / 123u),
                        jobs, jobs ? (now0 - k->correct[0]) / 122.88 / jobs : 0.0, jobs ? (double)(((now1 & 0xfffffu) - (k->correct[1] & 0xfffffu)) & 0xfffffu) / jobs : 0.0);
                 const uint32_t bend = c->burst_bend; /* fpvos_bend.h */
                 if ((h[6] & 0xffu) >= 20u) printf("join: wide: peaks squashed by %.2f%s, phase within a symbol %s\n", (int16_t)bend / 4096.0, bend >> 16 & 1u ? " (corrected)" : "",
@@ -2244,6 +2333,20 @@ static int join_seek(join_ctx *c, uint32_t sel, int tries, int *err, uint32_t *s
            (double)(join_now_us() - t0) / 1000.0, (unsigned long long)(st.slots_seek - was.slots_seek),
            (unsigned long long)(st.slots_words - was.slots_words), (unsigned long long)(st.bursts_locked - was.bursts_locked));
     return found;
+}
+
+/* The other channels, one after the other. 1: it was on one of them, and the link goes on there; 0: on none, and it is the first one's turn again. */
+static int join_elsewhere(join_ctx *c, uint32_t sel, int *err, uint32_t *slots) {
+    const int was = c->channel, first = TG_FPVOS_OPEN8030_DEFAULT_CHANNEL;
+    for (int i = -1; i < FPVOS_NCH && !g_stop; i++) { /* the first one before the others */
+        const int ch = i < 0 ? first : FPVOS_CH[i].index;
+        if (ch == was || (i >= 0 && ch == first)) continue;
+        if (join_tune(c, ch) != 0) break;
+        if (join_seek(c, sel, JOIN_SEEK_ELSEWHERE, err, slots) > 0) return 1;
+        if (*err != 0) return 0;
+    }
+    if (join_tune(c, first) != 0) *err = -1;
+    return 0;
 }
 
 /* join: as the menu starts it, but at 5 MHz unless --width= says so, and without transmitting unless --live-tx does. The options
@@ -2334,6 +2437,8 @@ int cmd_join(int argc, char **argv) {
         c->strips_use = 1;
         printf("join: strips: %d did not end well before: whole pictures until another number is chosen\n", c->strips);
     }
+    c->data = assets;
+    if (c->session) (void)fpvos_run_file(c->channel_path, sizeof c->channel_path, TG_FPVOS_CHANNEL_FILE);
     c->end = FPVOS_END_STOPPED;
     c->dump_path = getenv("FPVOS_JOIN_DUMP");
     c->ring_path = getenv("FPVOS_JOIN_RING");
@@ -2504,6 +2609,7 @@ int cmd_join(int argc, char **argv) {
             }
         }
     }
+    if (tuned && live && !bind && (c->session || getenv("FPVOS_AIR")) && fpvos_ch_row(ch) >= 0 && fpvos_ch_load(assets) == FPVOS_CH_AUTO) join_levels(c);
     if (tuned) {
         fpvos_rx_config rcfg;
         memset(&rcfg, 0, sizeof rcfg);
@@ -2557,6 +2663,10 @@ int cmd_join(int argc, char **argv) {
     const int seek = c->seek && rx_thr_ok && stream_f;
     int asked = seek ? join_seek(c, ant | stream_f, JOIN_SEEK_TRIES, &lock_err, &lock_slots) : -1;
     locked = asked > 0;
+    /* It can be on another channel still: it stays there when only we begin anew */
+    const int elsewhere = c->session && !bind && fpvos_ch_row(ch) >= 0;
+    if (asked == 0 && elsewhere) locked = join_elsewhere(c, ant | stream_f, &lock_err, &lock_slots);
+    asked = locked ? 1 : asked;
     for (int tries = 0; rx_thr_ok && !locked && !bind_mode && !g_stop && tries < lock_tries; tries++) {
         uint32_t got = 0u;
         lock_err = s2_bridge_stream_fiq_cb(ant | stream_f, JOIN_LOCK_FRAMES, join_lock_cb, c, &g_stop, &got, 5000);
@@ -2583,6 +2693,9 @@ int cmd_join(int argc, char **argv) {
             locked = join_seek(c, ant | stream_f, JOIN_SEEK_AGAIN, &lock_err, &lock_slots) > 0;
             if (lock_err != 0) break;
             if (!locked) tries = 0;
+        } else if (!locked && !bind_mode && asked == 0 && elsewhere && tries % JOIN_SEEK_EVERY == JOIN_SEEK_EVERY - 1) {
+            locked = join_elsewhere(c, ant | stream_f, &lock_err, &lock_slots);
+            if (lock_err != 0) break;
         }
     }
     pthread_mutex_lock(&c->rx_mu); /* the probe is for the lock phase only */
@@ -2597,7 +2710,7 @@ int cmd_join(int argc, char **argv) {
         fflush(stdout);
     }
     printf("join: CH %u (%u MHz) %s gain=0x%02x, ground %02x%02x%02x%02x%s, rhythm %s\n",
-           ch, freq_mhz, live ? "LIVE-TX Band-4" : "DRYRUN (RF OFF)", gain,
+           c->channel, open8030_channel_freq_khz(c->channel) / 1000u, live ? "LIVE-TX Band-4" : "DRYRUN (RF OFF)", gain,
            ground[0], ground[1], ground[2], ground[3], bind ? ", pairing" : "",
            locked ? "LOCKED" : "NOT locked");
     if (!locked && !bind_mode && !g_stop) {
@@ -2726,7 +2839,8 @@ int cmd_join(int argc, char **argv) {
         const int stream_timeout_ms = (epoch_frames == S2_DUPLEX_CONTINUOUS)
                                     ? 5000
                                     : (int)(epoch_frames * 2u + 5000u);
-        int sr = s2_bridge_stream_duplex(ant | stream_f | ddc_f, epoch_frames, join_fiq_cb, c, join_pull_cb, c,
+        const uint32_t hop_f = fpvos_ch_row(c->channel) >= 0 ? S2_STREAM_F_HOPS : 0u; /* go along with the air unit */
+        int sr = s2_bridge_stream_duplex(ant | stream_f | ddc_f | hop_f, epoch_frames, join_fiq_cb, c, join_pull_cb, c,
                                          &g_stop, &got, stream_timeout_ms);
         rt.sched_priority = 0;
         (void)sched_setscheduler(0, SCHED_OTHER, &rt);

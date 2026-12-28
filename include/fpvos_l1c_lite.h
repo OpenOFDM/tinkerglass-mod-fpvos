@@ -23,6 +23,7 @@
 #define FPVOS_L1C_TX_TLM_MAGIC      0x31505854u /* 'TXP1' */
 #define FPVOS_L1C_TX_TLM_LOCAL      0x20000100u
 #define FPVOS_L1C_TX_TLM_GLOBAL     0x71200100u
+#define FPVOS_L1C_HOP_GLOBAL        0x71200180u
 
 /* Band 4 (5.8 GHz) LO bounds (5470..5970 MHz, covering all Band-4 fpvOS channels). */
 #define FPVOS_L1C_BAND4_NF_MIN      0x08ecu     /* 5470.5 MHz (nf = freq_mhz - 3186) */
@@ -95,6 +96,8 @@ enum fpvos_l1c_status {
 
 /* Sentinel for CMD_TUNE a2: keep existing gain (or default +45 dB if first tune). */
 #define FPVOS_L1C_GAIN_KEEP  0x7fffffff
+/* The same, and whoever sets the gain goes on doing so: for a link that changes its channel. */
+#define FPVOS_L1C_GAIN_STAY  0x7ffffffe
 /* Optional bit in CMD_TUNE / CMD_SET_RATE a1: request Door 2 planar 16-bit 4-ant DMA. */
 #define FPVOS_L1C_FLAG_DOOR2 (1u << 16)
 
@@ -176,6 +179,24 @@ struct fpvos_l1c_tx_tlm {
 };
 
 _Static_assert(sizeof(struct fpvos_l1c_tx_tlm) == 64u, "tx_tlm size");
+
+/* Another channel at a given time, on a running link: the AP says so up to 16 bursts ahead, while the mailbox above goes on being used.
+ * The L1C sends no reply that would still be on the air then. `at`: linear ticks (fpvos_tx_sched.h), one that has passed: now. The AP
+ * writes `seq` last, and can correct a hop that is still to come with another one. */
+struct fpvos_l1c_hop {
+    uint32_t seq;           /* +0x00 */
+    uint32_t nf;            /* +0x04: MHz - 3186 */
+    uint32_t at;            /* +0x08 */
+    uint32_t done;          /* +0x0c: the L1C: the last seq that was carried out, */
+    uint32_t status;        /* +0x10: enum fpvos_l1c_status, */
+    uint32_t took;          /* +0x14: ticks it took, */
+    uint32_t late;          /* +0x18: and how long after `at` it began */
+    uint32_t skipped;       /* +0x1c: replies left out for it */
+};
+/* Whether a reply that is `burst` ticks long would still be on the air at `at` */
+static inline int fpvos_l1c_hop_cuts(uint32_t at, uint32_t tx, uint32_t burst) {
+    return fpvos_sched_sub(at, (tx + burst) % FPVOS_SCHED_WRAP) >= FPVOS_SCHED_WRAP / 2u;
+}
 
 /* ---- Pure freestanding Band 4 PLL, RF table, gain, RXDFE, and TX safety helpers ---- */
 

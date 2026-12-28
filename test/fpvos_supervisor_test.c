@@ -62,10 +62,9 @@ static int receiver(void) {
     assert(fpvos_radio_stock() == 0);
     if (step == 'M') {
         char to[200];
-        assert(fpvos_run_file(to, sizeof to, TG_FPVOS_MOVE_FILE) == 0);
-        FILE *f = fopen(to, "w");
-        assert(f && fputs("24\n", f) >= 0 && fclose(f) == 0);
-        return FPVOS_END_MOVED;
+        assert(fpvos_run_file(to, sizeof to, TG_FPVOS_CHANNEL_FILE) == 0);
+        fpvos_ch_note(to, 24);
+        return FPVOS_END_LOST;
     }
     if (step == 'N') return FPVOS_END_NO_AIR_UNIT;
     return step == 'L' ? FPVOS_END_LOST : step == 'V' ? FPVOS_END_NO_MODE : FPVOS_END_STOPPED;
@@ -117,14 +116,10 @@ int main(int argc, char **argv) {
         for (const char *e = events(); *e; e++) starts += *e == 'l';
         const char *none = strchr(getenv("TEST_STEPS"), 'V');
         assert(full == !(none && none - getenv("TEST_STEPS") < starts));
-        /* after a move there, and from a receiver that heard nothing to the other one */
-        int moved = 0, there = 0;
-        for (const char *k = getenv("TEST_STEPS"); *k && starts--; k++) {
-            if (*k == 'M') moved = there = 1;
-            if (*k == 'N' && moved) there = !there;
-        }
+        int there = 0; /* where the last one left the link */
+        for (const char *k = getenv("TEST_STEPS"); *k && starts--; k++) there |= *k == 'M';
         char noted[200];
-        assert(!strcmp(argv[4], there ? "--channel=24" : getenv("TEST_CHANNEL")));
+        assert(!strcmp(argv[4], there ? "--channel=24" : "--channel=15"));
         assert(fpvos_run_file(noted, sizeof noted, TG_FPVOS_CHANNEL_FILE) == 0 && fpvos_ch_file(noted) == atoi(argv[4] + 10));
         return receiver();
     }
@@ -133,7 +128,6 @@ int main(int argc, char **argv) {
     setenv("TG_RUN_ROOT", root, 1);
     setenv("TG_DATA_DIR", root, 1);
 
-    setenv("TEST_CHANNEL", "--channel=15", 1);
     pid_t pid = start("LLS"); /* the air unit goes away twice, then the user ends it */
     until("jlsjlsjl");
     assert(locked() && has(TG_FPVOS_RADIO_FILE));
@@ -146,11 +140,11 @@ int main(int argc, char **argv) {
     kill(pid, SIGTERM);
     assert(end(pid) == 0 && !strcmp(events(), "jlsjlsjlsjls"));
 
-    pid = start("NMLNNS"); /* moved to another channel: there, and in turn on both once it is not heard */
+    pid = start("NMLNNS"); /* the link went to another channel: the next receiver looks there first */
     until("jlsjlsjlsjlsjlsjl");
     kill(pid, SIGTERM);
     assert(end(pid) == 0 && !strcmp(events(), "jlsjlsjlsjlsjlsjls"));
-    assert(!has(TG_FPVOS_MOVE_FILE) && !has(TG_FPVOS_CHANNEL_FILE));
+    assert(!has(TG_FPVOS_CHANNEL_FILE));
 
     pid = start("CCCC"); /* it crashes every time: gives up, and the radio is DJI's again */
     assert(end(pid) == 1 && !strcmp(events(), "jljljljls"));
@@ -166,16 +160,12 @@ int main(int argc, char **argv) {
     snprintf(p, sizeof p, "%s/" TG_FPVOS_CONF_FILE, root);
     FILE *f = fopen(p, "w");
     assert(f && fputs("channel=24\n", f) >= 0 && fclose(f) == 0);
-    setenv("TEST_CHANNEL", "--channel=24", 1);
     g_pair = 1;
     pid = start("LS");
     until("blsjl");
     close(open(leave, O_WRONLY | O_CREAT, 0644));
     assert(end(pid) == 0 && !strcmp(events(), "blsjls") && !has(TG_FPVOS_LEAVE_FILE));
     g_pair = 0;
-    f = fopen(p, "w"); /* a channel the list does not have: the default */
-    assert(f && fputs("channel=3\n", f) >= 0 && fclose(f) == 0);
-    setenv("TEST_CHANNEL", "--channel=15", 1);
 
     pid = start("S"); /* the supervisor is killed: the receiver ends by itself, and the lock is held until then */
     until("jl");

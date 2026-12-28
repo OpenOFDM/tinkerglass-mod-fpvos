@@ -13,7 +13,7 @@ How it works: [architecture.md](architecture.md).
 
 ## Running it
 
-From the goggles: FPVOS in Select Aircraft starts the last channel; Mods > fpvOS has the channel list and, next to it, Pair. Another
+From the goggles: FPVOS in Select Aircraft starts a session; Mods > fpvOS has the channel list and, next to it, Pair. Another
 aircraft in Select Aircraft ends it; BACK does not. It needs the assets below in `/data/tinkerglass/data/fpvos`
 and a paired air unit.
 
@@ -175,7 +175,7 @@ Host tests only, neither the exchange with a second air unit nor these defaults 
 Left out: fixed levels of power (at the user's word), "Auto" as a bandwidth (it is the same as 40 MHz with kestrel-air), MCS 1, 2, 4, 7, 9 and 11 (the radio has no such rates; it takes the next lower one) and 10 (the same as no limit).
 
 Seen in the log of 2026-12-28: a P1 names itself and gets its list of power (25, 100, 150, 200 mW); all 12 settings it has were sent once, at their defaults,
-and not again after two restarts of the receiver. Reported to work, without a log of it: Saturation at 10, 720p 60, Rotate, the channel move. An air unit that
+and not again after two restarts of the receiver. Reported to work, without a log of it: Saturation at 10, 720p 60, Rotate, the channel move as it was then. An air unit that
 starts anew gets all of them again, also if it is back before the link counts as gone (that case in the host test only). Open: Max MCS and the profiles in flight; any other air unit, so also the GT Pro's 1 to 4 W.
 
 **Strips and Refresh Sync** (2026-12-28, from the n3 branch; [architecture.md](architecture.md)). **Tried on the bench only, not in flight**, with a P1 that kept overheating,
@@ -188,9 +188,22 @@ so in runs of 20 to 45 s. Against a stand-in for DJI's library on a computer, 2,
   Live on 2026-12-28 with a P1 at 1408x1056 50: it locked, twice. It makes the delay steady rather than shorter: 42 to 44 ms from second to second, against 33 to 48
   while the camera drifted past the refreshes. `panel` stays at some 6 ms, because the radio's delay varies by nearly a refresh from picture to picture; 5 to 8 % of the pictures still came one refresh late.
 
-**Channel move.** While the picture is there, the channel list offers "Move to CH n". It writes `run/fpvos/move`; the
-receiver sends the list of that one channel (0x29), a second later the move (0x21), and ends for the next one to listen there. Not while armed. The air
-unit forgets it when it starts anew, so `fpvos.conf` keeps the old channel, and a session that hears nothing for 30 s looks on both in turn.
+**Channels** (2026-12-28, on the bench with one P1, never flown). As on fpvOS's own receiver: AUTO, AUTO HOP, or one of 5740, 5770, 5805 and 5839 MHz, changed on the
+running link and also while armed; how, in architecture.md, "Session" and "Changing the channel". Before, a move restarted the receiver. AUTO is the default, as there.
+
+- Simulated: the announcement is read at 0 dB a tone in 38 % of the bursts at 5 MHz and in 89 % at 10 to 40, and 1,999 of 2,000 hops were followed. In the 1,618 bursts recorded at three widths none is taken for one.
+- On the bench: four moves each at 5, 20 and 40 MHz, all followed, at 5 and 20 with one damaged picture each at most. At 40 MHz each cost 71 to 96 ms, and not after the move but before it: a trace of every step in the bursts
+  showed the first burst on the new channel in time, and those of the countdown late. The header took 92 us longer for each of them, because the whole message was combined in it, and at 40 MHz the data's symbols are taken with
+  some 80 us to spare. Now the header reads only that it is such a message, and the rest once the symbols are out of the ring (`hop_rest()`, `burst_hops()`). Six moves at 40 MHz since: all followed, no gap, no late burst, one
+  half burst sent again at five of them. The first three had the picture running; then the air unit stopped sending pictures at 95 °C, see below.
+- **There is no time to give away in the header at 40 MHz.** Checking the signs of symbol 0 ahead of every estimate, 72 us, made a third of all bursts late (393 of 1,200). They are checked only after a burst that was not surely
+  the air unit's (`fpvos_cp_pick_signs()`), it is always one estimate, and being late leaves the carrier alone. The header takes 509 to 519 us, 635 at the most.
+- AUTO took its own air unit on 5839 MHz for noise and moved: before the link its pauses do not show in the levels (105 dB, 99 in the quietest eighth of a millisecond). It now waits up to 10 s for the signal over the noise
+  that the modem measures between the bursts of a link of 10 MHz and more, and stays from 25 dB on: on the bench 53 dB, and it stayed. A link that stays at 5 MHz goes by the levels alone, as before.
+- **The air unit ran hot in these runs.** On the bench a P1 at 25 mW went from 78 to 95 °C within half a minute at 40 MHz. In two runs it stopped its encoder there and said so (`stopped` in the log's `air=`), while the link
+  itself ran on; in the last one it sent again after some 17 s, at 84 °C. So short runs on the bench, and let it cool between them.
+- To do on the bench: the air unit switched off and on after a move, a hop that the air unit makes by itself (AUTO HOP was accepted, none came in 20 s). Then a flight.
+- Not as there: only these four, because the transmit path was measured on them alone. AUTO moves once a link, and needs no country.
 
 Recording samples: `FPVOS_JOIN_RING=FILE` keeps the last `FPVOS_JOIN_RING_N` slots (64 KB each) and writes them at the end.
 With `FPVOS_JOIN_RING_BAD=10` it waits for a second in which 10 % of the blocks fail, has the DSP send samples again and
@@ -444,7 +457,7 @@ A new instruction in a kernel is right only once the kernel itself ran on the go
 9. Some stock RFC programs may still overlap a reply (`stock_mid`).
 10. More of the modem: more correction passes for weak words while the block has time left (the limits are 20 a job, 12 a pair; about
     80 % of the DSP's time is free), and the receive correction per antenna (worth 0.05 dB at 15 dB SNR, 1.5 dB at 30 dB).
-11. Try the rest of the session on the goggles (above). Channels other than CH 15. Take up a lost link without loading the
+11. Try the rest of the session on the goggles (above). The channels (above). Take up a lost link without loading the
     radio anew. Send the other commands to the air unit. The OSD shows over live video.
     Five short runs with it and five without: about 61 pictures/s from 5 s to 9 s in both. Three of the five with it had a
     decoder error, none without; blocks were lost in those three runs, but whether the OSD plays a part is open. In

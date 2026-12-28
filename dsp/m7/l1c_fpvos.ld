@@ -12,7 +12,8 @@ MEMORY
 {
     ITCM    (rx)  : ORIGIN = 0x00000000, LENGTH = 0x0004c800
     MAILBOX (rw)  : ORIGIN = 0x20000000, LENGTH = 0x00000100
-    TX_TLM  (rw)  : ORIGIN = 0x20000100, LENGTH = 0x00000100
+    TX_TLM  (rw)  : ORIGIN = 0x20000100, LENGTH = 0x00000080
+    HOP     (rw)  : ORIGIN = 0x20000180, LENGTH = 0x00000080
     DTCM    (rwx) : ORIGIN = 0x20000200, LENGTH = 0x0006ee00
 }
 
@@ -38,6 +39,11 @@ SECTIONS
     {
         KEEP(*(.tx_tlm))
     } > TX_TLM
+
+    .hop (NOLOAD) : ALIGN(4)
+    {
+        KEEP(*(.hop))
+    } > HOP
 
     .bss (NOLOAD) : ALIGN(4)
     {

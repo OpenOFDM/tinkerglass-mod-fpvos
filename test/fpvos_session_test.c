@@ -56,33 +56,10 @@ static void policy(void) {
         assert(fpvos_session_again(&p, FPVOS_END_PAIRING, 9000));
         assert(fpvos_session_again(&p, FPVOS_END_SETTING, 9000));
         assert(fpvos_session_again(&p, FPVOS_END_NO_MODE, 9000));
-        assert(fpvos_session_again(&p, FPVOS_END_MOVED, 9000));
     }
     for (int i = 1; i < FPVOS_SESSION_FAILS; i++) assert(fpvos_session_again(&p, i & 1 ? FPVOS_END_RADIO : -SIGSEGV, 5000));
     assert(!fpvos_session_again(&p, FPVOS_END_STREAM, 5000));
     for (int i = 0; i < 100; i++) assert(fpvos_session_again(&p, -SIGSEGV, FPVOS_SESSION_STEADY_MS));
-}
-
-/* Where it listens after a move */
-static void place(void) {
-    fpvos_session_place p = { 15, 15, -1 };
-    fpvos_session_channel(&p, FPVOS_END_NO_AIR_UNIT, -1);
-    assert(p.now == 15);
-    fpvos_session_channel(&p, FPVOS_END_MOVED, 24);
-    assert(p.now == 24);
-    fpvos_session_channel(&p, FPVOS_END_LOST, -1);
-    assert(p.now == 24);
-    fpvos_session_channel(&p, FPVOS_END_NO_AIR_UNIT, -1);  /* perhaps it was switched off and on */
-    assert(p.now == 15);
-    fpvos_session_channel(&p, FPVOS_END_NO_AIR_UNIT, -1);  /* or not */
-    assert(p.now == 24);
-    fpvos_session_channel(&p, FPVOS_END_MOVED, 23);
-    assert(p.now == 23);
-    fpvos_session_channel(&p, FPVOS_END_NO_AIR_UNIT, -1);
-    assert(p.now == 15);
-    fpvos_session_channel(&p, FPVOS_END_MOVED, 15);        /* back where it starts */
-    fpvos_session_channel(&p, FPVOS_END_NO_AIR_UNIT, -1);
-    assert(p.now == 15);
 }
 
 static void put(const char *path, const char *text) {
@@ -281,7 +258,6 @@ static void radio(void) {
 
 int main(void) {
     policy();
-    place();
     setting();
     units();
     radio();

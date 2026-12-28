@@ -425,17 +425,8 @@ static const char *end_text(int code) {
     case FPVOS_END_SCREEN:      return "The screen is in use";
     case FPVOS_END_SETTING:     return "Another setting";
     case FPVOS_END_NO_MODE:     return "The air unit has no such video mode";
-    case FPVOS_END_MOVED:       return "To another channel";
     default:                    return "The receiver crashed";
     }
-}
-
-/* For the channel list: where this session listens */
-static void channel_note(const char *path, int ch) {
-    FILE *f = fopen(path, "we");
-    if (!f) return;
-    (void)fprintf(f, "%d\n", ch);
-    (void)fclose(f);
 }
 
 int cmd_session(int argc, char **argv) {
@@ -453,14 +444,10 @@ int cmd_session(int argc, char **argv) {
     log_open();
     fpvos_session_status_on();
 
-    char move_file[320] = "", channel_file[320] = "";
+    char channel_file[320] = "";
     (void)left(); /* meant for an earlier one */
-    if (fpvos_run_file(move_file, sizeof move_file, TG_FPVOS_MOVE_FILE) == 0) (void)unlink(move_file);
     (void)fpvos_run_file(channel_file, sizeof channel_file, TG_FPVOS_CHANNEL_FILE);
-    const int home = fpvos_ch_load(assets);
-    fpvos_session_place place = { home, home, -1 };
-    char name[48];
-    snprintf(name, sizeof name, "%sCH %d", pair ? "Pairing on " : "", home);
+    const char *name = pair ? "Pairing" : "Looking for the air unit";
 
     fpvos_session_policy policy = { 0 };
     const char *detail = name;
@@ -468,10 +455,12 @@ int cmd_session(int argc, char **argv) {
     ar8030_picture_mode mode, missing = { 0 }; /* missing: the air unit does not have it */
     while (again && !g_stop) {
         fpvos_session_status("amber", "Starting", detail, "Starting", -1);
-        channel_note(channel_file, place.now);
+        /* Where the link was, for the receiver to look there first; an air unit that begins anew is on the first channel */
+        const int last = fpvos_ch_file(channel_file), from = pair ? TG_FPVOS_PAIRING_CHANNEL : last > 0 ? last : TG_FPVOS_OPEN8030_DEFAULT_CHANNEL;
+        fpvos_ch_note(channel_file, from);
         const int64_t t0 = mono_ms();
         (void)fpvos_setting_video(&mode);
-        const pid_t pid = child_start(assets, place.now, pair, memcmp(&mode, &missing, sizeof mode) ? &mode : NULL);
+        const pid_t pid = child_start(assets, from, pair, memcmp(&mode, &missing, sizeof mode) ? &mode : NULL);
         if (pid < 0) {
             printf("session: fork: %s\n", strerror(errno));
             code = -1;
@@ -481,18 +470,10 @@ int cmd_session(int argc, char **argv) {
         if (g_stop) break;
         again = fpvos_session_again(&policy, code, mono_ms() - t0);
         detail = end_text(code);
-        if (code == FPVOS_END_LOST || code == FPVOS_END_NO_MODE || code == FPVOS_END_MOVED) pair = 0; /* it was heard and has had its replies */
+        if (code == FPVOS_END_LOST || code == FPVOS_END_NO_MODE) pair = 0; /* it was heard and has had its replies */
         if (code == FPVOS_END_NO_MODE) missing = mode; /* rather another picture than none */
         if (code == FPVOS_END_SETTING) memset(&missing, 0, sizeof missing); /* chosen anew: worth another try */
-        const int was = place.now, to = fpvos_ch_file(move_file);
-        fpvos_session_channel(&place, code == FPVOS_END_MOVED && to < 0 ? FPVOS_END_LOST : code, to);
-        (void)unlink(move_file); /* done, or not to be done by the next one */
         printf("session: the receiver ended with %d: %s%s\n", code, code ? detail : "stopped", again ? ", again" : "");
-        if (place.now != was) {
-            snprintf(name, sizeof name, "CH %d", place.now);
-            detail = name;
-            printf("session: on CH %d from now on\n", place.now);
-        }
         fpvos_session_log_cap();
     }
 

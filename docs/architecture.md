@@ -51,11 +51,17 @@ be closed within one, and a crash of the receiver must not leave our firmware on
   None of the three looks at our lock.
 - **Air unit away.** `join` ends after 5 s without a burst, or 30 s without a first one, and is started again, which
   loads the radio anew. After 4 failures of the radio in a row, or crashes, the session gives up.
-- **Start and stop.** The FPVOS row (`aircraft.c`) starts the last channel, or opens the channel list while a session runs;
+- **Start and stop.** The FPVOS row (`aircraft.c`) starts a session, or opens the channel list while one runs;
   it has the tick meanwhile.
-  Choosing another aircraft writes `run/fpvos/leave`, on which the supervisor ends the session; so does the list before
-  it starts another channel. Another mod's row is held back then, because that mod would take the radio before it is
-  back: it has to be chosen again. The channel is kept in `fpvos.conf` in the data directory.
+  Choosing another aircraft writes `run/fpvos/leave`, on which the supervisor ends the session. Another mod's row is held back then, because that mod would take the radio before it is
+  back: it has to be chosen again.
+- **Channels** (`fpvos_channels.h`), as fpvOS's own receiver has them. Where an air unit starts does not depend on us (a P1: 5805 MHz, then 5839 until told otherwise), so we look for it. What is chosen in the list
+  is in `fpvos.conf` in the data directory: one channel, `auto` (also without a file) or `hop`. The receiver reads it once a second, so the list
+  only writes it. Once linked, and again after each new link because the air unit forgets it when it restarts, the air unit is told: the channels it may use
+  (0x29), a second later where to go (0x21). Armed or not. One channel: there, up to three tries. AUTO: once, to the quietest of the four, if that is
+  6 dB quieter than the present one; they are measured before the link (`join_levels()`). The air unit is mostly sending on the present one by then, so it stays there if the link then shows its signal 25 dB over the noise between its bursts. AUTO HOP: the air unit measures and changes by itself.
+  The radio goes along by itself ("Changing the channel" below); the receiver sees it in the telemetry, puts the new channel into what our replies report, and
+  notes it in `run/fpvos/channel`. A receiver that starts again listens there first, then on 5839, then on the others.
 - **Settings.** The receiver reads them once a second (`fpvos_setting_*()`), so they apply as it runs; another video mode, or a bandwidth that takes another
   program, starts it again. The air unit's go out as commands in our replies: its power (`fpvos_air.h`, the only code that sets it), the rest from
   `fpvos_air_set.h`, once per start of the air unit, in place of what it had. Its power, video mode, picture and focus belong to one air unit
@@ -191,6 +197,11 @@ It works at the radio's rate, with a transform of 1,024 or 2,048 points, correct
   the bridge stops the replies and changes over in the pause. The frames come later by a fixed time from then on (`fpvos_wide_stops()`), so it knows the
   place (`fpvos_wide_carry()`, `fpvos_track_place()`) and need not search. The place is right to 5 us mostly, but up to 92 us off were seen: a
   window next to symbol 0 tells how far it is off (`fpvos_wide_aligned()`), and the ring still has the burst. Not from 10 MHz, whose announcement is not known.
+- *Changing the channel* (`fpvos_hop.h`, at every width). The air unit counts down in its headers to its last burst on the old channel. (At 40 MHz the message is read only when the data's symbols are taken: the header has no time for it.) Once two of these
+  announcements agree on where and when, the bridge gives the order to the L1C (`struct fpvos_l1c_hop`), which retunes 350 us before the reply that would follow the last
+  burst, some 1.4 ms, and leaves that reply out. The next burst is then heard on the new channel, at the usual time. The noise of the antennas is learnt anew.
+  If the bursts stop for 1 s at 5 MHz (a wide link falls back to that first), the bridge looks on the other channels too, 300 ms each and every other time on the one it was
+  on: an air unit that hears nothing within 2 s of its own hop goes back. Until it is found the telemetry has the old channel.
 - *Back.* With the order to leave (`FPVOS_BURST_ORDER_LEAVE`) after three missing bursts, else after 0.5 s without one, or at once when the login is gone, the
   bridge goes back to the 5 MHz program, puts its table and the 5 MHz period back, and searches. It lets the DSP finish its job first: else it would not take the next, and a reset
   with the DSP's DMA under way stops the bus, and the bridge with it. The air unit is back at 5 MHz by itself after about 1 s without replies.
@@ -401,6 +412,16 @@ bridge's loop has time for between two replies. The bridge reads the packet's he
 (`fpvos_lost.h`, wide links only): which have come whole and which are worth asking for again. It also counts what it takes for given up when the host stops waiting, for the log only: the count
 is too high (45 in the first session, with 3 damaged pictures).
 
+**The header** (symbols 1 and 2; decoded from recordings on 2026-12-28, at 5, 10, 20 and 40 MHz). 96 information bits: 28 PHY bits (14 to 17: the low bits of the first
+packet's number), the 7-byte control message (its last byte's low nibble only: 52 bits, low bit first) and CRC-16/XMODEM. A rate-1/2 word of `n = 576`, of which these 96 and the 288 parity
+bits are sent, the parity inverted, as in the uplink. Its tones are `t` in -216m..216m but 0 and those with `t % 9 == 8` (m = 1, 2, 4, 4 at 5, 10, 20, 40 MHz). A tone's bit is
+`(I < 0) ^ s[(t - k + o) % 2047] ^ (symbol 1)`, with `s[i] = s[i-11] ^ s[i-2]` from 0,0,0,1,0,1,1,1,0,0,0 and `o` = 218 at 5 MHz, 2 at 10, 1617 at 20 and 40. Each bit is there
+twice at 5 MHz, over both symbols, 4 times at 10 and 8 times at 20 and 40. `fpvos_hop.h` has the places of the control message's 52. It is built as in the uplink: checksum, `command | ttl << 4`,
+`ttl >> 4 | length << 1`, payload. What is left in the bytes behind the payload means nothing.
+
+- Command 4, another channel: payload `0x70, index, 0`, with a count from at most 16 down to 1 in place of the TTL, `count - 1` more bursts on the old channel. From Open8030's source,
+  **no recording has one yet**. Command 5 changes the width.
+
 ### Uplink (5 MHz mode, slot 0)
 
 - 5.6 MS/s, N = 512: 4 periods of a 128-sample pattern, the training symbol twice without a prefix, 14 BPSK symbols with a prefix
@@ -418,7 +439,7 @@ is too high (45 in the first session, with 3 damaged pictures).
   a 52-bit control message and CRC-16/XMODEM. The other 192 data bits are not sent; for the parity they count as 0, 1, 0, 1, ...
   The parity is sent inverted, as the data's. All 159 distinct headers recorded fit. Of the PHY bits, 9 and 10 are set in
   connected replies.
-- **Header order** (`k_header_at`). Taken from recordings, no rule found but `code bit % 4 == 3 - place % 4`, which the data's list
+- **Header order** (`k_header_at`) of the uplink. Taken from recordings, no rule found but `code bit % 4 == 3 - place % 4`, which the data's list
   of 768 follows too. 256 of the 384 places are certain; the others hold bits that were alike in every header recorded. So
   **a PHY bit that never changed in a recording cannot be sent the other way yet**.
 - **First pattern** (`k_short`). 57 complex tones from recordings of two receivers; no sequence behind them was found.

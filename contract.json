@@ -6,7 +6,6 @@
     "radio_file": "radio",
     "flying_file": "flying",
     "leave_file": "leave",
-    "move_file": "move",
     "channel_file": "channel",
     "told_file": "told",
     "conf_file": "fpvos.conf",

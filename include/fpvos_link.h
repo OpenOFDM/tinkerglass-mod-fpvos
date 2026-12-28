@@ -37,7 +37,7 @@ typedef struct {
     uint8_t  start_no, key_no, mode_no, power_no, low_no, width;
     uint8_t  power[2], low;       /* asked for: mW, and low power while disarmed */
     uint8_t  mode[6];             /* the video mode asked for, as it is sent */
-    uint8_t  set_no, set_cmd, set_len, set[9]; /* one more command: a setting, a step of a move to another channel, or the camera lock, the longest */
+    uint8_t  set_no, set_cmd, set_len, set[16]; /* one more command: a setting, the camera lock, which channels it may use (the longest), or where to go */
     int      mcs;                 /* the rate last asked for */
     uint32_t mcs_left;            /* replies that still ask */
     int      dbm;                 /* 1 + the level this reply asks the air unit to send at, 0: none. For the modem's patterns: it asks by itself */
@@ -89,12 +89,17 @@ static inline void fpvos_link_ask_set(fpvos_link *l, uint8_t cmd, const uint8_t 
     l->set_no = l->msg_no++;
 }
 
-/* Moving the air unit to another frequency takes two commands, some 0.3 s or more apart: the list of channels it may use, here the
- * one, then the move. It forgets it when it restarts. */
-static inline void fpvos_link_ask_move(fpvos_link *l, uint32_t khz, int go) {
-    const uint8_t f[6] = { 0u, 0u, (uint8_t)khz, (uint8_t)(khz >> 8), (uint8_t)(khz >> 16), (uint8_t)(khz >> 24) };
-    if (go) fpvos_link_ask_set(l, AR8030_CMD_MOVE, f, sizeof f);
-    else fpvos_link_ask_set(l, AR8030_CMD_CHAN_LIST, f + 2, 4u);
+/* Moving the air unit to another frequency takes two commands, some 0.3 s or more apart: the channels it may use, up to four, */
+static inline void fpvos_link_ask_channels(fpvos_link *l, const int *khz, int n) {
+    uint8_t f[16];
+    if (n > 4) n = 4;
+    for (int i = 0; i < 4 * n; i++) f[i] = (uint8_t)((uint32_t)khz[i / 4] >> 8 * (i % 4));
+    fpvos_link_ask_set(l, AR8030_CMD_CHAN_LIST, f, (unsigned)(4 * n));
+}
+/* then where to go, to stay there; or `hop`: it chooses by itself from now on, and `khz` is where it is. It forgets both when it restarts. */
+static inline void fpvos_link_ask_move(fpvos_link *l, uint32_t khz, int hop) {
+    const uint8_t f[6] = { hop != 0, 0u, (uint8_t)khz, (uint8_t)(khz >> 8), (uint8_t)(khz >> 16), (uint8_t)(khz >> 24) };
+    fpvos_link_ask_set(l, AR8030_CMD_MOVE, f, sizeof f);
 }
 
 /* The air unit holds its video back until told, and says nothing about a command it did not get. */

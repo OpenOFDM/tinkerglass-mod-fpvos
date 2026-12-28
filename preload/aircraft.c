@@ -6,7 +6,7 @@
  *
  *   vtable Size   what was there + 1
  *   vtable At     the extra index returns a copy of a stock tile, "FPVOS"
- *   GOT setter    a press on it starts the last channel, or opens the channel list while a session runs. A press on
+ *   GOT setter    a press on it starts a session, or opens the channel list while a session runs. A press on
  *                 another row ends a running session: an aircraft of DJI's then goes on to what was there, another mod's
  *                 row does not, since it would take the radio before it is back (press it again then)
  *
@@ -137,7 +137,7 @@ static void hook_set(void *self, int index)
             NOTE(TG_WARN, "FPVOS pressed, but the launch request cannot be written");
             return;
         }
-        NOTE(TG_INFO, "FPVOS -> %s", on ? "the channel list" : "the last channel");
+        NOTE(TG_INFO, "FPVOS -> %s", on ? "the channel list" : "a session");
     } else {
         if (!on) { g_ew.set(self, index); return; }
         leave();

@@ -35,7 +35,7 @@ extern "C" {
 /* Ground -> air FE A5 command IDs */
 #define AR8030_CMD_VIDEO_MODE 0x08u /* payload: channel (0: live view), u16 LE width, height, u8 pictures a second. It is kept there */
 #define AR8030_CMD_KEYFRAME  0x20u
-#define AR8030_CMD_MOVE      0x21u /* payload: 0, 0, u32 LE kHz. It is not kept over a restart */
+#define AR8030_CMD_MOVE      0x21u /* payload: 1: it hops by itself, else 0; 0; u32 LE kHz. It is not kept over a restart */
 #define AR8030_CMD_POWER     0x22u /* payload: u16 LE mW, one of its levels. It is kept there */
 #define AR8030_CMD_STANDBY   0x23u /* payload: 1 = low power while disarmed, 0 = not. It is kept there */
 #define AR8030_CMD_WIDTH     0x24u /* payload: 4 = 10 MHz, 5 = 20 MHz */

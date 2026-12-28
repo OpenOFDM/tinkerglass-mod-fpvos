@@ -1,11 +1,10 @@
 /*
  * channels.c — the channel list: what the menu and the FPVOS row in Select Aircraft open.
  *
- * A channel starts a session on it (fpvos_view session), in place of the one that runs. `channels --last` starts the
- * last channel without the list, `channels --pair` pairs: a row of its own on the mod's page. There is no scan: it would
- * take the radio, and an air unit is heard only on its own channel. While its picture is there, the list also offers to move it: the session
- * tells it to and follows. `channels --power` and `channels --video` list the air unit's power and
- * its video modes, by what the last one that was linked can do. The channel that is kept stays the same, since the air unit forgets the move when it starts anew.
+ * As in fpvOS: AUTO, AUTO HOP, or one channel to stay on (fpvos_channels.h). What is picked is kept, and a session that runs takes the link
+ * there by itself; else one starts. An air unit begins on 5839 MHz whatever is picked. `channels --last` starts a session without the list,
+ * `channels --pair` pairs: a row of its own on the mod's page. `channels --power` and `channels --video` list the air unit's power and
+ * its video modes, by what the last one that was linked can do.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -31,7 +30,7 @@
 #define FPVOS_ROWS  20 /* in a list for the air unit, at most */
 _Static_assert(FPVOS_ROWS >= FPVOS_VIDEOS && FPVOS_ROWS >= FPVOS_AIR_LEVELS, "they fit");
 
-enum { DO_NOTHING = 0, DO_WATCH, DO_PAIR, DO_MOVE };
+enum { DO_NOTHING = 0, DO_WATCH, DO_PAIR };
 
 static char g_data[256], g_lock[320], g_leave[320], g_status[320], g_channel[320];
 
@@ -55,38 +54,36 @@ static const char *status_text(int on) {
     return text;
 }
 
-/* Pick something: DO_*, and the channel in *ch. The status, the readings and "on air" are as in the Analog mod's list. */
+/* Pick a channel, FPVOS_CH_AUTO or _HOP: DO_WATCH, and it in *ch. The status, the readings and "on air" are as in the Analog mod's list. */
 static int list(tg_ui *ui, int *ch) {
-    const int kept = *ch;
     int sel = 0;
     for (;;) {
-        const int on = runs(), there = on ? fpvos_ch_file(g_channel) : -1; /* a session is elsewhere after a move */
-        *ch = there >= 0 ? there : kept;
-        if (!sel) sel = 1 + fpvos_ch_row(*ch);
-        char label[FPVOS_NCH][32], move_label[FPVOS_NCH][40], now[16];
-        int move[2 * FPVOS_NCH + 2] = { 0 };        /* by row: the channel to move the air unit to */
-        tg_ui_item it[2 * FPVOS_NCH + 2];
-        int n = 0;
+        const int on = runs(), there = on ? fpvos_ch_file(g_channel) : -1, up = on && linked(); /* where the link is */
+        int pick[2 + FPVOS_NCH + 2] = { 0 }, n = 0;
+        char label[FPVOS_NCH][24], now[24];
+        tg_ui_item it[2 + FPVOS_NCH + 2];
         memset(it, 0, sizeof it);
-        it[n++] = (tg_ui_item){ .label = "Channel of the air unit", .kind = TG_ITEM_HEADER };
+        it[n++] = (tg_ui_item){ .label = "The air unit's channel", .kind = TG_ITEM_HEADER };
+        pick[n] = FPVOS_CH_AUTO;
+        it[n++] = (tg_ui_item){ .label = "AUTO   the quietest, chosen once", .kind = TG_ITEM_ACTION };
+        pick[n] = FPVOS_CH_HOP;
+        it[n++] = (tg_ui_item){ .label = "AUTO HOP   the air unit changes as it needs", .kind = TG_ITEM_ACTION };
+        it[n++] = (tg_ui_item){ .label = "Stay on one", .kind = TG_ITEM_HEADER };
         for (int i = 0; i < FPVOS_NCH; i++) {
-            snprintf(label[i], sizeof label[i], "CH %d   %d MHz", FPVOS_CH[i].index, FPVOS_CH[i].mhz);
-            const int last = FPVOS_CH[i].index == *ch;
-            it[n++] = (tg_ui_item){ .label = label[i], .kind = TG_ITEM_ACTION,
-                                    .tag = !last ? NULL : on ? "on air" : "last" };
+            snprintf(label[i], sizeof label[i], "%d MHz", FPVOS_CH[i].mhz);
+            pick[n] = FPVOS_CH[i].index;
+            it[n++] = (tg_ui_item){ .label = label[i], .kind = TG_ITEM_ACTION };
         }
-        if (on && linked()) {
-            it[n++] = (tg_ui_item){ .label = "Move the air unit until it restarts", .kind = TG_ITEM_HEADER };
-            for (int i = 0; i < FPVOS_NCH; i++) {
-                if (FPVOS_CH[i].index == *ch) continue;
-                snprintf(move_label[i], sizeof move_label[i], "Move to CH %d   %d MHz", FPVOS_CH[i].index, FPVOS_CH[i].mhz);
-                move[n] = FPVOS_CH[i].index;
-                it[n++] = (tg_ui_item){ .label = move_label[i], .kind = TG_ITEM_ACTION };
-            }
+        for (int i = 0; i < n; i++) {
+            if (it[i].kind != TG_ITEM_ACTION) continue;
+            if (pick[i] == *ch) it[i].tag = "chosen";
+            if (up && pick[i] > 0 && pick[i] == there) it[i].tag = "on air";
+            if (!sel && pick[i] == *ch) sel = i;
         }
-        if (sel >= n) sel = 1;
 
-        snprintf(now, sizeof now, "CH %d", *ch);
+        if (there > 0) snprintf(now, sizeof now, "%d MHz", fpvos_ch_mhz(there));
+        else if (*ch > 0) snprintf(now, sizeof now, "%d MHz", fpvos_ch_mhz(*ch));
+        else snprintf(now, sizeof now, "%s", *ch == FPVOS_CH_HOP ? "AUTO HOP" : "AUTO");
         const uint32_t dot = on ? TG_UI_DOT_GREEN : TG_UI_DOT_GREY;
         const tg_ui_tab tab = { .label = "Channels", .icon = TG_ICON_PICTURE, .dot = on ? TG_UI_DOT_GREEN : 0 };
         const tg_ui_line live[2] = { { .label = "Mode", .value = on ? "fpvOS" : "O4", .dot = dot },
@@ -101,15 +98,9 @@ static int list(tg_ui *ui, int *ch) {
         if (k == TG_UI_BACK || k == TG_UI_EXIT) return DO_NOTHING;
         if (k == TG_UI_UP) sel = tg_ui_move(it, n, sel, -1);
         if (k == TG_UI_DOWN) sel = tg_ui_move(it, n, sel, 1);
-        if (k != TG_UI_OK) continue;
-        if (sel >= 1 && sel <= FPVOS_NCH) {
-            *ch = FPVOS_CH[sel - 1].index;
-            return DO_WATCH;
-        }
-        if (move[sel]) {
-            *ch = move[sel];
-            return DO_MOVE;
-        }
+        if (k != TG_UI_OK || it[sel].kind != TG_ITEM_ACTION) continue;
+        *ch = pick[sel];
+        return DO_WATCH;
     }
 }
 
@@ -258,20 +249,17 @@ int main(int argc, char **argv) {
             tg_ui_close(ui);
             return rc;
         }
-        if (pair) ch = TG_FPVOS_PAIRING_CHANNEL, what = DO_PAIR; /* air units pair on this one only */
-        else what = list(ui, &ch);
-        if (what != DO_NOTHING && what != DO_MOVE && stop_session(ui) != 0) what = DO_NOTHING;
+        what = pair ? DO_PAIR : list(ui, &ch);
+        if (what == DO_PAIR && stop_session(ui) != 0) what = DO_NOTHING;
         tg_ui_close(ui);
         if (what == DO_NOTHING) return 0;
-        char path[320], text[32];
-        if (what == DO_MOVE) {          /* the running session does it */
-            snprintf(path, sizeof path, "%s/" TG_FPVOS_MOVE_FILE, run);
-            snprintf(text, sizeof text, "%d\n", ch);
-            return tgc_write_str(path, text) != 0;
+        if (what == DO_WATCH) {
+            char path[320], text[32];
+            snprintf(path, sizeof path, "%s/" TG_FPVOS_CONF_FILE, g_data);
+            fpvos_ch_text(ch, text, sizeof text);
+            if (tgc_write_str(path, text) != 0) return 1;
+            if (runs()) return 0; /* the session takes it up */
         }
-        snprintf(path, sizeof path, "%s/" TG_FPVOS_CONF_FILE, g_data);
-        snprintf(text, sizeof text, "channel=%d\n", ch);
-        if (tgc_write_str(path, text) != 0) return 1;
     }
     execl(TG_PATH_CURRENT "/mods/fpvos/bin/fpvos_view", "fpvos_view", "session", what == DO_PAIR ? "--pair" : (char *)NULL, (char *)NULL);
     return 127;
