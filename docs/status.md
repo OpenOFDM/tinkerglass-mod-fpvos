@@ -36,7 +36,8 @@ Not tried yet:
 3. With an armed O4 aircraft, and with Analog on: it is refused, and Home says why.
 4. Another aircraft than the one DJI's UI has: DJI asks and switches after the session ended.
 5. Pair from its row on the mod's page. The same pairing from the bench works and goes on into the video (2026-12-24, "Pairing" below).
-6. Record: the REC sign, a file on the card, and that it is closed when the session ends.
+6. Record: the REC sign, a file on the card, and that it is closed when the session ends. And by itself (`recording: armed` in tinkerglass's log):
+   from arming to disarming, two files with a loss of the link of more than 6 s in between, none with DJI's setting off.
 7. The row next to OPENOFDM.
 8. Air unit power and Low power while disarmed: that the air unit takes them, the message, and arming, when its signal gets up to
    9 dB stronger at once. The P1 cannot pretend to be armed: it takes its flight controller, props off.

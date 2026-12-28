@@ -28,7 +28,7 @@
     "transmits on 5.8 GHz while a session runs: the replies the air unit needs to send its video",
     "does not start while an O4 aircraft is armed, or while Analog or OpenOFDM has the radio",
     "adds an FPVOS row to the stock Select Aircraft menu; choosing another aircraft there ends the session",
-    "records what the goggles show with their own recorder during a session, by the Record button",
+    "records what the goggles show with their own recorder during a session, by the Record button or, with DJI's own setting for it, while the aircraft is armed",
     "answers DJI's repeated question for the last O4 background clip from memory during a session, which saves CPU",
     "shows the air unit's OSD, bitrate and signal in DJI's own OSD, and hides what that shows of an O4 link, and its connection messages, during a session",
     "sets the air unit's power and its low power while disarmed as the settings say; the air unit remembers both",
@@ -145,7 +145,7 @@
       "label": "Low power while disarmed",
       "default": true,
       "live": true,
-      "help": "The air unit sends at 25 mW until the flight controller is armed, which keeps it cooler. The air unit remembers this. Disarmed and too hot it does so in any case."
+      "help": "The air unit sends at 25 mW until the flight controller is armed, which keeps it cooler. The air unit remembers this. Disarmed and too hot it does so in any case. Recording by itself from arming to disarming needs this on: it is how the goggles know."
     },
     "max_mcs": {
       "type": "enum",

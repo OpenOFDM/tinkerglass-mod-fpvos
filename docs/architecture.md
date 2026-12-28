@@ -68,6 +68,10 @@ be closed within one, and a crash of the receiver must not leave our firmware on
 - **Screen.** DJI's UI stays, without what it shows of an O4 link, and the goggles stay awake (`stock_osd.c`). All
   buttons are DJI's, BACK too, as with Analog: a session ends from Select Aircraft only.
 - **Recording.** The Record button leads to the goggles' own recorder (`record.c`), which ends with the session.
+  With DJI's setting to record from motors on (item 5 of its user settings, one for each kind of aircraft) it also runs by itself, as with an O4
+  aircraft (`fpvos_rec.h`): arming starts it, disarming ends it, also when it was started by hand, and so does the loss of the link; a link that
+  comes back armed starts a new file. The air unit does not say that it is armed. We take it from low power being over, so with "Low power while
+  disarmed" off nothing starts or ends by itself. DJI's other setting, which of the two records, is not looked at: here only the goggles can.
 - **Recovery.** `run/fpvos/radio` holds the boot id from before the radio is loaded until DJI's firmware is back. The
   supervisor restores the radio after a child that crashed. If the supervisor is killed, the child gets SIGTERM; if both
   are, `guard.c` in the preload finds the file without the lock and runs `fpvos_view stock`, up to three times.

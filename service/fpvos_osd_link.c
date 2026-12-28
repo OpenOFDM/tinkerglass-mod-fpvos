@@ -62,13 +62,16 @@ int fpvos_osd_link_tick(fpvos_osd_link *l, int kbps, int quality) {
     return on;
 }
 
-int fpvos_osd_link_say(fpvos_osd_link *l, int what, int value) {
-    const fpvos_osd_msg m = { .magic = FPVOS_OSD_MAGIC, .type = FPVOS_OSD_SAY, .kbps = what, .quality = value };
+static int post_short(fpvos_osd_link *l, uint32_t type, int first, int second) {
+    const fpvos_osd_msg m = { .magic = FPVOS_OSD_MAGIC, .type = type, .kbps = first, .quality = second };
     pthread_mutex_lock(&l->mu);
     const int ok = post(l, &m, FPVOS_OSD_HEADER);
     pthread_mutex_unlock(&l->mu);
     return ok;
 }
+
+int fpvos_osd_link_say(fpvos_osd_link *l, int what, int value) { return post_short(l, FPVOS_OSD_SAY, what, value); }
+int fpvos_osd_link_armed(fpvos_osd_link *l, int armed) { return post_short(l, FPVOS_OSD_ARMED, armed, 0); }
 
 void fpvos_osd_link_close(fpvos_osd_link *l) {
     const fpvos_osd_msg m = { .magic = FPVOS_OSD_MAGIC, .type = FPVOS_OSD_BYE };

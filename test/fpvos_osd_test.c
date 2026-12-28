@@ -130,6 +130,8 @@ static void test_link(void) {
     assert(take(in, &m) < 0);
     assert(fpvos_osd_link_say(&l, 3, 200) == 1);       /* a message goes without */
     assert(take(in, &m) == (ssize_t)FPVOS_OSD_HEADER && m.type == FPVOS_OSD_SAY && m.kbps == 3 && m.quality == 200);
+    assert(fpvos_osd_link_armed(&l, -1) == 1);         /* so does this */
+    assert(take(in, &m) == (ssize_t)FPVOS_OSD_HEADER && m.type == FPVOS_OSD_ARMED && m.kbps == -1);
     fpvos_osd_link_screen(&l, &s);
     assert(take(in, &m) == (ssize_t)sizeof m && m.magic == FPVOS_OSD_MAGIC && m.type == FPVOS_OSD_SCREEN);
     assert(m.cell[2][5] == 'F' && m.page[2][5] == 2);

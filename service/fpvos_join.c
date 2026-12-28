@@ -29,6 +29,7 @@
 #include "fpvos_air.h"
 #include "fpvos_air_set.h"
 #include "fpvos_channels.h"
+#include "fpvos_rec.h"
 #include "fpvos_reply_loop.h"
 #include "fpvos_rate.h"
 #include "fpvos_reply.h"
@@ -1700,7 +1701,18 @@ typedef struct {
     uint64_t           mode_t;        /* last request for another, and how many */
     uint32_t           mode_asks;
     uint32_t           video_asks;  /* in a row, without any video */
+    uint64_t           arm_t, arm_since; /* the last word to the preload; fpvos_armed() */
 } join_ctl;
+
+/* Four times a second in a session with a link, as often as the air unit reports: the preload starts and ends DJI's recorder by it */
+static void join_armed(join_ctx *c, join_ctl *k, uint64_t now) {
+    if (now - k->arm_t < 250000u) return;
+    k->arm_t = now;
+    pthread_mutex_lock(&c->rx_mu);
+    const int low_power = fpvos_rx_osd(c->rx)->air.low_power, low_setting = fpvos_rx_osd(c->rx)->air.low_setting;
+    pthread_mutex_unlock(&c->rx_mu);
+    (void)fpvos_osd_link_armed(&c->osd, fpvos_armed(&k->arm_since, low_power, low_setting, now));
+}
 
 #define MODE_EVERY_US 4000000u        /* the camera starts anew */
 #define MODE_ASKS     3u              /* then it does not have it */
@@ -1876,6 +1888,7 @@ static void *join_ctl_worker(void *arg) {
         const uint32_t logins = c->link.logins;
         const int unpaired = c->pairing && !c->link.links;
         pthread_mutex_unlock(&c->s_mu);
+        if (c->session && !login && !unpaired) join_armed(c, k, now);
 
         if (c->rate.on) {
             fpvos_rx_stats rs;

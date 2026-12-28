@@ -29,8 +29,9 @@ int  stock_osd_flying(void);
 void stock_osd_session(int on);
 int  stock_osd_in_session(void);
 
-/* record.c: the goggles' recorder during a session. step(): every round */
+/* record.c: the goggles' recorder during a session. step(): every round. armed(): FPVOS_ARMED_* (fpvos_rec.h), any thread */
 void record_start(const tg_host *host);
+void record_armed(int armed);
 int  record_runs(void);
 void record_step(int on);
 
