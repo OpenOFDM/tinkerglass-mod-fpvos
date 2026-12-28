@@ -55,15 +55,132 @@ static void policy(void) {
         assert(fpvos_session_again(&p, FPVOS_END_LOST, 9000));
         assert(fpvos_session_again(&p, FPVOS_END_PAIRING, 9000));
         assert(fpvos_session_again(&p, FPVOS_END_SETTING, 9000));
+        assert(fpvos_session_again(&p, FPVOS_END_NO_MODE, 9000));
+        assert(fpvos_session_again(&p, FPVOS_END_MOVED, 9000));
     }
     for (int i = 1; i < FPVOS_SESSION_FAILS; i++) assert(fpvos_session_again(&p, i & 1 ? FPVOS_END_RADIO : -SIGSEGV, 5000));
     assert(!fpvos_session_again(&p, FPVOS_END_STREAM, 5000));
     for (int i = 0; i < 100; i++) assert(fpvos_session_again(&p, -SIGSEGV, FPVOS_SESSION_STEADY_MS));
 }
 
+/* Where it listens after a move */
+static void place(void) {
+    fpvos_session_place p = { 15, 15, -1 };
+    fpvos_session_channel(&p, FPVOS_END_NO_AIR_UNIT, -1);
+    assert(p.now == 15);
+    fpvos_session_channel(&p, FPVOS_END_MOVED, 24);
+    assert(p.now == 24);
+    fpvos_session_channel(&p, FPVOS_END_LOST, -1);
+    assert(p.now == 24);
+    fpvos_session_channel(&p, FPVOS_END_NO_AIR_UNIT, -1);  /* perhaps it was switched off and on */
+    assert(p.now == 15);
+    fpvos_session_channel(&p, FPVOS_END_NO_AIR_UNIT, -1);  /* or not */
+    assert(p.now == 24);
+    fpvos_session_channel(&p, FPVOS_END_MOVED, 23);
+    assert(p.now == 23);
+    fpvos_session_channel(&p, FPVOS_END_NO_AIR_UNIT, -1);
+    assert(p.now == 15);
+    fpvos_session_channel(&p, FPVOS_END_MOVED, 15);        /* back where it starts */
+    fpvos_session_channel(&p, FPVOS_END_NO_AIR_UNIT, -1);
+    assert(p.now == 15);
+}
+
+static void put(const char *path, const char *text) {
+    FILE *f = fopen(path, "w");
+    assert(f && fputs(text, f) >= 0 && fclose(f) == 0);
+}
+
+static int has(const char *path, const char *text) {
+    char all[2048] = "";
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    all[fread(all, 1, sizeof all - 1u, f)] = 0;
+    fclose(f);
+    return strstr(all, text) != NULL;
+}
+
+/* Another air unit links: its own settings, and the other one's back when that is there again */
+static void units(void) {
+    static const uint8_t A[4] = { 0xe5, 0x2e, 0xd7, 0x90 }, B[4] = { 1, 2, 3, 4 };
+    char dir[] = "/tmp/fpvos_units_XXXXXX", page[64], tgd[64], power[64], video[64], mark[64], cmd[80];
+    pid_t w = 0;
+    int st;
+    assert(mkdtemp(dir) && setenv("TG_DATA_DIR", dir, 1) == 0);
+    snprintf(page, sizeof page, "%s/page", dir);
+    snprintf(tgd, sizeof tgd, "%s/tgd", dir);
+    snprintf(power, sizeof power, "%s/" TG_FPVOS_POWER_FILE, dir);
+    snprintf(video, sizeof video, "%s/" TG_FPVOS_VIDEO_FILE, dir);
+    snprintf(mark, sizeof mark, "%s/" TG_FPVOS_UNIT_FILE, dir);
+    /* as tinkerglass's: "config set fpvos key=value ..." changes these and leaves the others */
+    put(tgd, "#!/bin/sh\n[ -e \"$FPVOS_SETTINGS.fails\" ] && exit 3\n[ \"$1 $2 $3\" = 'config set fpvos' ] || exit 4\nshift 3\ngrep max_bitrate \"$FPVOS_SETTINGS\" > \"$FPVOS_SETTINGS.new\"\n"
+             "for i in \"$@\"; do echo \"$i\" >> \"$FPVOS_SETTINGS.new\"; done\nmv \"$FPVOS_SETTINGS.new\" \"$FPVOS_SETTINGS\"\n");
+    assert(chmod(tgd, 0755) == 0 && setenv("FPVOS_TGD", tgd, 1) == 0 && setenv("FPVOS_SETTINGS", page, 1) == 0);
+    put(page, "rotate=180 degrees\nmax_bitrate=8 Mbps\nev=+0.3\n");
+    put(power, "501\n");
+    put(video, "1280x720@90\n");
+
+    assert(fpvos_unit_use(A, &w) == 0 && has(mark, "e52ed790\n") && has(page, "rotate=180")); /* the first one there is: all this is its own */
+    assert(fpvos_unit_use(A, &w) == 0 && !w);
+    assert(fpvos_unit_use(B, &w) == 1 && has(mark, "e52ed790 01020304\n")); /* a new one */
+    assert(waitpid(w, &st, 0) == w && st == 0 && fpvos_unit_done(B) == 0 && has(mark, "01020304\n") && !has(mark, "e52ed790"));
+    assert(has(page, "rotate=Off\n") && has(page, "ev=0\n") && has(page, "max_bitrate=8 Mbps\n") && access(power, F_OK) != 0 && access(video, F_OK) != 0);
+    assert(fpvos_setting_power() == 25);
+    put(power, "101\n");
+
+    assert(fpvos_unit_use(A, &w) == 1 && waitpid(w, &st, 0) == w && st == 0); /* switched off before it was done: the mark names both */
+    assert(has(page, "rotate=180 degrees\n") && has(page, "ev=+0.3\n") && has(power, "501") && has(video, "1280x720@90"));
+    assert(fpvos_unit_use(B, &w) == 1 && waitpid(w, &st, 0) == w && st == 0 && fpvos_unit_done(B) == 0);
+    assert(has(page, "rotate=Off\n") && has(power, "101") && access(video, F_OK) != 0);
+    snprintf(cmd, sizeof cmd, "%s.fails", page);
+    put(cmd, "");
+    assert(fpvos_unit_use(A, &w) == 1 && waitpid(w, &st, 0) == w && WEXITSTATUS(st) == 3); /* it cannot write: the next receiver tries again */
+    unlink(cmd);
+    assert(fpvos_unit_use(A, &w) == 1 && waitpid(w, &st, 0) == w && st == 0 && fpvos_unit_done(A) == 0 && has(page, "rotate=180 degrees\n"));
+    unsetenv("FPVOS_TGD");
+    unsetenv("FPVOS_SETTINGS");
+    unsetenv("TG_DATA_DIR");
+    snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
+    assert(system(cmd) == 0);
+}
+
+static void settings_more(int fd) {
+    static const char text[] = "max_mcs=MCS 6\nlink_profile=Low latency\nev=-0.7\nwhite_balance=Temperature\nwb_kelvin=4300\nrotate=Keep\nmax_bitrate=25 Mbps\nfocus=Of\nstrips=3\nrefresh_sync=0\n";
+    ar8030_picture_mode m;
+    int32_t want[FPVOS_SETS];
+    assert(ftruncate(fd, 0) == 0);
+    char dir[] = "/tmp/fpvos_video_XXXXXX", own[64];
+    assert(mkdtemp(dir) && setenv("TG_DATA_DIR", dir, 1) == 0);
+    snprintf(own, sizeof own, "%s/" TG_FPVOS_VIDEO_FILE, dir);
+    static const struct { const char *text; unsigned w, h, fps; int chosen; } v[] = {
+        { "1280x720@90\n", 1280, 720, 90, 1 }, { "1920x1080@60\n", 1920, 1080, 60, 1 }, { "1280x720@91\n", 1920, 1080, 60, 0 }, { "", 1920, 1080, 60, 0 } };
+    assert(!fpvos_setting_video(&m) && m.width == 1920 && m.height == 1080 && m.fps == 60);
+    for (size_t i = 0; i < sizeof v / sizeof v[0]; i++) {
+        put(own, v[i].text);
+        assert(fpvos_setting_video(&m) == v[i].chosen && m.width == v[i].w && m.height == v[i].h && m.fps == v[i].fps);
+    }
+    /* a try with strips: the note stays until it went well or another number is chosen */
+    assert(!fpvos_strips_tried(2));
+    fpvos_strips_try(2);
+    assert(fpvos_strips_tried(2) && fpvos_strips_tried(2) && !fpvos_strips_tried(1) && !fpvos_strips_tried(2));
+    fpvos_strips_try(3);
+    fpvos_strips_try(0);
+    assert(!fpvos_strips_tried(3));
+    unlink(own);
+    assert(rmdir(dir) == 0);
+    unsetenv("TG_DATA_DIR");
+    assert(fpvos_setting_max_mcs() == -1 && fpvos_setting_strips() == 1 && fpvos_setting_sync() == 1 && fpvos_setting_profile() == 0);
+    fpvos_setting_air_set(want);
+    for (int i = 0; i < FPVOS_SETS; i++) assert(want[i] == k_fpvos_set[i].usual);
+    assert(pwrite(fd, text, sizeof text - 1u, 0) == (ssize_t)(sizeof text - 1u));
+    assert(fpvos_setting_max_mcs() == 6 && fpvos_setting_profile() == 1 && fpvos_setting_strips() == 3 && fpvos_setting_sync() == 0);
+    fpvos_setting_air_set(want);
+    for (int i = 0; i < FPVOS_SETS; i++)
+        assert(want[i] == (i == FPVOS_SET_EV ? -7 : i == FPVOS_SET_WB ? 4300 : i == FPVOS_SET_KBPS ? 25000 : k_fpvos_set[i].usual));
+}
+
 static void setting(void) {
-    static const struct { const char *text; int mhz; } t[] = { { "", 20 }, { "max_bandwidth=40 MHz\n", 40 }, { "at_start=1\nmax_bandwidth=5 MHz\n", 5 },
-                                                               { "max_bandwidth=7 MHz\n", 20 }, { "max_bandwidth_x=40 MHz\n", 20 } };
+    static const struct { const char *text; int mhz; } t[] = { { "", 40 }, { "max_bandwidth=20 MHz\n", 20 }, { "max_bandwidth=40 MHz\n", 40 }, { "at_start=1\nmax_bandwidth=5 MHz\n", 5 },
+                                                               { "max_bandwidth=7 MHz\n", 40 }, { "max_bandwidth_x=5 MHz\n", 40 } };
     char f[] = "/tmp/fpvos_setting_XXXXXX";
     const int fd = mkstemp(f);
     assert(fd >= 0 && setenv("FPVOS_SETTINGS", f, 1) == 0);
@@ -71,17 +188,30 @@ static void setting(void) {
         assert(ftruncate(fd, 0) == 0 && pwrite(fd, t[i].text, strlen(t[i].text), 0) == (ssize_t)strlen(t[i].text));
         assert(fpvos_setting_width() == t[i].mhz);
     }
-    static const struct { const char *text; int mw, low; } u[] = { { "", 201, 1 }, { "air_power=Keep\nlow_power=1\n", 201, 1 }, { "low_power=0\nair_power=200 mW\n", 201, 0 },
+    static const struct { const char *text; int mw, low; } u[] = { { "", 25, 1 }, { "air_power=Keep\nlow_power=1\n", 25, 1 }, { "low_power=0\nair_power=200 mW\n", 201, 0 },
                                                                     { "air_power=25 mW\n", 25, 1 }, { "air_power=Up to 100 mW\n", 101, 1 }, { "air_power=Up to 200 mW\n", 201, 1 },
-                                                                    { "air_power=Up to 500 mW\n", 501, 1 }, { "air_power=Up to 4 W\n", 201, 1 } };
+                                                                    { "air_power=Up to 500 mW\n", 501, 1 }, { "air_power=Up to 4 W\n", 25, 1 } };
     for (size_t i = 0; i < sizeof u / sizeof u[0]; i++) {
         assert(ftruncate(fd, 0) == 0 && pwrite(fd, u[i].text, strlen(u[i].text), 0) == (ssize_t)strlen(u[i].text));
         const fpvos_air_want w = fpvos_setting_air();
         assert(w.power == u[i].mw && w.low_power == u[i].low);
     }
+    char dir[] = "/tmp/fpvos_power_XXXXXX", own[64]; /* the list's file goes before the old setting */
+    assert(mkdtemp(dir) && setenv("TG_DATA_DIR", dir, 1) == 0);
+    snprintf(own, sizeof own, "%s/" TG_FPVOS_POWER_FILE, dir);
+    static const struct { const char *text; int mw; } o[] = { { "501\n", 501 }, { "101\n", 101 }, { "7\n", 25 }, { "", 25 } };
+    for (size_t i = 0; i < sizeof o / sizeof o[0]; i++) {
+        FILE *g = fopen(own, "w");
+        assert(g && fputs(o[i].text, g) >= 0 && fclose(g) == 0);
+        assert(fpvos_setting_power() == o[i].mw);
+    }
+    unlink(own);
+    rmdir(dir);
+    unsetenv("TG_DATA_DIR");
+    settings_more(fd);
     close(fd);
     unlink(f);
-    assert(fpvos_setting_width() == 20 && fpvos_setting_air().power == 201 && fpvos_setting_air().low_power == 1); /* no file */
+    assert(fpvos_setting_width() == 40 && fpvos_setting_air().power == 25 && fpvos_setting_air().low_power == 1); /* no file */
 }
 
 static void radio(void) {
@@ -151,7 +281,9 @@ static void radio(void) {
 
 int main(void) {
     policy();
+    place();
     setting();
+    units();
     radio();
     char cmd[80];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_root);

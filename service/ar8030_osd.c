@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #include "ar8030_osd.h"
+#include "fpvos_video.h"
 
 #include <string.h>
 
@@ -79,25 +80,91 @@ void ar8030_osd_init(ar8030_osd_parser *p) {
     p->air.low_setting = -1;
 }
 
-/* What the air unit is (kestrel-air's KA_MSG_INFO): "key=value" lines. Only a whole one counts, by its CRC */
+/* The value of a "key=value" line, if it is this key's */
+static const char *value_of(const char *l, const char *e, const char *key) {
+    const size_t n = strlen(key);
+    return (size_t)(e - l) > n && !memcmp(l, key, n) && l[n] == '=' ? l + n + 1u : NULL;
+}
+
+/* "rotate,ev,wb,..." */
+static uint32_t camera_has(const char *v, const char *e) {
+    static const struct { const char *name; uint32_t bit; } k_names[] = {
+        { "rotate", AR8030_CAM_ROTATE }, { "scene", AR8030_CAM_SCENE }, { "ev", AR8030_CAM_EV }, { "wb", AR8030_CAM_WB },
+        { "wb_lock", AR8030_CAM_WB_LOCK }, { "sat", AR8030_CAM_SAT }, { "contrast", AR8030_CAM_CONTRAST },
+        { "sharpness", AR8030_CAM_SHARPNESS }, { "3dnr", AR8030_CAM_3DNR }, { "focus", AR8030_CAM_FOCUS },
+    };
+    uint32_t has = 0u;
+    while (v < e) {
+        const char *to = memchr(v, ',', (size_t)(e - v));
+        if (!to) to = e;
+        for (size_t i = 0u; i < sizeof k_names / sizeof k_names[0]; i++)
+            if (strlen(k_names[i].name) == (size_t)(to - v) && !memcmp(v, k_names[i].name, (size_t)(to - v))) has |= k_names[i].bit;
+        v = to + 1;
+    }
+    return has;
+}
+
+/* What the air unit is and has (kestrel-air's KA_MSG_INFO): "key=value" lines. Only a whole one counts, by its CRC */
 static void info_read(ar8030_osd_parser *p, size_t body) {
-    static const char k_key[] = "model=";
+    static const struct { const char *key; uint32_t bit; } k_flags[] = {
+        { "maxexp", AR8030_AIR_MAXEXP }, { "antiflicker", AR8030_AIR_FLICKER }, { "pwr400", AR8030_AIR_PWR400 },
+    };
+    ar8030_air_report *a = &p->air;
     const uint8_t *f = p->info, *end = f + 6u + body;
     const uint32_t crc = (uint32_t)end[1] | (uint32_t)end[2] << 8 | (uint32_t)end[3] << 16 | (uint32_t)end[4] << 24;
     if (ar8030_crc32c_raw(f, 7u + body) != crc) return;
-    for (const uint8_t *l = f + 7u; l < end;) {
-        const uint8_t *e = memchr(l, '\n', (size_t)(end - l));
-        if (!e) e = end;
-        const size_t key = sizeof k_key - 1u, n = (size_t)(e - l);
-        if (n > key && !memcmp(l, k_key, key)) {
-            const size_t size = n - key < sizeof p->air.model ? n - key : sizeof p->air.model - 1u;
-            for (size_t i = 0u; i < size; i++) p->air.model[i] = l[key + i] >= 0x20u && l[key + i] < 0x7fu ? (char)l[key + i] : '?';
-            p->air.model[size] = 0;
-            p->air.models++;
-            return;
+    static const struct { const char *key; int need; } k_videos[] = {
+        { "50fps", FPVOS_VIDEO_50 }, { "720p90", FPVOS_VIDEO_720P90 }, { "864p144", FPVOS_VIDEO_864P144 }, { "1080p120", FPVOS_VIDEO_1080P120 },
+    };
+    int listed = 0, named = 0;
+    uint32_t wide = 0u, narrow = 0u, keys = 0u; /* 16:9, 4:3 */
+    a->has = a->run = 0u;
+    a->strips = a->strips_now = 0u;
+    a->camlock = 0.0f;
+    a->videos_listed = 0;
+    for (const char *l = (const char *)f + 7, *stop = (const char *)end; l < stop;) {
+        const char *e = memchr(l, '\n', (size_t)(stop - l)), *v;
+        if (!e) e = stop;
+        if ((v = value_of(l, e, "model"))) {
+            const size_t size = (size_t)(e - v) < sizeof a->model ? (size_t)(e - v) : sizeof a->model - 1u;
+            for (size_t i = 0u; i < size; i++) a->model[i] = v[i] >= 0x20 && v[i] < 0x7f ? v[i] : '?';
+            a->model[size] = 0;
+            named = 1;
+        } else if ((v = value_of(l, e, "cam_ctrl"))) {
+            a->has |= camera_has(v, e);
+            listed = 1;
+        } else if ((v = value_of(l, e, "run"))) {
+            for (; v < e; v++) a->run = a->run << 4 | (uint32_t)(*v >= '0' && *v <= '9' ? *v - '0' : *v >= 'a' && *v <= 'f' ? *v - 'a' + 10 : 0);
+        } else if ((v = value_of(l, e, "strips"))) { /* "now/most" */
+            if (e - v == 3 && v[0] >= '1' && v[0] <= '9' && v[1] == '/' && v[2] >= '1' && v[2] <= '9') {
+                a->strips_now = (uint8_t)(v[0] - '0');
+                a->strips = (uint8_t)(v[2] - '0');
+            }
+        } else if ((v = value_of(l, e, "camlock"))) {
+            float part = 1.0f;
+            int point = 0;
+            for (; v < e && (*v == '.' || (*v >= '0' && *v <= '9')); v++) {
+                if (*v == '.') point = 1;
+                else if (point) a->camlock += (part *= 0.1f) * (float)(*v - '0');
+                else if (a->camlock < 1000.0f) a->camlock = a->camlock * 10.0f + (float)(*v - '0');
+            }
+        } else if ((v = value_of(l, e, "modes"))) {
+            wide = fpvos_video_list(v, e);
+            a->videos_listed = 1;
+        } else if ((v = value_of(l, e, "4x3"))) {
+            narrow = fpvos_video_list(v, e);
+        } else {
+            for (size_t i = 0u; i < sizeof k_flags / sizeof k_flags[0]; i++)
+                if ((v = value_of(l, e, k_flags[i].key)) && *v == '1') a->has |= k_flags[i].bit;
+            for (size_t i = 0u; i < sizeof k_videos / sizeof k_videos[0]; i++)
+                if ((v = value_of(l, e, k_videos[i].key)) && *v == '1') keys |= fpvos_video_need(k_videos[i].need);
         }
         l = e + 1;
     }
+    a->videos = narrow | (a->videos_listed ? wide : keys);
+    a->models += (uint32_t)named;
+    if (!listed && !strstr(a->model, "P1 Air")) a->has |= AR8030_CAM_UNLISTED; /* (a P1 Air that lists none applies none) */
+    a->infos++;
 }
 
 /* It is longer than a packet may be: gathered on the side, so that a lost piece costs nothing else. The next one comes 2 s later */
@@ -156,6 +223,9 @@ int ar8030_osd_push(ar8030_osd_parser *p, const uint8_t *d, size_t n) {
             i += 7u + len;
         } else if (type == 4u && len >= 16u && i + 22u <= n) {
             p->air.low_setting = (int8_t)(d[i + 21u] & 1u);
+            p->air.fine_power = d[i + 7u] == 'K' && d[i + 8u] == 'A' && (d[i + 10u] & 0x80u);
+            p->air.p864 = d[i + 7u] == 'K' && d[i + 8u] == 'A' && (d[i + 10u] & 0x40u);
+            p->air.versions++;
             i += 7u + len;
         } else if (type == 2u && i + 7u + len <= n) {
             for (size_t k = 0u; k < len; k++) fresh |= msp_feed_byte(p, d[i + 7u + k]);

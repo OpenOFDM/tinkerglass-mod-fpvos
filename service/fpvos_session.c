@@ -22,6 +22,9 @@
 
 #include "fpvos_view_internal.h"
 #include "fpvos_channels.h"
+#include "fpvos_rate.h"
+#include "fpvos_unit.h"
+#include "fpvos_video.h"
 #include "fpvos_width.h"
 #include "tg_contract.h"
 #include "tg_fpvos_contract.h"
@@ -165,11 +168,190 @@ int fpvos_setting_width(void) {
     return mhz ? mhz : TG_FPVOS_WIDTH_DEFAULT_MHZ;
 }
 
+static int data_path(char *out, size_t cap, const char *name) {
+    const char *data = getenv("TG_DATA_DIR");
+    const int n = snprintf(out, cap, "%s/%s", data && *data ? data : TG_PATH_DATA "/fpvos", name);
+    return n > 0 && (size_t)n < cap ? 0 : -1;
+}
+
+/* The first line of a file in the data directory, without its end; "" if there is none */
+static const char *data_line(const char *name, char *line, size_t cap) {
+    char path[320];
+    FILE *f = data_path(path, sizeof path, name) == 0 ? fopen(path, "re") : NULL;
+    if (!f || !fgets(line, (int)cap, f)) line[0] = 0;
+    if (f) fclose(f);
+    line[strcspn(line, "\r\n")] = 0;
+    return line;
+}
+
+/* Whole or not at all, also if the goggles are switched off meanwhile. "": no such file */
+static int data_put(const char *name, const char *text) {
+    char path[320], part[330];
+    if (data_path(path, sizeof path, name) != 0) return -1;
+    if (!*text) return unlink(path) == 0 || errno == ENOENT ? 0 : -1;
+    snprintf(part, sizeof part, "%s.new", path);
+    FILE *f = fopen(part, "we");
+    if (!f) return -1;
+    int ok = fputs(text, f) >= 0 && fflush(f) == 0 && fsync(fileno(f)) == 0;
+    ok &= fclose(f) == 0;
+    if (ok && rename(part, path) == 0) return 0;
+    (void)unlink(part);
+    return -1;
+}
+
+/* The list `channels --power` keeps it in a file of its own. Without that: what an older version's setting says */
+int fpvos_setting_power(void) {
+    char line[128];
+    const int power = atoi(data_line(TG_FPVOS_POWER_FILE, line, sizeof line));
+    if (fpvos_air_level(power) >= 0) return power;
+    return fpvos_air_parse(setting(TG_FPVOS_AIR_POWER_KEY, line, sizeof line), TG_FPVOS_AIR_POWER_DEFAULT);
+}
+
 fpvos_air_want fpvos_setting_air(void) {
     char line[128];
-    fpvos_air_want w = { .power = fpvos_air_parse(setting(TG_FPVOS_AIR_POWER_KEY, line, sizeof line), TG_FPVOS_AIR_POWER_DEFAULT) };
+    fpvos_air_want w = { .power = fpvos_setting_power() };
     w.low_power = *setting(TG_FPVOS_LOW_POWER_KEY, line, sizeof line) != '0';
     return w;
+}
+
+int fpvos_setting_video(ar8030_picture_mode *m) {
+    char line[128];
+    const char *s = data_line(TG_FPVOS_VIDEO_FILE, line, sizeof line);
+    const int row = fpvos_video_parse(s, strlen(s));
+    *m = k_fpvos_video[row < 0 ? FPVOS_VIDEO_DEFAULT : row].ask;
+    return row >= 0;
+}
+
+int fpvos_setting_max_mcs(void) {
+    static const fpvos_choice k[] = { { "MCS 8", 8 }, { "MCS 6", 6 }, { "MCS 5", 5 }, { "MCS 3", 3 }, { "MCS 0", 0 }, { NULL, 0 } };
+    char line[128];
+    return fpvos_choice_parse(k, setting(TG_FPVOS_MAX_MCS_KEY, line, sizeof line), -1);
+}
+
+int fpvos_setting_profile(void) {
+    static const fpvos_choice k[] = { { "Low latency", FPVOS_PROFILE_LOW }, { "Quality", FPVOS_PROFILE_QUALITY }, { NULL, 0 } };
+    char line[128];
+    return fpvos_choice_parse(k, setting(TG_FPVOS_PROFILE_KEY, line, sizeof line), FPVOS_PROFILE_BALANCED);
+}
+
+int fpvos_setting_strips(void) {
+    static const fpvos_choice k[] = { { "2", 2 }, { "3", 3 }, { "4", 4 }, { NULL, 0 } };
+    char line[128];
+    return fpvos_choice_parse(k, setting(TG_FPVOS_STRIPS_KEY, line, sizeof line), 1);
+}
+
+int fpvos_setting_sync(void) {
+    char line[128];
+    return *setting(TG_FPVOS_SYNC_KEY, line, sizeof line) != '0';
+}
+
+void fpvos_strips_try(int strips) {
+    char text[16] = "", path[320];
+    if (strips) snprintf(text, sizeof text, "%d\n", strips);
+    if (data_put(TG_FPVOS_STRIPS_TRY_FILE, text) != 0) printf("session: %s: %s\n", TG_FPVOS_STRIPS_TRY_FILE, strerror(errno));
+    const int dir = strips && data_path(path, sizeof path, "") == 0 ? open(path, O_RDONLY | O_CLOEXEC) : -1; /* its name has to be there too */
+    if (dir < 0) return;
+    (void)fsync(dir);
+    (void)close(dir);
+}
+
+int fpvos_strips_tried(int strips) {
+    char line[16];
+    const int was = atoi(data_line(TG_FPVOS_STRIPS_TRY_FILE, line, sizeof line));
+    if (was && was != strips) fpvos_strips_try(0);
+    return was && was == strips;
+}
+
+void fpvos_setting_air_set(int32_t want[FPVOS_SETS]) {
+    char line[128];
+    for (int i = 0; i < FPVOS_SETS; i++) want[i] = fpvos_choice_parse(k_fpvos_set[i].choices, setting(k_fpvos_set[i].key, line, sizeof line), k_fpvos_set[i].usual);
+    if (want[FPVOS_SET_WB] != FPVOS_WB_KELVIN) return;
+    const int k = atoi(setting(TG_FPVOS_WB_KELVIN_KEY, line, sizeof line));
+    want[FPVOS_SET_WB] = k >= TG_FPVOS_WB_KELVIN_MIN && k <= TG_FPVOS_WB_KELVIN_MAX ? k : TG_FPVOS_WB_KELVIN_DEFAULT;
+}
+
+/* ---- the settings of one air unit (fpvos_unit.h) ---- */
+
+static void unit_file(const uint8_t air[4], char out[24]) {
+    char id[9];
+    fpvos_unit_name(air, id);
+    snprintf(out, 24, TG_FPVOS_UNIT_FILE "-%s", id);
+}
+
+/* What the page and the lists have now, under this one's address */
+static int unit_put_away(const uint8_t air[4]) {
+    fpvos_unit u;
+    char name[24], text[1024], pair[64], line[128];
+    size_t n = 0;
+    fpvos_unit_usual(&u);
+    for (size_t i = 0; i < FPVOS_UNIT_KEYS; i++) {
+        snprintf(pair, sizeof pair, "%s=%.40s", k_fpvos_unit[i].key, setting(k_fpvos_unit[i].key, line, sizeof line));
+        fpvos_unit_line(&u, pair);
+        if (fpvos_unit_pair(&u, i, pair, sizeof pair) > 0) n += (size_t)snprintf(text + n, sizeof text - n, "%s\n", pair);
+    }
+    for (size_t i = 0; i < FPVOS_UNIT_FILES; i++)
+        n += (size_t)snprintf(text + n, sizeof text - n, "%s=%s\n", k_fpvos_unit_file[i], data_line(k_fpvos_unit_file[i], line, sizeof line));
+    unit_file(air, name);
+    return n < sizeof text ? data_put(name, text) : -1;
+}
+
+/* The page has one writer, which knows its lock: tinkerglass's own tgd. Between fork and exec there are only system calls: other threads may
+ * hold any lock */
+static pid_t unit_write_page(const fpvos_unit *u) {
+    static char pairs[FPVOS_UNIT_KEYS][64];
+    extern char **environ;
+    const char *tgd = getenv("FPVOS_TGD"); /* tests */
+    if (!tgd || !*tgd) tgd = TG_PATH_CURRENT "/" TG_FILE_TGD;
+    char *argv[5 + FPVOS_UNIT_KEYS] = { (char *)"tgd", (char *)"config", (char *)"set", (char *)"fpvos" }, *envp[128];
+    for (size_t i = 0; i < FPVOS_UNIT_KEYS; i++) {
+        (void)fpvos_unit_pair(u, i, pairs[i], sizeof pairs[i]);
+        argv[4 + i] = pairs[i];
+    }
+    int n = 0;
+    for (char **e = environ; e && *e && n < 127; e++) if (strncmp(*e, "LD_PRELOAD=", 11) != 0) envp[n++] = *e;
+    envp[n] = NULL;
+    fflush(stdout);
+    const pid_t pid = fork();
+    if (pid == 0) {
+        for (int i = 3; i < 1024; i++) (void)close(i); /* the radio, the display and the session's lock must not stay open in it */
+        execve(tgd, argv, envp);
+        _exit(127);
+    }
+    return pid;
+}
+
+static int unit_mark(const fpvos_unit_mark *m) {
+    char text[32];
+    return fpvos_unit_mark_text(m, text, sizeof text) > 0 ? data_put(TG_FPVOS_UNIT_FILE, text) : -1;
+}
+
+int fpvos_unit_done(const uint8_t air[4]) {
+    fpvos_unit_mark m = { .known = 1 };
+    memcpy(m.air, air, 4u);
+    return unit_mark(&m);
+}
+
+int fpvos_unit_use(const uint8_t air[4], pid_t *writer) {
+    char line[128], name[24], path[320];
+    fpvos_unit_mark m;
+    fpvos_unit u;
+    fpvos_unit_mark_read(&m, data_line(TG_FPVOS_UNIT_FILE, line, sizeof line));
+    const int what = fpvos_unit_step(&m, air);
+    if (what == FPVOS_UNIT_SAME) return 0;
+    if (what == FPVOS_UNIT_TAKE) return fpvos_unit_done(air);
+    if (what == FPVOS_UNIT_SWAP && unit_put_away(m.air) != 0) return -1;
+    m.changing = 1;
+    memcpy(m.next, air, 4u);
+    if (unit_mark(&m) != 0) return -1;
+    fpvos_unit_usual(&u);
+    unit_file(air, name);
+    FILE *f = data_path(path, sizeof path, name) == 0 ? fopen(path, "re") : NULL;
+    printf("session: the settings of air unit %s from now on%s\n", name + sizeof TG_FPVOS_UNIT_FILE, f ? "" : ", the defaults: it is new");
+    while (f && fgets(line, sizeof line, f)) fpvos_unit_line(&u, line);
+    if (f) fclose(f);
+    for (size_t i = 0; i < FPVOS_UNIT_FILES; i++) if (data_put(k_fpvos_unit_file[i], u.file[i]) != 0) return -1;
+    *writer = unit_write_page(&u);
+    return *writer > 0 ? 1 : -1;
 }
 
 /* ---- the supervisor ---- */
@@ -180,14 +362,19 @@ static int left(void) {
     return fpvos_run_file(p, sizeof p, TG_FPVOS_LEAVE_FILE) == 0 && unlink(p) == 0;
 }
 
-static pid_t child_start(const char *assets, int channel, int pair) {
-    char a[360], c[24], w[24];
+/* mode: the video to have the air unit send, NULL: whatever comes */
+static pid_t child_start(const char *assets, int channel, int pair, const ar8030_picture_mode *mode) {
+    char a[360], c[24], w[24], v[48];
     snprintf(a, sizeof a, "--assets=%s", assets);
     snprintf(c, sizeof c, "--channel=%d", channel);
     snprintf(w, sizeof w, "--width=auto:%d", fpvos_setting_width());
     /* All four antennas, at every width */
-    char *argv[10] = { (char *)"fpvos_view", (char *)"join", (char *)"--session", a, c, (char *)"--live-tx", w, (char *)"--quad" };
+    char *argv[11] = { (char *)"fpvos_view", (char *)"join", (char *)"--session", a, c, (char *)"--live-tx", w, (char *)"--quad" };
     int n = 8;
+    if (mode) {
+        snprintf(v, sizeof v, "--video=%ux%u@%u", mode->width, mode->height, mode->fps);
+        argv[n++] = v;
+    }
     if (pair) argv[n++] = (char *)"--bind";
     fflush(stdout);
     const pid_t parent = getpid(), pid = fork();
@@ -236,9 +423,19 @@ static const char *end_text(int code) {
     case FPVOS_END_PAIRING:     return "The air unit is in pairing mode";
     case FPVOS_END_LOST:        return "Air unit lost";
     case FPVOS_END_SCREEN:      return "The screen is in use";
-    case FPVOS_END_SETTING:     return "Another bandwidth";
+    case FPVOS_END_SETTING:     return "Another setting";
+    case FPVOS_END_NO_MODE:     return "The air unit has no such video mode";
+    case FPVOS_END_MOVED:       return "To another channel";
     default:                    return "The receiver crashed";
     }
+}
+
+/* For the channel list: where this session listens */
+static void channel_note(const char *path, int ch) {
+    FILE *f = fopen(path, "we");
+    if (!f) return;
+    (void)fprintf(f, "%d\n", ch);
+    (void)fclose(f);
 }
 
 int cmd_session(int argc, char **argv) {
@@ -256,18 +453,25 @@ int cmd_session(int argc, char **argv) {
     log_open();
     fpvos_session_status_on();
 
+    char move_file[320] = "", channel_file[320] = "";
     (void)left(); /* meant for an earlier one */
-    const int ch = fpvos_ch_load(assets);
+    if (fpvos_run_file(move_file, sizeof move_file, TG_FPVOS_MOVE_FILE) == 0) (void)unlink(move_file);
+    (void)fpvos_run_file(channel_file, sizeof channel_file, TG_FPVOS_CHANNEL_FILE);
+    const int home = fpvos_ch_load(assets);
+    fpvos_session_place place = { home, home, -1 };
     char name[48];
-    snprintf(name, sizeof name, "%sCH %d", pair ? "Pairing on " : "", ch);
+    snprintf(name, sizeof name, "%sCH %d", pair ? "Pairing on " : "", home);
 
     fpvos_session_policy policy = { 0 };
     const char *detail = name;
     int code = FPVOS_END_STOPPED, again = 1;
+    ar8030_picture_mode mode, missing = { 0 }; /* missing: the air unit does not have it */
     while (again && !g_stop) {
         fpvos_session_status("amber", "Starting", detail, "Starting", -1);
+        channel_note(channel_file, place.now);
         const int64_t t0 = mono_ms();
-        const pid_t pid = child_start(assets, ch, pair);
+        (void)fpvos_setting_video(&mode);
+        const pid_t pid = child_start(assets, place.now, pair, memcmp(&mode, &missing, sizeof mode) ? &mode : NULL);
         if (pid < 0) {
             printf("session: fork: %s\n", strerror(errno));
             code = -1;
@@ -277,10 +481,22 @@ int cmd_session(int argc, char **argv) {
         if (g_stop) break;
         again = fpvos_session_again(&policy, code, mono_ms() - t0);
         detail = end_text(code);
-        if (code == FPVOS_END_LOST) pair = 0; /* it was heard and has had its replies */
+        if (code == FPVOS_END_LOST || code == FPVOS_END_NO_MODE || code == FPVOS_END_MOVED) pair = 0; /* it was heard and has had its replies */
+        if (code == FPVOS_END_NO_MODE) missing = mode; /* rather another picture than none */
+        if (code == FPVOS_END_SETTING) memset(&missing, 0, sizeof missing); /* chosen anew: worth another try */
+        const int was = place.now, to = fpvos_ch_file(move_file);
+        fpvos_session_channel(&place, code == FPVOS_END_MOVED && to < 0 ? FPVOS_END_LOST : code, to);
+        (void)unlink(move_file); /* done, or not to be done by the next one */
         printf("session: the receiver ended with %d: %s%s\n", code, code ? detail : "stopped", again ? ", again" : "");
+        if (place.now != was) {
+            snprintf(name, sizeof name, "CH %d", place.now);
+            detail = name;
+            printf("session: on CH %d from now on\n", place.now);
+        }
         fpvos_session_log_cap();
     }
+
+    (void)unlink(channel_file);
 
     /* A child that crashed or was killed left our firmware on the radio */
     int stuck = radio_taken() && fpvos_radio_stock() != 0;

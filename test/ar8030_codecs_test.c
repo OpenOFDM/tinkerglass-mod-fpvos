@@ -7,6 +7,7 @@
 #include "ar8030_osd.h"
 #include "ar8030_phy.h"
 #include "ar8030_stream.h"
+#include "fpvos_video.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -262,6 +263,62 @@ static uint8_t msp_crc8(const uint8_t *buf, size_t len) {
     return crc;
 }
 
+/* One strip of a picture in two, as kestrel-air sends it */
+static size_t strip_record(uint8_t *out, unsigned pic, const uint8_t *pay, size_t pay_len, unsigned k, int last) {
+    size_t n = build_record(out, (uint16_t)pic, pay, pay_len);
+    uint8_t *h = out + 3u;
+    h[AR8030_REC_SLICE] = (uint8_t)(AR8030_SLICE_STRIP | k | (last ? AR8030_SLICE_LAST : AR8030_SLICE_MORE));
+    h[AR8030_REC_STRIP_OV] = 16u;
+    h[AR8030_REC_TAG] = 'K';
+    unsigned sum = 0;
+    for (unsigned i = 2u; i < AR8030_REC_HEADER_LEN; i++) sum += h[i];
+    h[1] = (uint8_t)sum;
+    return n;
+}
+
+typedef struct { int strips, keys, damaged; uint16_t picture; uint8_t last, index; } strip_sink;
+
+static void on_test_strip(const ar8030_strip *st, const uint8_t *au, size_t len, void *vctx) {
+    strip_sink *c = vctx;
+    assert(len > 4u && au[2] <= 1u && st->overlap == 16u);
+    c->strips++;
+    c->keys += st->key;
+    c->picture = st->picture;
+    c->last = st->last;
+    c->index = st->index;
+}
+
+static void on_strip_damage(void *vctx) { ((strip_sink *)vctx)->damaged++; }
+
+static void test_video_stream_strips(void) {
+    static const uint8_t key[] = { 0, 0, 0, 1, 32u << 1, 1, 0x0c, 0, 0, 0, 1, 19u << 1, 1, 0x80, 0xa5, 0xa5 };
+    static const uint8_t p[] = { 0, 0, 0, 1, 1u << 1, 1, 0x80, 0x5a, 0x5a };
+    uint8_t wire[1024];
+    size_t off = 0;
+    off += strip_record(wire + off, 1, p, sizeof p, 0, 0); /* before its strip's keyframe: held back */
+    off += strip_record(wire + off, 1, p, sizeof p, 1, 1);
+    off += strip_record(wire + off, 2, key, sizeof key, 0, 0);
+    off += strip_record(wire + off, 2, key, sizeof key, 1, 1);
+    off += strip_record(wire + off, 3, p, sizeof p, 0, 0);
+    off += strip_record(wire + off, 3, p, sizeof p, 1, 1);
+
+    ar8030_video_stream vs;
+    strip_sink c = { 0 };
+    assert(ar8030_stream_init(&vs, on_au, on_strip_damage, &c) == 0);
+    vs.on_strip = on_test_strip;
+    ar8030_stream_push(&vs, wire, off);
+    assert(vs.records == 6 && vs.bad_records == 0);
+    assert(c.strips == 4 && c.keys == 2 && c.last == 1u && c.index == 1u && vs.frames_out == 2);
+    const int before = c.damaged;
+
+    /* a picture with a strip missing is damage, and a keyframe is wanted */
+    off = strip_record(wire, 4, p, sizeof p, 0, 0);
+    off += strip_record(wire + off, 5, p, sizeof p, 0, 0);
+    ar8030_stream_push(&vs, wire, off);
+    assert(c.strips == 6 && c.damaged > before && vs.frames_out == 2);
+    ar8030_stream_free(&vs);
+}
+
 static void test_osd_and_air_commands(void) {
     ar8030_osd_parser p;
     ar8030_osd_init(&p);
@@ -297,10 +354,16 @@ static void test_osd_and_air_commands(void) {
         assert(ar8030_osd_push(&p, ver, sizeof ver) == 0 && p.air.low_setting == on);
     }
     assert(p.air.count == 3);
+    const uint32_t versions = p.air.versions;
+    ver[7] = 'K', ver[8] = 'A', ver[10] = 0x80u;     /* kestrel-air with the finer levels of power */
+    assert(ar8030_osd_push(&p, ver, sizeof ver) == 0 && p.air.fine_power == 1 && p.air.versions == versions + 1u);
+    ver[10] = 0x7fu;
+    assert(ar8030_osd_push(&p, ver, sizeof ver) == 0 && p.air.fine_power == 0);
+    ver[7] = ver[8] = ver[10] = 0u;
     assert(ar8030_osd_push(&p, ver, 21) == 0 && p.air.low_setting == 0); /* cut short */
 
     /* Type 0x50: what it is, as kestrel-air's frame_build() makes it. Whole, in pieces of any size, with reports around it */
-    static const char k_info[] = "app=kestrel-air\nver=3a84d7e6\nboard=0\nmodel=BETAFPV P1 Air\nsensor=sc231ai\nradiofw=open8030\nfov=";
+    static const char k_info[] = "app=kestrel-air\nver=3a84d7e6\nboard=0\nmaxexp=1\nantiflicker=0\ncam_ctrl=rotate,ev,wb,wb_lock,3dnr\nrun=9a0fe001\nmodel=BETAFPV P1 Air\nsensor=sc231ai\nradiofw=open8030\nmodes=1920x1080@60,1280x720@60,1280x720@90\n4x3=1408x1056@60\n50fps=1\nstrips=1/4\ncamlock=100.214\nfov=";
     uint8_t info[1035];
     const size_t body = 1001u, all = body + 11u;
     memset(info, 'x', sizeof info);
@@ -328,6 +391,11 @@ static void test_osd_and_air_commands(void) {
     assert(p.air.count == reports + 1u && p.air.models == said);
     (void)ar8030_osd_push(&p, info, all);
     assert(p.air.models == ++said);
+    assert(p.air.infos == said && p.air.run == 0x9a0fe001u);
+    static const char k_videos[] = "1920x1080@60,1280x720@60,1280x720@90,1408x1056@60"; /* a list goes before the keys */
+    assert(p.air.videos_listed == 1 && p.air.videos == fpvos_video_list(k_videos, k_videos + sizeof k_videos - 1u));
+    assert(p.air.strips_now == 1u && p.air.strips == 4u && p.air.camlock > 100.21f && p.air.camlock < 100.22f);
+    assert(p.air.has == (AR8030_AIR_MAXEXP | AR8030_CAM_ROTATE | AR8030_CAM_EV | AR8030_CAM_WB | AR8030_CAM_WB_LOCK | AR8030_CAM_3DNR));
     info[60] ^= 1u;                                 /* damaged */
     (void)ar8030_osd_push(&p, info, all);
     assert(p.air.models == said && !strcmp(p.air.model, "BETAFPV P1 Air"));
@@ -449,6 +517,7 @@ int main(void) {
     test_ldpc_rate(AR8030_LDPC_R23, 768);
     test_ldpc_encode_decode_clean_and_scrambled();
     test_video_stream_records_and_framing();
+    test_video_stream_strips();
     test_osd_and_air_commands();
     printf("ar8030_codecs_test: all tests passed\n");
     return 0;

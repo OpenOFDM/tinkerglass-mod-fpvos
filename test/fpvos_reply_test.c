@@ -411,6 +411,7 @@ static void test_rate(void) {
     }
     printf("rate: 40 MHz wanted %.1f s after 20\n", 0.05 * t);
     assert(l.width.step == 2 && l.go_new && l.go == (FPVOS_BURST_ORDER | 40u) && l.width_code == 5u);
+    assert(l.rate.at40 && l.rate.profile == FPVOS_PROFILE_BALANCED && fpvos_rate_top(&l.rate) == fpvos_rate_index(8)); /* MCS 10 is for "Quality" there */
     l.go_new = 0u;
     mhz = 40u;
     WIDE(8, 0u, 0);
@@ -422,6 +423,7 @@ static void test_rate(void) {
     l.key_owed = 0u;                /* (of the gaps above) */
     for (t = 0; t < 40 && !l.go_new; t++) { WIDE(8, 2u, 0); LOOK(); }
     assert(l.go_new && l.width.step == 1 && l.go == (FPVOS_BURST_ORDER | 20u) && l.width_code == 4u && !l.key_owed && l.keys == keys);
+    assert(!l.rate.at40 && fpvos_rate_top(&l.rate) == fpvos_rate_index(10));
     l.go_new = 0u;
     mhz = 20u;
     WIDE(8, 1u, 0);

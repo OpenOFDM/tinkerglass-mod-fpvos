@@ -68,7 +68,8 @@
 #define FPVOS_SAY_AIR_SAID  27u     /* `count` = the level it says it sends at, 1/4 dBm */
 /* `automatic`: up to rate `max`, else always that one. `linked`: the handshake is over. */
 #define FPVOS_POLICY(on, automatic, max, linked) ((uint32_t)(on) | (uint32_t)(automatic) << 1 | (uint32_t)(max) << 2 | (uint32_t)(linked) << 5)
-#define FPVOS_POLICY_WHO    0x1fu   /* on, automatic, max: another one begins anew */
+#define FPVOS_POLICY_WHO    0x03u   /* on, automatic: another one begins anew. `max` and the profile apply as the link runs */
+#define FPVOS_POLICY_PROFILE(profile) ((uint32_t)(profile) << 6) /* FPVOS_PROFILE_*, on top of FPVOS_POLICY() */
 /* `on`: up to `most` MHz, else 5 MHz and no other. `fixed`: that width and no other (bench) */
 #define FPVOS_WIDTHS(on, most, fixed) ((uint32_t)(on) | ((most) == 40 ? 3u : (most) == 20 ? 2u : (most) == 10 ? 1u : 0u) << 1 | (uint32_t)(fixed) << 3)
 #define FPVOS_WIDTH_TIMES   8u      /* replies a request for a width goes into: one can get lost */
@@ -251,8 +252,9 @@ FPVOS_LOOP_FN uint32_t fpvos_loop_order(fpvos_reply_loop *l, uint32_t head) {
             fpvos_loop_policy_off(l);
             l->rate.on = (int)(count & 1u);
             l->rate.automatic = (int)(count >> 1 & 1u);
-            l->rate.max = (int)(count >> 2 & 7u) < FPVOS_RATES ? (int)(count >> 2 & 7u) : FPVOS_RATES - 1;
         }
+        l->rate.max = (int)(count >> 2 & 7u) < FPVOS_RATES ? (int)(count >> 2 & 7u) : FPVOS_RATES - 1;
+        l->rate.profile = (int)(count >> 6 & 3u);
         l->policy = count;
     } else if (kind == FPVOS_SAY_WIDTHS) {
         if (!l->width.steps) fpvos_width_init(&l->width, 5, 0);
@@ -357,10 +359,12 @@ static inline uint32_t fpvos_loop_wide(fpvos_reply_loop *l, uint64_t now, uint32
     }
     if (linked && !w->step && !w->waits && w->steps > 1 && seen.sure) seen.sure = (int)(state & FPVOS_LOOP_SEEKS);
     const int was = w->at[w->step];
-    if (fpvos_width_step(w, now, &seen)) {
+    const int moves = fpvos_width_step(w, now, &seen);
+    l->rate.at40 = w->at[w->step] == 40;
+    if (moves) {
         l->key_down = w->at[w->step] < was;
         if (linked && l->rate.on) { /* the rate to begin with; what is there already when the width is a fixed one */
-            const int first = fpvos_rate_index(w->mcs), most = l->rate.max;
+            const int first = fpvos_rate_index(w->mcs), most = fpvos_rate_top(&l->rate);
             fpvos_rate_go(&l->rate, !l->rate.automatic || first < 0 || first > most ? most : first, now);
         }
         l->go = !w->step ? (linked ? FPVOS_BURST_ORDER_LEAVE : 0u) : FPVOS_BURST_ORDER | (uint32_t)w->at[w->step];

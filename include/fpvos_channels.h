@@ -35,4 +35,14 @@ static inline int fpvos_ch_load(const char *data_dir) {
     return ch;
 }
 
+/* A file of the run directory with a channel in it: -1 when there is none that the list has */
+static inline int fpvos_ch_file(const char *path) {
+    char line[16] = "";
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    const int ok = fgets(line, sizeof line, f) && fpvos_ch_row(atoi(line)) >= 0;
+    fclose(f);
+    return ok ? atoi(line) : -1;
+}
+
 #endif /* FPVOS_CHANNELS_H */

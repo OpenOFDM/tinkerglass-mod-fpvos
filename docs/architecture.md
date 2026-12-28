@@ -56,6 +56,11 @@ be closed within one, and a crash of the receiver must not leave our firmware on
   Choosing another aircraft writes `run/fpvos/leave`, on which the supervisor ends the session; so does the list before
   it starts another channel. Another mod's row is held back then, because that mod would take the radio before it is
   back: it has to be chosen again. The channel is kept in `fpvos.conf` in the data directory.
+- **Settings.** The receiver reads them once a second (`fpvos_setting_*()`), so they apply as it runs; another video mode, or a bandwidth that takes another
+  program, starts it again. The air unit's go out as commands in our replies: its power (`fpvos_air.h`, the only code that sets it), the rest from
+  `fpvos_air_set.h`, once per start of the air unit, in place of what it had. Its power, video mode, picture and focus belong to one air unit
+  (`fpvos_unit.h`): `unit` in the data directory says whose the page and the lists hold. When another one links, they are put away in `unit-<address>` and that one's
+  are put in place, before anything is sent. The page is written by `tgd config set`, tinkerglass's own way, for it may have one writer only.
 - **Pairing.** `session --pair` answers any air unit in pairing mode, with the pairing flag set, until that one took us and left
   pairing mode; from then on as with any paired one. Air units pair on CH 15 only. Its row on the mod's page has
   to stay behind Channels (`priority`): the Select Aircraft row opens the first one. We pair with an address made from the
@@ -185,7 +190,7 @@ It works at the radio's rate, with a transform of 1,024 or 2,048 points, correct
 - *Back.* With the order to leave (`FPVOS_BURST_ORDER_LEAVE`) after three missing bursts, else after 0.5 s without one, or at once when the login is gone, the
   bridge goes back to the 5 MHz program, puts its table and the 5 MHz period back, and searches. It lets the DSP finish its job first: else it would not take the next, and a reset
   with the DSP's DMA under way stops the bus, and the bridge with it. The air unit is back at 5 MHz by itself after about 1 s without replies.
-- *Which rates.* MCS -1, 0, 3, 5, 6 and 8 at every width. MCS 10 at 10, 20 and 40 MHz too, by a rule of its own (`fpvos_rate.h`):
+- *Which rates.* MCS -1, 0, 3, 5, 6 and 8 at every width. MCS 10 at 10, 20 and 40 MHz too (at 40 only with the link profile "Quality", as in fpvOS), by a rule of its own (`fpvos_rate.h`):
   40 MHz come first, then MCS 10 after 3 s at MCS 8 that took next to no passes. That does not prove that it holds, so a step up is a trial: one lost burst ends it, and the
   next is 30 s later, then 2 and 8 minutes. Its half burst is the largest: 24 pairs, 9,216 bytes. A slot on USB has 10,240 bytes for it (`FPVOS_BURST_SLOT`), at every rate.
 - *Soft values and tables.* The tables have 16 bits an entry. MCS 6 and 8 have more cells than that can count, but whether a bit is an odd one of its tone follows from
@@ -213,6 +218,23 @@ It works at the radio's rate, with a transform of 1,024 or 2,048 points, correct
 for a reply's data takes up to 2.7 ms, so it has to count back over blocks it did not see. When it cannot tell the time it
 must look again at once. It must not sleep: a tick is as long as a block and locked to it, so the pointer is at the same
 place each time.
+
+### Strips and Refresh Sync
+
+**Strips.** kestrel-air can send a picture as 2 to 4 strips of rows (command 0x44, `strips=` in its info), each an H.265 stream of its own, so the top one leaves the
+encoder before the bottom one was read from the camera. Each has a decoder of its own (`/dev/vdec1` on), and the 2D engine puts the decoded ones together, without
+the rows that neighbours share. From there on it is a picture like any other, enlarged or not.
+
+DJI's `vc_decoder` has panicked the kernel when a decoder began its first picture while another had already been decoding. So a run of the receiver feeds one kind of
+decoder only (`fpvos_strips_gate.h`): with strips chosen, whole pictures are held back for up to 5 s until strips come, all strip decoders open before the first of them
+decodes, and each decodes its first picture alone. Another number, or strips that stop coming, takes a new receiver. Before the first one opens, a note goes to
+flash (`strips_try`), and it is taken away after 300 pictures: should the goggles restart, the next session takes whole pictures. With strips off, no other decoder is even registered
+with DJI's library, and the air unit is asked for whole pictures if another receiver has left it at strips.
+
+**Refresh Sync** (`fpvos_lead.h`, kestrel-gnd's LEAD). The screen's timing is left alone. From each picture's capture time and the time it was ready, the goggles work out
+a frame length and a capture time, both by the air unit's clock, and ask the air unit to hold its camera to them (command 0x46, `camlock=` in its info), such that pictures are
+ready just before a refresh. That takes a refresh rate that is a whole multiple of the camera's: at the panel's 100 Hz, 50 and 100 pictures a second. At 720p 90 the panel
+follows the camera instead (`fpvos_panel.h`). It is said again every 5 s at least; without a word for 30 s the air unit lets its camera go.
 
 ### OSD
 
@@ -448,7 +470,7 @@ is too high (45 in the first session, with 3 damaged pictures).
   setting (`0x23`) is off, and disarmed and hot (from 95 C until under 87 C) also then. Type 5 says about 4 times a second whether it does,
   type 4 every 2 s what is set. In a session we ask for the mod's settings when the reports name others, 3 times at most. Going to low
   power or leaving it is shown in DJI's own message box (`stock_osd_say()`), below any message of DJI's.
-  The setting is a fixed 25 mW or "Up to" 100, 200 or 500 mW (kestrel-air's levels 101, 201, 501), 200 if nothing is set. The air unit
+  The setting is a fixed 25 mW or "Up to" 100, 200 or 500 mW (kestrel-air's levels 101, 201, 501), 25 if nothing is set. The air unit
   keeps it, so **the first link can change what the air unit had**. The control loop never sends `0x22`.
   How far that goes depends on the model, which kestrel-air says every 2 s in type 0x50 (text, `model=BETAFPV P1 Air`; up to 1 kB, gathered from several packets, CRC-32C): Ascent Lite 19 dBm, P1 23, Lite+ 26, Draco 28. The GT Pro
   has 2 dB less by the same name (two antennas). The lower of that and the setting is the highest level we count on (`fpvos_air_most()`). A model we do not know counts as having the setting, and the readings show if not.

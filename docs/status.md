@@ -150,7 +150,45 @@ and 15 % skipped, at 80 % 28.9 ms and 19 % (`FPVOS_PANEL_PART`, `FPVOS_PANEL_LEA
 **Video mode.** `join --video=1280x720@90` asks the air unit for that mode, up to three times, and shows nothing until it comes.
 The air unit keeps the mode: `--video=1920x1080@60` brings the other one back. 1280x720 is enlarged to the whole panel by the
 goggles' 2D engine (`fpvos_enlarge.h`), 2.4 ms a picture. Should that fail, the picture goes on in its own size in the middle
-(for tests: `FPVOS_ENLARGE=900` fails after 900 pictures, `0` does not enlarge). There is no setting for the mode.
+(for tests: `FPVOS_ENLARGE=900` fails after 900 pictures, `0` does not enlarge).
+
+A session passes the mode of the list "Video mode" (`channels --video`, kept in the data directory's `video`) as `--video=`, 1080p 60 unless another was chosen: an air unit left at
+720p was shown small in the corner. The list has what the last air unit linked has (`modes=` and `4x3=` in its info, `fpvos_video.h`: fpvOS's own table); before one has said it, 1080p 60 and 720p 60. 720 and 864 rows are
+enlarged, 4:3 to 1440x1080; 1856x1044 and 1408x1056 are shown as they are. **Tried live are only 1080p 60, 720p 60 and 720p 90**, the others in host tests at most.
+The rate counts only if the mode was chosen, so one that sends 1080p at another rate is let be by default.
+If the size does not come after three requests, 4 s apart, the session starts its receiver again without. Another choice starts it again too, once it has stayed for a second and not while
+armed; the air unit is told before that. Live on 2026-12-28 (a P1): 1080p 60 to 720p 90 and back, about 8 s each until the new picture. Without a fan its
+encoder stopped at 93 to 95 C, in either mode; then no switch and no restart of the camera (`join_camera()`) brings the picture back until it has cooled.
+On the n3 branch rows near the bottom of 720p shift or tear, already in the video as it arrives; the setting's help says so.
+
+**Settings of the air unit** (2026-12-28). As on fpvOS's own receiver, but for
+what concerns only that receiver. `fpvos_air_set.h` has the camera's, the encoder's and the rate choice: one a second
+once linked, each once to an air unit and again when that has started anew (`run=` in its info), with a command of its own, in place of what it had. Not by comparing with
+what it reports: kestrel-air sends that report only after the large configuration message (0x10), which would also overwrite the rest. What was sent is
+in `run/fpvos/told`. After Rotate the video mode is sent again, because the picture turns only when the camera starts anew. "Max MCS" and "Link profile"
+go to the modem with the policy (`FPVOS_POLICY_PROFILE`). As in fpvOS, MCS 10 at 40 MHz is for "Quality" only, and "Low latency" waits 10 to 80 s before a rate that failed is tried again. Power is a list of its own (`channels --power`, kept in the data directory's `power`) with what the last air unit linked has, by its model as in fpvOS's own receiver
+(`fpvos_air_offer()`, the session's note in `run/fpvos/vtx`); before one has said it, 25, 100 and 200 mW. An air unit gets the next lower one of a level it does not have (`fpvos_air_fit()`), since it would take an unknown one for "up to 500 mW".
+
+The defaults are fpvOS's too: 25 mW, up to 40 MHz, Balanced. Only "Strips" is off here and 2 there, see below. Power, video mode and the camera's settings are kept for each air unit (`fpvos_unit.h`), the others count for all, as there.
+Host tests only, neither the exchange with a second air unit nor these defaults have run on the goggles. An air unit without a `power` file gets 25 mW, **so choose more in "Air unit power" before a flight**.
+Left out: fixed levels of power (at the user's word), "Auto" as a bandwidth (it is the same as 40 MHz with kestrel-air), MCS 1, 2, 4, 7, 9 and 11 (the radio has no such rates; it takes the next lower one) and 10 (the same as no limit).
+
+Seen in the log of 2026-12-28: a P1 names itself and gets its list of power (25, 100, 150, 200 mW); all 12 settings it has were sent once, at their defaults,
+and not again after two restarts of the receiver. Reported to work, without a log of it: Saturation at 10, 720p 60, Rotate, the channel move. Open: a loss
+of 10 s, after which nothing may be sent again; Max MCS and the profiles in flight; any other air unit, so also the GT Pro's 1 to 4 W.
+
+**Strips and Refresh Sync** (2026-12-28, from the n3 branch; [architecture.md](architecture.md)). **Neither has run on the Goggles 3.** Tried only against a stand-in for
+DJI's library on a computer: the strips come together right at 2, 3 and 4 of them, also enlarged and with strips missing, and no decoder opens beside one that decodes.
+- "Strips" is off: DJI's decoder driver has restarted the N3 when a decoder began beside one that already decoded. That no longer happens by the order of things, but
+  the fault itself was not found and the way around it has not run on any goggles. So first on the bench, 2 at 1080p 60: the log says `their decoders run`, then `latency` should be 3 to 4 ms less.
+  If all is well at 2, 3 and 4 and at 720p, make 2 the default, as in fpvOS.
+- If a try does not end well (`strips_try` in the data directory outlasts it), the next start takes whole pictures until another number is chosen.
+- "Refresh Sync" is on, as in fpvOS, whose AUTO is LEAD for a screen like ours. It does something at 50 and 100 pictures a second only: the log says `lead: the camera is in step`, and `panel` in
+  `latency` should fall from some 6 ms to 3. On the n3 branch it was seen to lock with a P1.
+
+**Channel move.** While the picture is there, the channel list offers "Move to CH n". It writes `run/fpvos/move`; the
+receiver sends the list of that one channel (0x29), a second later the move (0x21), and ends for the next one to listen there. Not while armed. The air
+unit forgets it when it starts anew, so `fpvos.conf` keeps the old channel, and a session that hears nothing for 30 s looks on both in turn.
 
 Recording samples: `FPVOS_JOIN_RING=FILE` keeps the last `FPVOS_JOIN_RING_N` slots (64 KB each) and writes them at the end.
 With `FPVOS_JOIN_RING_BAD=10` it waits for a second in which 10 % of the blocks fail, has the DSP send samples again and

@@ -110,7 +110,7 @@ static int cmd_replay(int argc, char **argv) {
     }
     fclose(f);
 
-    fpvos_video_out *vout = fpvos_video_open(FPVOS_CODEC_HEVC, w, h, 1);
+    fpvos_video_out *vout = fpvos_video_open(FPVOS_CODEC_HEVC, w, h, 1, 1);
     if (!vout) {
         free(data);
         fprintf(stderr, "fpvos_view: VC8000D / VIDEO0 unavailable\n");

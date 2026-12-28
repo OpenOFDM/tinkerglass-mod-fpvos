@@ -51,6 +51,10 @@ jobs:
             service/open8030_dev.c service/ar8030_tx.c service/ar8030_dsp_rx.c test/fpvos_air_test.c -lm -o /tmp/fpvos_air_test
           /tmp/fpvos_air_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen \
+            service/fpvos_reply.c service/ar8030_ldpc.c service/ar8030_osd.c service/open8030_mac.c \
+            service/open8030_dev.c service/ar8030_tx.c service/ar8030_dsp_rx.c test/fpvos_air_set_test.c -lm -o /tmp/fpvos_air_set_test
+          /tmp/fpvos_air_set_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen \
             service/ar8030_dsp_rx.c service/s2_loader.c service/ar8030_tx.c service/fpvos_rx.c \
             service/ar8030_ldpc.c service/ar8030_stream.c service/ar8030_osd.c \
             service/open8030_mac.c service/open8030_dev.c test/fpvos_video_fixes_test.c \
@@ -81,6 +85,16 @@ jobs:
           /tmp/fpvos_enlarge_test
           cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude test/fpvos_panel_test.c -lm -o /tmp/fpvos_panel_test
           /tmp/fpvos_panel_test
+          cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude test/fpvos_lead_test.c -lm -o /tmp/fpvos_lead_test
+          /tmp/fpvos_lead_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_strips_gate_test.c -o /tmp/fpvos_strips_gate_test
+          /tmp/fpvos_strips_gate_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_sps_test.c -o /tmp/fpvos_sps_test
+          /tmp/fpvos_sps_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_video_test.c -o /tmp/fpvos_video_test
+          /tmp/fpvos_video_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen test/fpvos_unit_test.c -o /tmp/fpvos_unit_test
+          /tmp/fpvos_unit_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_width_test.c -o /tmp/fpvos_width_test
           /tmp/fpvos_width_test
           cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude test/fpvos_combine_test.c -o /tmp/fpvos_combine_test -lm

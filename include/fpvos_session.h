@@ -20,7 +20,9 @@
 #include <sys/file.h>
 #include <unistd.h>
 
+#include "ar8030_stream.h"
 #include "fpvos_air.h"
+#include "fpvos_air_set.h"
 #include "s2_loader.h"
 
 /* Exit codes of `join --session`: why it ended. */
@@ -32,7 +34,9 @@ enum {
     FPVOS_END_PAIRING,      /* the air unit is in pairing mode */
     FPVOS_END_LOST,
     FPVOS_END_SCREEN,       /* no picture possible, so nothing to transmit for */
-    FPVOS_END_SETTING       /* a setting has changed that it cannot change to */
+    FPVOS_END_SETTING,      /* a setting has changed that it cannot change to */
+    FPVOS_END_NO_MODE,      /* the air unit does not send the size of video asked for */
+    FPVOS_END_MOVED         /* the air unit was told to go to the channel in run/fpvos/move */
 };
 
 #define FPVOS_SESSION_FAILS     4       /* failures in a row before it gives up */
@@ -50,11 +54,27 @@ static inline int fpvos_session_again(fpvos_session_policy *p, int code, int64_t
     case FPVOS_END_PAIRING:
     case FPVOS_END_LOST:
     case FPVOS_END_SETTING:
+    case FPVOS_END_NO_MODE:
+    case FPVOS_END_MOVED:
         p->fails = 0;   /* the radio works */
         return 1;
     default:
         if (ran_ms >= FPVOS_SESSION_STEADY_MS) p->fails = 0;
         return ++p->fails < FPVOS_SESSION_FAILS;
+    }
+}
+
+/* The channels of a session: the one in fpvos.conf, the one to listen on now, and the one the air unit was moved to, -1: none */
+typedef struct { int home, now, away; } fpvos_session_place;
+
+/* The receiver ended with `code`. An air unit forgets a move when it starts anew, so once moved it is on either of two: from a receiver that
+ * heard nothing to the other one each time. */
+static inline void fpvos_session_channel(fpvos_session_place *p, int code, int moved_to) {
+    if (code == FPVOS_END_MOVED) {
+        p->now = moved_to;
+        p->away = moved_to == p->home ? -1 : moved_to;
+    } else if (code == FPVOS_END_NO_AIR_UNIT && p->away >= 0) {
+        p->now = p->now == p->home ? p->away : p->home;
     }
 }
 
@@ -87,7 +107,27 @@ void fpvos_session_log_cap(void);
 /* The setting "Max bandwidth", MHz */
 int fpvos_setting_width(void);
 /* "Air unit power" and "Low power while disarmed" */
+int fpvos_setting_power(void);
 fpvos_air_want fpvos_setting_air(void);
+/* The list "Video mode". Returns 1 if one was chosen, 0: it is the default */
+int fpvos_setting_video(ar8030_picture_mode *m);
+/* "Max MCS", -1: no limit, and "Link profile", FPVOS_PROFILE_* */
+int fpvos_setting_max_mcs(void);
+int fpvos_setting_profile(void);
+/* "Strips", 1: whole pictures, and "Refresh Sync" */
+int fpvos_setting_strips(void);
+int fpvos_setting_sync(void);
+/* A try with so many strips begins (0: it went well), kept on flash: should a decoder take the goggles with it, the next start knows. Then
+ * fpvos_strips_tried() returns 1 until another number is chosen */
+void fpvos_strips_try(int strips);
+int fpvos_strips_tried(int strips);
+/* The air unit's camera, encoder and rate choice, by FPVOS_SET_* (fpvos_air_set.h) */
+void fpvos_setting_air_set(int32_t want[FPVOS_SETS]);
+
+/* The settings that belong to one air unit (fpvos_unit.h): have the page and the lists hold this one's. Returns 0: they do, 1: `*writer` is
+ * changing the page, to be waited for and then told to fpvos_unit_done(), -1: it does not work, they stay as they are */
+int fpvos_unit_use(const uint8_t air[4], pid_t *writer);
+int fpvos_unit_done(const uint8_t air[4]);
 
 int cmd_session(int argc, char **argv);
 

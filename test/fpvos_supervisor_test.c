@@ -2,7 +2,8 @@
  * fpvos_supervisor_test.c — cmd_session() with a stand-in for the receiver and the radio (Linux only: /proc/self/exe).
  *
  * This program is also the receiver: started as `join --session ...` it takes the next step of $TEST_STEPS, one letter
- * per start: L the air unit is lost, C crash, R the radio does not start, S run until SIGTERM.
+ * per start: L the air unit is lost, C crash, R the radio does not start, V no 1080p,
+ * M the air unit was told to go to CH 24, N nothing heard, S run until SIGTERM.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -16,6 +17,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 
+#include "fpvos_channels.h"
 #include "fpvos_session.h"
 #include "fpvos_view_internal.h"
 #include "tg_fpvos_contract.h"
@@ -58,7 +60,15 @@ static int receiver(void) {
     if (step == 'C') { signal(SIGSEGV, SIG_DFL); raise(SIGSEGV); }
     while (step == 'S' && !g_stop) usleep(1000);
     assert(fpvos_radio_stock() == 0);
-    return step == 'L' ? FPVOS_END_LOST : FPVOS_END_STOPPED;
+    if (step == 'M') {
+        char to[200];
+        assert(fpvos_run_file(to, sizeof to, TG_FPVOS_MOVE_FILE) == 0);
+        FILE *f = fopen(to, "w");
+        assert(f && fputs("24\n", f) >= 0 && fclose(f) == 0);
+        return FPVOS_END_MOVED;
+    }
+    if (step == 'N') return FPVOS_END_NO_AIR_UNIT;
+    return step == 'L' ? FPVOS_END_LOST : step == 'V' ? FPVOS_END_NO_MODE : FPVOS_END_STOPPED;
 }
 
 static int has(const char *name) {
@@ -99,8 +109,23 @@ static int end(pid_t pid) {
 int main(int argc, char **argv) {
     signal(SIGTERM, on_signal);
     if (argc > 1 && !strcmp(argv[1], "join")) {
-        assert(!strcmp(argv[2], "--session") && !strcmp(argv[4], getenv("TEST_CHANNEL")));
+        assert(!strcmp(argv[2], "--session"));
         if (!strcmp(argv[argc - 1], "--bind")) setenv("TEST_BIND", "1", 1);
+        /* 1080p is asked for until the air unit was found not to send it */
+        int full = 0, starts = 0;
+        for (int i = 3; i < argc; i++) full |= !strcmp(argv[i], "--video=1920x1080@60");
+        for (const char *e = events(); *e; e++) starts += *e == 'l';
+        const char *none = strchr(getenv("TEST_STEPS"), 'V');
+        assert(full == !(none && none - getenv("TEST_STEPS") < starts));
+        /* after a move there, and from a receiver that heard nothing to the other one */
+        int moved = 0, there = 0;
+        for (const char *k = getenv("TEST_STEPS"); *k && starts--; k++) {
+            if (*k == 'M') moved = there = 1;
+            if (*k == 'N' && moved) there = !there;
+        }
+        char noted[200];
+        assert(!strcmp(argv[4], there ? "--channel=24" : getenv("TEST_CHANNEL")));
+        assert(fpvos_run_file(noted, sizeof noted, TG_FPVOS_CHANNEL_FILE) == 0 && fpvos_ch_file(noted) == atoi(argv[4] + 10));
         return receiver();
     }
     char root[] = "/tmp/fpvos_super_XXXXXX", p[200];
@@ -115,6 +140,17 @@ int main(int argc, char **argv) {
     kill(pid, SIGTERM);
     assert(end(pid) == 0 && !strcmp(events(), "jlsjlsjls"));
     assert(!locked() && !has(TG_FPVOS_RADIO_FILE) && !has("status"));
+
+    pid = start("LVLS"); /* no 1080p: on without asking, also after the next loss */
+    until("jlsjlsjlsjl");
+    kill(pid, SIGTERM);
+    assert(end(pid) == 0 && !strcmp(events(), "jlsjlsjlsjls"));
+
+    pid = start("NMLNNS"); /* moved to another channel: there, and in turn on both once it is not heard */
+    until("jlsjlsjlsjlsjlsjl");
+    kill(pid, SIGTERM);
+    assert(end(pid) == 0 && !strcmp(events(), "jlsjlsjlsjlsjlsjls"));
+    assert(!has(TG_FPVOS_MOVE_FILE) && !has(TG_FPVOS_CHANNEL_FILE));
 
     pid = start("CCCC"); /* it crashes every time: gives up, and the radio is DJI's again */
     assert(end(pid) == 1 && !strcmp(events(), "jljljljls"));

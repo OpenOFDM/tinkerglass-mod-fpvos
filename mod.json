@@ -32,8 +32,13 @@
     "answers DJI's repeated question for the last O4 background clip from memory during a session, which saves CPU",
     "shows the air unit's OSD, bitrate and signal in DJI's own OSD, and hides what that shows of an O4 link, and its connection messages, during a session",
     "sets the air unit's power and its low power while disarmed as the settings say; the air unit remembers both",
+    "has the air unit send the video mode chosen for it, 1080p at 60 pictures a second unless another is; the air unit remembers it",
+    "sets the air unit's camera, encoder and rate choice as the settings say, in place of what it had; the air unit remembers most of them",
+    "has the air unit take its pictures in step with the goggles' screen, without changing the screen's timing; it stops when the link ends",
+    "moves a linked air unit to another channel on request, until that starts anew",
     "keeps the goggles awake during a session",
     "decodes Open8030 MAC/link traffic and displays fpvOS video on the goggles' video plane",
+    "keeps the power, the video mode and the camera's settings for each air unit, and puts them on the settings page when that one links",
     "adds an fpvOS page with a channel list, pairing and settings to the tinkerglass console and a live status row on Home"
   ],
   "assets": [
@@ -130,18 +135,10 @@
     "max_bandwidth": {
       "type": "enum",
       "label": "Max bandwidth",
-      "default": "20 MHz",
+      "default": "40 MHz",
       "options": ["5 MHz", "10 MHz", "20 MHz", "40 MHz"],
       "live": true,
       "help": "The link starts at 5 MHz and goes wider by itself while the signal is strong enough, up to this. Wider carries more video and reaches less far. 40 MHz takes a strong signal and Open8030 on the air unit; the picture is gone for a moment at each change to or from it."
-    },
-    "air_power": {
-      "type": "enum",
-      "label": "Air unit power",
-      "default": "Up to 200 mW",
-      "options": ["25 mW", "Up to 100 mW", "Up to 200 mW", "Up to 500 mW"],
-      "live": true,
-      "help": "The most the air unit may send its video with. While the signal is strong it uses less, which gives a cleaner picture, and all of it as soon as that is needed. The air unit remembers this, and stays below it where its hardware or its heat ask for that. Mind what is allowed where you fly: 25 mW is a fixed level."
     },
     "low_power": {
       "type": "bool",
@@ -149,6 +146,152 @@
       "default": true,
       "live": true,
       "help": "The air unit sends at 25 mW until the flight controller is armed, which keeps it cooler. The air unit remembers this. Disarmed and too hot it does so in any case."
+    },
+    "max_mcs": {
+      "type": "enum",
+      "label": "Max MCS",
+      "default": "No limit",
+      "options": ["No limit", "MCS 8", "MCS 6", "MCS 5", "MCS 3", "MCS 0"],
+      "live": true,
+      "help": "The highest rate the link may use. A lower one reaches further and carries less video. Below MCS 8 the link does not go to 40 MHz."
+    },
+    "link_profile": {
+      "type": "enum",
+      "label": "Link profile",
+      "default": "Balanced",
+      "options": ["Low latency", "Balanced", "Quality"],
+      "live": true,
+      "help": "Low latency leaves a rate at the first loss and waits 10 s or more before it tries that one again. Quality puts up with a little more loss before it goes down, and is the only one that uses MCS 10 at 40 MHz."
+    },
+    "max_bitrate": {
+      "type": "enum",
+      "label": "Max bitrate",
+      "default": "No limit",
+      "options": ["No limit", "6 Mbps", "8 Mbps", "10 Mbps", "12 Mbps", "15 Mbps", "18 Mbps", "20 Mbps", "22 Mbps", "25 Mbps", "30 Mbps", "35 Mbps", "40 Mbps"],
+      "live": true,
+      "help": "The most video the air unit makes, also when the link could carry more."
+    },
+    "strips": {
+      "type": "enum",
+      "label": "Strips",
+      "default": "Off",
+      "options": ["Off", "2", "3", "4"],
+      "live": true,
+      "help": "New, not yet tried on the Goggles 3: at worst they restart, so do not fly with it yet. Each picture is sent as strips of rows, the top one sooner: 3 to 4 ms less delay. After a try that did not end well it stays off until another number is chosen. Air units without strips send whole pictures."
+    },
+    "refresh_sync": {
+      "type": "bool",
+      "label": "Refresh Sync",
+      "default": true,
+      "live": true,
+      "help": "The air unit takes its pictures in step with the screen, so they wait less for it. For video modes with 50 or 100 pictures a second, and air units that can do it."
+    },
+    "video_strategy": {
+      "type": "enum",
+      "label": "Video strategy",
+      "default": "Race",
+      "options": ["Race", "Wing"],
+      "live": true,
+      "help": "Wing lets the air unit go down to its slowest rate, MCS -1, which reaches furthest. Race stops one above it."
+    },
+    "max_exposure": {
+      "type": "enum",
+      "label": "Max exposure",
+      "default": "No limit",
+      "options": ["No limit", "1 ms", "2 ms", "3 ms", "4 ms", "5 ms", "6 ms", "8 ms", "10 ms"],
+      "live": true,
+      "help": "The longest exposure of a picture. Shorter ones are sharper in motion and darker at dusk."
+    },
+    "anti_flicker": {
+      "type": "enum",
+      "label": "Anti-flicker",
+      "default": "Off",
+      "options": ["Off", "50 Hz", "60 Hz"],
+      "live": true,
+      "help": "Against stripes under lamps: the frequency of the mains."
+    },
+    "ev": {
+      "type": "enum",
+      "label": "Exposure (EV)",
+      "default": "0",
+      "options": ["-1.0", "-0.7", "-0.3", "0", "+0.3", "+0.7", "+1.0"],
+      "live": true,
+      "help": "Brighter or darker than the camera would choose. What its camera does not have is left out."
+    },
+    "white_balance": {
+      "type": "enum",
+      "label": "White balance",
+      "default": "Auto",
+      "options": ["Auto", "Temperature", "Lock current"],
+      "live": true,
+      "help": "Lock current keeps the colours as they are at that moment."
+    },
+    "wb_kelvin": {
+      "type": "int",
+      "label": "White balance temperature",
+      "default": 5500,
+      "min": 4000,
+      "max": 7000,
+      "step": 100,
+      "unit": " K",
+      "live": true,
+      "when": { "white_balance": "Temperature" }
+    },
+    "saturation": {
+      "type": "enum",
+      "label": "Saturation",
+      "default": "Auto",
+      "options": ["Auto", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"],
+      "live": true,
+      "help": "10 is the most."
+    },
+    "contrast": {
+      "type": "enum",
+      "label": "Contrast",
+      "default": "Auto",
+      "options": ["Auto", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"],
+      "live": true,
+      "help": "10 is the most."
+    },
+    "sharpness": {
+      "type": "enum",
+      "label": "Sharpness",
+      "default": "Auto",
+      "options": ["Auto", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"],
+      "live": true,
+      "help": "10 is the most."
+    },
+    "noise_reduction": {
+      "type": "enum",
+      "label": "Noise reduction (3D)",
+      "default": "Auto",
+      "options": ["Off", "Low", "Medium", "High", "Auto"],
+      "live": true,
+      "help": "High smears fast motion."
+    },
+    "rotate": {
+      "type": "enum",
+      "label": "Rotate",
+      "default": "Off",
+      "options": ["Off", "180 degrees"],
+      "live": true,
+      "help": "For a camera mounted upside down. The video stops for a moment when it is sent."
+    },
+    "scene": {
+      "type": "enum",
+      "label": "Scene",
+      "default": "Race",
+      "options": ["Race", "Standard"],
+      "live": true,
+      "help": "The P1 does not have this."
+    },
+    "focus": {
+      "type": "enum",
+      "label": "Focus mode",
+      "default": "Auto",
+      "options": ["Auto", "On", "Off"],
+      "live": true,
+      "help": "More of the bitrate for the middle of the picture."
     }
   },
   "menu": [
@@ -166,6 +309,22 @@
       "args": ["--pair"],
       "page_label": "Pair",
       "priority": 211
+    },
+    {
+      "label": "fpvOS air unit power",
+      "subtitle": "What the air unit may send with when armed",
+      "run": "channels",
+      "args": ["--power"],
+      "page_label": "Air unit power",
+      "priority": 212
+    },
+    {
+      "label": "fpvOS video mode",
+      "subtitle": "Size and rate of the air unit's picture",
+      "run": "channels",
+      "args": ["--video"],
+      "page_label": "Video mode",
+      "priority": 213
     }
   ],
   "home": {
