@@ -291,6 +291,7 @@ static void push_video_bytes(fpvos_rx *rx, const uint8_t *data, size_t len) {
 
 static void push_osd_bytes(fpvos_rx *rx, const uint8_t *data, size_t len) {
     if (!data || len == 0u) return;
+    if (rx->cfg.on_osd_bytes) rx->cfg.on_osd_bytes(data, len, rx->cfg.cb_ctx);
     const int fresh = ar8030_osd_push(&rx->osd, data, len);
     rx->stats.osd_screens = rx->osd.screen.count;
     rx->stats.air = rx->osd.air;

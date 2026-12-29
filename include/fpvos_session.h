@@ -140,6 +140,12 @@ void fpvos_setting_air_set(int32_t want[FPVOS_SETS]);
 int fpvos_unit_use(const uint8_t air[4], pid_t *writer);
 int fpvos_unit_done(const uint8_t air[4]);
 
+/* For the fpvOS UI (fpvos_ui.h): the page's text for `key` ("" if none), writing "key=value" pairs to the page (the writer's pid), and
+ * a list's file in the data directory */
+const char *fpvos_setting_text(const char *key, char *line, size_t cap);
+pid_t fpvos_setting_write(const char *const *pairs, int n);
+int fpvos_setting_file(const char *name, const char *text);
+
 int cmd_session(int argc, char **argv);
 
 #endif /* FPVOS_SESSION_H */

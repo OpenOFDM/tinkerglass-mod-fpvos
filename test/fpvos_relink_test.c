@@ -17,6 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "fpvos_ui.h"
 #include "fpvos_channels.h"
 #include "fpvos_hud.h"
 #include "fpvos_reply_loop.h"
@@ -244,6 +245,16 @@ static int join(int channel, int pair) {
     fflush(stdout);
     return code;
 }
+
+/* the fpvOS UI: off */
+void fpvos_ui_video_prepare(const char *data_dir) { (void)data_dir; }
+fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) { (void)cfg; return NULL; }
+void fpvos_ui_stop(fpvos_ui *ui) { (void)ui; }
+void fpvos_ui_osd(fpvos_ui *ui, const ar8030_osd_screen *screen) { (void)ui; (void)screen; }
+void fpvos_ui_air_bytes(fpvos_ui *ui, const uint8_t *data, size_t len) { (void)ui; (void)data; (void)len; }
+void fpvos_ui_picture(fpvos_ui *ui, const fpvos_lat_one *one, uint64_t shown_us, uint32_t lost) { (void)ui; (void)one; (void)shown_us; (void)lost; }
+int fpvos_ui_quiet(const fpvos_ui *ui, int tone) { (void)ui; (void)tone; return 0; }
+int fpvos_ui_gone(const fpvos_ui *ui) { (void)ui; return 1; }
 
 int main(void) {
     char p[128];

@@ -51,6 +51,9 @@
     "assets/fpvos_burst1.bin",
     "assets/fpvos_burst2.bin",
     "assets/fpvos_burst4.bin",
+    "assets/hud_*",
+    "assets/idle_bg.bin",
+    "assets/osd_fpvos.bin",
     "assets/icon.rgba",
     "assets/tile.rgba"
   ],
@@ -111,7 +114,8 @@
           "service/fpvos_join.c",
           "service/fpvos_session.c",
           "service/fpvos_osd_link.c",
-          "service/fpvos_hud.c"
+          "service/fpvos_hud.c",
+          "service/fpvos_ui*.c"
         ],
         "include": [
           "include",
@@ -119,7 +123,8 @@
         ],
         "libs": [
           "dl",
-          "m"
+          "m",
+          ":libz.a"
         ]
       }
     },
@@ -302,6 +307,13 @@
       "options": ["Auto", "On", "Off"],
       "live": true,
       "help": "More of the bitrate for the middle of the picture."
+    },
+    "hud_menu": {
+      "type": "enum",
+      "label": "HUD and menu",
+      "default": "Automatic",
+      "options": ["Automatic", "Reception HUD", "fpvOS"],
+      "help": "fpvOS: full HUD, button menu and Stats screen (never run on a Goggles 3). Automatic: fpvOS on the N3, the reception HUD on the Goggles 3. Read at session start."
     },
     "hud_side": {
       "type": "enum",

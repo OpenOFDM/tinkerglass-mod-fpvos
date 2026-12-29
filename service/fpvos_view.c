@@ -218,8 +218,7 @@ static int cmd_self_test(void) {
     return 0;
 }
 
-uint8_t *load_asset_file(const char *rel_name, size_t max_len, size_t *out_len) {
-    char paths[2][384];
+static int asset_paths(const char *rel_name, char paths[2][384]) {
     int npaths = 0;
 
     char exe[320];
@@ -237,6 +236,23 @@ uint8_t *load_asset_file(const char *rel_name, size_t max_len, size_t *out_len) 
         }
     }
     snprintf(paths[npaths++], sizeof paths[0], "%s/mods/fpvos/assets/%s", fpvos_current_dir(), rel_name);
+    return npaths;
+}
+
+int fpvos_asset_dir(const char *probe, char *out, size_t cap) {
+    char paths[2][384];
+    const int n = asset_paths(probe, paths);
+    for (int i = 0; i < n; i++) {
+        if (access(paths[i], R_OK) != 0) continue;
+        *strrchr(paths[i], '/') = 0;
+        return snprintf(out, cap, "%s", paths[i]) < (int)cap ? 0 : -1;
+    }
+    return -1;
+}
+
+uint8_t *load_asset_file(const char *rel_name, size_t max_len, size_t *out_len) {
+    char paths[2][384];
+    const int npaths = asset_paths(rel_name, paths);
 
     for (int i = 0; i < npaths; i++) {
         FILE *f = fopen(paths[i], "rb");

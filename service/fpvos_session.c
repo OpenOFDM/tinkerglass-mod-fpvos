@@ -165,6 +165,8 @@ static const char *setting(const char *key, char *line, size_t cap) {
     return found ? line + n + 1u : "";
 }
 
+const char *fpvos_setting_text(const char *key, char *line, size_t cap) { return setting(key, line, cap); }
+
 int fpvos_setting_width(void) {
     char line[128];
     const int mhz = fpvos_width_parse(setting(TG_FPVOS_WIDTH_KEY, line, sizeof line));
@@ -201,6 +203,8 @@ static int data_put(const char *name, const char *text) {
     (void)unlink(part);
     return -1;
 }
+
+int fpvos_setting_file(const char *name, const char *text) { return data_put(name, text); }
 
 /* The list `channels --power` keeps it in a file of its own. Without that: what an older version's setting says */
 int fpvos_setting_power(void) {
@@ -308,18 +312,17 @@ static int unit_put_away(const uint8_t air[4]) {
     return n < sizeof text ? data_put(name, text) : -1;
 }
 
+#define PAGE_PAIRS 64
+
 /* The page has one writer, which knows its lock: tinkerglass's own tgd. Between fork and exec there are only system calls: other threads may
  * hold any lock */
-static pid_t unit_write_page(const fpvos_unit *u) {
-    static char pairs[FPVOS_UNIT_KEYS][64];
+pid_t fpvos_setting_write(const char *const *pairs, int count) {
     extern char **environ;
     const char *tgd = getenv("FPVOS_TGD"); /* tests */
     if (!tgd || !*tgd) tgd = TG_PATHS_TGD;
-    char *argv[5 + FPVOS_UNIT_KEYS] = { (char *)"tgd", (char *)"config", (char *)"set", (char *)"fpvos" }, *envp[128];
-    for (size_t i = 0; i < FPVOS_UNIT_KEYS; i++) {
-        (void)fpvos_unit_pair(u, i, pairs[i], sizeof pairs[i]);
-        argv[4 + i] = pairs[i];
-    }
+    char *argv[5 + PAGE_PAIRS] = { (char *)"tgd", (char *)"config", (char *)"set", (char *)"fpvos" }, *envp[128];
+    if (count < 0 || count > PAGE_PAIRS) return -1;
+    for (int i = 0; i < count; i++) argv[4 + i] = (char *)pairs[i];
     int n = 0;
     for (char **e = environ; e && *e && n < 127; e++) if (strncmp(*e, "LD_PRELOAD=", 11) != 0) envp[n++] = *e;
     envp[n] = NULL;
@@ -331,6 +334,17 @@ static pid_t unit_write_page(const fpvos_unit *u) {
         _exit(127);
     }
     return pid;
+}
+
+static pid_t unit_write_page(const fpvos_unit *u) {
+    static char pairs[FPVOS_UNIT_KEYS][64];
+    const char *list[FPVOS_UNIT_KEYS];
+    _Static_assert(FPVOS_UNIT_KEYS <= PAGE_PAIRS, "the unit's settings fit one write");
+    for (size_t i = 0; i < FPVOS_UNIT_KEYS; i++) {
+        (void)fpvos_unit_pair(u, i, pairs[i], sizeof pairs[i]);
+        list[i] = pairs[i];
+    }
+    return fpvos_setting_write(list, FPVOS_UNIT_KEYS);
 }
 
 static int unit_mark(const fpvos_unit_mark *m) {
@@ -462,6 +476,18 @@ static const char *end_text(int code) {
     }
 }
 
+/* The fpvOS UI's bind button: the receiver ended to pair, or to stop pairing */
+static void pair_asked(int *pair) {
+    char path[320];
+    if (fpvos_run_file(path, sizeof path, TG_FPVOS_PAIR_FILE) != 0) return;
+    FILE *f = fopen(path, "re");
+    if (!f) return;
+    const int c = fgetc(f);
+    fclose(f);
+    (void)unlink(path);
+    if (c == '0' || c == '1') *pair = c == '1';
+}
+
 int cmd_session(int argc, char **argv) {
     int pair = argc > 2 && !strcmp(argv[2], "--pair");
     const char *why = NULL, *assets = getenv("TG_DATA_DIR");
@@ -511,6 +537,8 @@ int cmd_session(int argc, char **argv) {
         again = fpvos_session_again(&policy, code, mono_ms() - t0);
         detail = end_text(code);
         pair = fpvos_session_pairs(pair, code);
+        pair_asked(&pair);
+        (void)setenv("FPVOS_RESTARTED", "1", 1); /* no start-up tune again */
         if (code == FPVOS_END_NO_MODE) missing = mode; /* rather another picture than none */
         if (code == FPVOS_END_SETTING) memset(&missing, 0, sizeof missing); /* chosen anew: worth another try */
         printf("session: the receiver ended with %d: %s%s\n", code, code ? detail : "stopped", again ? ", again" : "");

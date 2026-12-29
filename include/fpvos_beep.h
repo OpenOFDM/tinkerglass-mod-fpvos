@@ -14,6 +14,7 @@
 #include "ar8030_osd.h"
 
 enum { FPVOS_TONE_NONE, FPVOS_TONE_REC_START, FPVOS_TONE_REC_STOP, FPVOS_TONE_REC_FAIL, FPVOS_TONE_PAIRED, FPVOS_TONE_LOW_BATT, FPVOS_TONE_CRIT_BATT,
+       FPVOS_TONE_STARTUP, FPVOS_TONE_CLICK, FPVOS_TONE_PAIRING, /* the fpvOS UI's (fpvos_ui.h) */
        FPVOS_TONES };
 
 typedef struct { uint16_t hz, duty, ms; } fpvos_note; /* duty, in percent, is the loudness; 0: a pause */
@@ -22,15 +23,22 @@ typedef struct { uint16_t hz, duty, ms; } fpvos_note; /* duty, in percent, is th
 #define FPVOS_BEEP_OFF(t) { 0, 0, (t) }
 #define FPVOS_BEEP_THREE  { FPVOS_BEEP_ON(200), FPVOS_BEEP_OFF(100), FPVOS_BEEP_ON(200), FPVOS_BEEP_OFF(100), FPVOS_BEEP_ON(200) }
 
+#define FPVOS_BEEP_PAIRING_US 530000u /* the waiting beep comes this often */
+
 /* The notes of `tone`, up to one of 0 ms */
 static inline const fpvos_note *fpvos_tone_notes(int tone) {
-    static const fpvos_note notes[FPVOS_TONES][6] = {
+    static const fpvos_note notes[FPVOS_TONES][12] = {
         [FPVOS_TONE_REC_START] = { FPVOS_BEEP_ON(150) },
         [FPVOS_TONE_REC_STOP] = { FPVOS_BEEP_ON(150), FPVOS_BEEP_OFF(120), FPVOS_BEEP_ON(150) },
         [FPVOS_TONE_REC_FAIL] = FPVOS_BEEP_THREE,
         [FPVOS_TONE_PAIRED] = { FPVOS_BEEP_ON(1500) },
         [FPVOS_TONE_LOW_BATT] = { FPVOS_BEEP_ON(200) },
         [FPVOS_TONE_CRIT_BATT] = FPVOS_BEEP_THREE,
+        /* rises: -12, -12, -9, -5, -2 and 0 semitones from the buzzer's pitch */
+        [FPVOS_TONE_STARTUP] = { { 1365, 7, 40 }, FPVOS_BEEP_OFF(70), { 1365, 7, 40 }, FPVOS_BEEP_OFF(180), { 1623, 7, 55 }, FPVOS_BEEP_OFF(20),
+                                 { 2045, 7, 55 }, FPVOS_BEEP_OFF(20), { 2432, 7, 55 }, FPVOS_BEEP_OFF(40), { 2730, 7, 300 } },
+        [FPVOS_TONE_CLICK] = { { 2730, 4, 12 } },
+        [FPVOS_TONE_PAIRING] = { FPVOS_BEEP_ON(100) },
     };
     return notes[tone > FPVOS_TONE_NONE && tone < FPVOS_TONES ? tone : FPVOS_TONE_NONE];
 }
