@@ -12,8 +12,9 @@ digital FPV links directly on the goggles' **Sparrow2 (C5) CEVA-XC DSP**.
 > The mod needs no files besides itself: every table is in the source, and pairing
 > writes the one file it keeps. See [docs/status.md](docs/status.md).
 
-**Goggles N3 (`zv300`, firmware `01.00.0900`):** the package builds, but only receives: transmit is off, so there is no
-pairing and no video on it yet. See [docs/n3.md](docs/n3.md).
+**Goggles N3 (`zv300`, firmware `01.00.0900`): experimental, and this build has never run on one.** It transmits, with a
+power nobody has measured: a wrong value or an open port can damage an amplifier for good. Have an antenna on every
+port before you power the goggles. See [docs/n3.md](docs/n3.md).
 
 ## Architecture at a glance
 

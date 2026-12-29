@@ -79,26 +79,25 @@ static uint32_t g_tx_fault; /* N3: the amplifiers' pins did not come back. Nothi
 static uint32_t g_tx_inited;
 
 /* Stock-faithful TX power, live SCP thermal, duty-cycle, and TXDFE IQMC/DC state (.bss). */
+static uint32_t                    g_tx_pwr_solved;
+static struct fpvos_tx_pwr_solution g_tx_sol;
+static struct fpvos_tx_cal         g_tx_cal[2]; /* [0]=lane 2 (Ch0), [1]=lane 3 (Ch1) */
+static struct fpvos_tx_duty        g_tx_duty;
+
+#if !defined(S2_BOARD_N3) /* the solver's */
 static uint32_t                    g_tx_blobs_mask;
 static uint32_t                    g_tx_blobs_crc;
 static uint32_t                    g_tx_region_id;
 static int32_t                     g_tx_user_cap_hdb;
-static uint32_t                    g_tx_pwr_solved;
-static struct fpvos_tx_pwr_solution g_tx_sol;
 static struct fpvos_tx_temps       g_tx_temps;
 static uint8_t                     g_tx_hot;     /* fpvos_tx_temps_hold() */
-static struct fpvos_tx_cal         g_tx_cal[2]; /* [0]=lane 2 (Ch0), [1]=lane 3 (Ch1) */
-static struct fpvos_tx_duty        g_tx_duty;
 static uint32_t                    g_tx_duty_rejects;
 static uint8_t                     g_tx_lpf_cap;
 static uint8_t                     g_tx_lb_fem_b1;
-
-#if !defined(S2_BOARD_N3) /* the solver's */
 static struct fpvos_tx_pwr_query   g_tx_query;
 static uint8_t                     g_tx_held;    /* the thermal monitor has TX off */
 static uint32_t                    g_tx_thermal_ms;
 static uint32_t                    g_tx_lpf_mult;
-#endif
 
 static void tx_read_scp_temps(void)
 {
@@ -150,7 +149,6 @@ static void tx_publish_tlm(volatile struct fpvos_l1c_tx_tlm *tlm)
     cm7_dsb();
 }
 
-#if !defined(S2_BOARD_N3)
 static uint32_t tx_lpf_mult_from_sel(uint32_t sel)
 {
     switch (sel & 7u) {

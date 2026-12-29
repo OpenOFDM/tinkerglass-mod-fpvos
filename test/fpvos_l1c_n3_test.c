@@ -3,7 +3,7 @@
  * registers, for both boards. Modelled on OpenOFDM's test/n3_l1c_test.c (MIT).
  *
  *   cc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -Iinclude -DS2_BOARD_N3 test/fpvos_l1c_n3_test.c -o t && ./t
- *   the first again with -DN3_TX_LIVE, for the transmit driver the shipped N3 image leaves out
+ *   the first again with -DN3_TX_LIVE, for the transmit driver, which an N3 image that only receives leaves out
  *   cc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -Iinclude test/fpvos_l1c_n3_test.c -o t && ./t
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later

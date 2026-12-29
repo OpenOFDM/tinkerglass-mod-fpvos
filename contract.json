@@ -152,7 +152,7 @@
     "txdfe_irq_sts_mmio": 1376256028,
     "rfic_tx_5g_spi_port": 1,
     "rfic_rx_5g_spi_port": { "zv902": 0, "zv300": 1 },
-    "tx_live": { "zv902": 1, "zv300": 0 },
+    "tx_live": { "zv902": 1, "zv300": 1 },
     "fem_5g_tx": { "zv902": 87, "zv300": 20 },
     "fem_5g_rx": 75,
     "txdfe_5g_lane": { "zv902": 2, "zv300": 0 },

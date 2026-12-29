@@ -11,7 +11,7 @@ recorded ones.
 
 How it works: [architecture.md](architecture.md).
 
-**Goggles N3:** this file is about the Goggles 3. The N3 package only receives and has not run on an N3: [n3.md](n3.md).
+**Goggles N3:** this file is about the Goggles 3. The N3 package is experimental and has not run on an N3: [n3.md](n3.md).
 
 ## Running it
 

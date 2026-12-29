@@ -4,7 +4,7 @@
  * the radio is touched, and DJI's own radio left alone on USB. Nothing here opens a device: the paths are in a temporary directory and the Android calls are
  * stand-ins.
  *
- *   as the N3 image is shipped, again with -DN3_TX_LIVE (transmit on), and with -DGOGGLES3 for the other goggles
+ *   as an N3 image that only receives, again with -DN3_TX_LIVE (transmit on, as it is shipped), and with -DGOGGLES3 for the other goggles
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
