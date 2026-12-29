@@ -23,6 +23,7 @@ typedef struct fpvos_ui fpvos_ui;
 /* What the receiver knows of the link, as the UI asks for it some times a second */
 typedef struct {
     int      linked, pairing, can_send;
+    int      strips_failed; /* a number of strips that is not tried again, 0: none */
     int      quality;       /* 0..100 */
     int      kbps, fps;     /* of the video, over the last second */
     int      latency_ms;    /* -1: not known */

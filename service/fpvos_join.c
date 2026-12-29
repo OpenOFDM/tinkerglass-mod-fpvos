@@ -280,6 +280,7 @@ typedef struct {
     int              strips_next, strips_step; /* another number is chosen: seconds since then, 0: none */
     int              strips_try;    /* 1: the note that a try is on is there, 2: it went well. The decoder thread's, then the end's */
     int              strips_bad;    /* the note has to stay */
+    int              strips_failed; /* atomic, for the menu: this many ended badly and are not tried again, 0: none */
     fpvos_strips_gate gate;         /* the decode thread's; kind also read __atomic */
     int              gate_anew;     /* __atomic: the strips stopped coming */
     int              strips_most;   /* __atomic: what the air unit can, 0: it says it has none, -1: it has said nothing yet */
@@ -1106,6 +1107,7 @@ static void join_video_again(join_ctx *c, const char *why, int end, int told) {
     else if (c->session) c->mode = set;
     c->strips = strips;
     c->strips_use = c->mode.width && !tried ? strips : 1;
+    __atomic_store_n(&c->strips_failed, tried ? strips : 0, __ATOMIC_RELAXED);
     c->strips_step = 0;
     c->strips_asked_us = 0u;
     memset(&c->gate, 0, sizeof c->gate);
@@ -2096,6 +2098,7 @@ static void join_ui_sample(fpvos_ui_link *l, void *ctx) {
     l->linked = __atomic_load_n(&c->ui_linked, __ATOMIC_RELAXED);
     l->can_send = l->linked;
     l->pairing = __atomic_load_n(&c->pairing, __ATOMIC_RELAXED);
+    l->strips_failed = __atomic_load_n(&c->strips_failed, __ATOMIC_RELAXED);
     l->quality = __atomic_load_n(&c->hud_quality, __ATOMIC_RELAXED);
     l->kbps = __atomic_load_n(&c->ui_kbps, __ATOMIC_RELAXED);
     if (c->vout && now - c->ui_shown_us >= 1000000u) {
@@ -2904,6 +2907,7 @@ int cmd_join(int argc, char **argv) {
     c->no_mode = c->session && !c->mode.width;
     if (c->session && fpvos_strips_tried(c->strips)) {
         c->strips_use = 1;
+        c->strips_failed = c->strips;
         printf("join: strips: %d did not end well before: whole pictures until another number is chosen\n", c->strips);
     }
     c->data = assets;

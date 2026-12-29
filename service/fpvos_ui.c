@@ -481,6 +481,7 @@ static fpvos_ui_menu_world ui_world(const fpvos_ui *ui, uint64_t now) {
     const uint64_t window = now - ui->pairing_since;
     const fpvos_ui_menu_world w = {
         .linked = l->linked, .can_send = l->can_send, .binding = binding,
+        .strips_failed = l->strips_failed,
         .bind_s = binding && window < FPVOS_BIND_WINDOW_US ? (int)((FPVOS_BIND_WINDOW_US - window) / 1000000u) : 0,
         .bind_state = binding ? FPVOS_BIND_RUNNING : ui->bound_at && now - ui->bound_at < FPVOS_BIND_RESULT_US ? FPVOS_BIND_OK : FPVOS_BIND_IDLE,
         /* the flight controller's word; without one, full power with low-until-armed set */
