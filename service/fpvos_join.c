@@ -21,6 +21,7 @@
 #include "fpvos_tx_cal.h"
 #include "fpvos_tx_pwr.h"
 #include "fpvos_tx_sched.h"
+#include "fpvos_tx_tpc.h"
 #include "ar8030_burst.h"
 #include "ar8030_tx.h"
 #include "fpvos_ground.h"
@@ -124,6 +125,12 @@ typedef struct {
     int              use_bins;
     uint32_t         gain_ant, gain_down, gain_bench, gain_tlm[4], comb_tlm, comb_tlm2, comb_excl;
     int              comb_ants;  /* 1 (--no-both), 2, or 4 (--quad) */
+    int              tpc_auto;   /* 1 = AP closed-loop TPC (--tx-power=auto), 0 = fixed */
+    int8_t           tpc_min_hdb, tpc_cap_hdb, tpc_start_hdb;
+    uint8_t          tx_ant;     /* active 5.8 GHz TX antenna (0 or 2) */
+    uint8_t          say_tx_step;/* 0..4: TX_MIN, TX_CAP, TX_START, TX_MODE sent to AP */
+    uint32_t         tx_tlm_w[4]; /* live L1C solved_word0/1, temps_word, flags from duplex slots */
+    uint32_t         tpc_report, tpc_was; /* FPVOS_TPC_REPORT from AP (atomic / last logged) */
     pthread_mutex_t  au_mu;
     pthread_cond_t   au_cv;
     pthread_mutex_t  rx_mu;         /* guards rx (push_slot vs rhythm/stat reads) */
@@ -1412,6 +1419,7 @@ static int join_fiq_cb(const uint8_t *slot, void *ctx) {
     memcpy(&c->comb_tlm, slot + S2_FIQ_COMB_OFF, sizeof c->comb_tlm);
     memcpy(&c->comb_tlm2, slot + S2_FIQ_COMB2_OFF, sizeof c->comb_tlm2);
     memcpy(&c->comb_excl, slot + S2_FIQ_COMB_EXCL_OFF, sizeof c->comb_excl);
+    memcpy(c->tx_tlm_w, slot + S2_FIQ_TXPWR0_OFF, sizeof c->tx_tlm_w);
     c->on_air = (uint8_t)fpvos_hop_channel(c->comb_excl >> 8 & 0xffffu);
     __atomic_store_n(&c->hops, c->comb_excl >> 24, __ATOMIC_RELAXED);
     c->comb_excl &= 15u;
@@ -1420,6 +1428,8 @@ static int join_fiq_cb(const uint8_t *slot, void *ctx) {
     uint32_t len;
     memcpy(&len, slot + 28u, 4u);
     uint32_t say;
+    memcpy(&say, slot + S2_FIQ_TPC_OFF, sizeof say);
+    __atomic_store_n(&c->tpc_report, say, __ATOMIC_RELAXED);
     memcpy(&say, slot + S2_FIQ_SAY_OFF, sizeof say);
     c->say_done = say & 0xffffu;
     __atomic_store_n(&c->falls, (uint8_t)(say >> 24), __ATOMIC_RELAXED);
@@ -1601,9 +1611,20 @@ static int join_say_next(join_ctx *c, uint64_t now) {
             c->say_most = c->air_most;
             join_say_order(c, FPVOS_SAY_AIR_MOST, (uint32_t)c->say_most);
             return 1;
-        } else if (c->say_most && c->air_said != c->say_said) {
+        } else if (c->air_said != c->say_said) {
             c->say_said = c->air_said;
             join_say_order(c, FPVOS_SAY_AIR_SAID, c->say_said & 0xffu);
+            return 1;
+        } else if (c->live_tx && c->tpc_auto && c->say_tx_step < 4u) {
+            static const uint32_t k_tx_kind[4] = {
+                FPVOS_SAY_TX_MIN, FPVOS_SAY_TX_CAP, FPVOS_SAY_TX_START, FPVOS_SAY_TX_MODE
+            };
+            const uint32_t vals[4] = {
+                (uint8_t)c->tpc_min_hdb, (uint8_t)c->tpc_cap_hdb, (uint8_t)c->tpc_start_hdb,
+                1u | (((uint32_t)c->tx_ant & 3u) << 1)
+            };
+            const uint32_t s = c->say_tx_step++;
+            join_say_order(c, k_tx_kind[s], vals[s]);
             return 1;
         } else {
             return 0;
@@ -1856,7 +1877,7 @@ static void join_fill_args(int argc, char **argv, int *ok, const char **assets, 
         else if (!strcmp(a, "--no-rx-mute")) fe->rx_mute = 0u; /* ant 0/1 */
         else if (i == 2 && !strcmp(a, "--session")) { /* handled by cmd_join */ }
         else if (!strcmp(a, "--free-run") || !strcmp(a, "--no-seek") || !strcmp(a, "--no-both") || !strncmp(a, "--width=", 8) || !strncmp(a, "--video=", 8) || !strcmp(a, "--free-panel") ||
-                 !strcmp(a, "--quad") || !strncmp(a, "--region=", 9) || !strncmp(a, "--tx-power=", 11) || !strncmp(a, "--tx-cap=", 9) || !strncmp(a, "--air-power=", 12) ||
+                 !strcmp(a, "--quad") || !strncmp(a, "--region=", 9) || !strncmp(a, "--tx-power=", 11) || !strncmp(a, "--tx-min=", 9) || !strncmp(a, "--tx-cap=", 9) || !strncmp(a, "--air-power=", 12) ||
                  !strncmp(a, "--tx-rms=", 9) || !strcmp(a, "--no-tx-cal")) { /* handled by cmd_join */ }
         else {
             fprintf(stderr, "join: unknown option %s\n", a);
@@ -2237,6 +2258,22 @@ static void *join_ctl_worker(void *arg) {
             }
         }
 
+        if (c->live_tx && c->tpc_auto) {
+            const uint32_t tr = __atomic_load_n(&c->tpc_report, __ATOMIC_RELAXED);
+            if (tr && (((tr >> 12) & 0xffu) != ((c->tpc_was >> 12) & 0xffu))) {
+                const int32_t prev_hdb = c->tpc_was ? (int32_t)(int8_t)(c->tpc_was & 0xffu) : (int32_t)c->tpc_start_hdb;
+                const int32_t cur_hdb  = (int32_t)(int8_t)(tr & 0xffu);
+                const uint32_t why     = (tr >> 8) & 15u;
+                const uint32_t pl_db   = (tr >> 20) & 0xffu;
+                const uint32_t lrep    = (tr >> 28) & 15u;
+                printf("join: tpc: %+.1f -> %+.1f dBm (why=%s pl=%udB lost_rep=%u)\n",
+                       0.5 * prev_hdb, 0.5 * cur_hdb, fpvos_tpc_reason_str((enum fpvos_tpc_reason)why),
+                       pl_db, lrep);
+                fflush(stdout);
+                c->tpc_was = tr;
+            }
+        }
+
         if (now - t_status >= 1000000u) {
             t_status = now;
             fpvos_rx_stats st;
@@ -2342,8 +2379,15 @@ static void *join_ctl_worker(void *arg) {
                 snprintf(sstr, sizeof sstr, "%u/%u",
                          (c->comb_tlm & 0xffffu) * 100u >> 15, (c->comb_tlm >> 16) * 100u >> 15);
             }
+            char txstr[72] = "";
+            if (c->live_tx && c->tx_tlm_w[0]) {
+                snprintf(txstr, sizeof txstr, " tx=%+.1fdBm(i%u/0x%02x) PA=%d/%dC",
+                         0.5 * (int8_t)((c->tx_tlm_w[1] >> 8) & 0xffu),
+                         c->tx_tlm_w[0] & 0xffu, (c->tx_tlm_w[0] >> 8) & 0xffu,
+                         (int8_t)(c->tx_tlm_w[2] & 0xffu), (int8_t)((c->tx_tlm_w[2] >> 8) & 0xffu));
+            }
             printf("join: t=%3llus %s seq=%u | fire=%u miss=%u late=%u wd=%u wait=%u slots=%u/%u | "
-                   "ul=%.1f au=%u bcn=%u peer=%08x mac=%u %s T=%.2fus rms=%.2fus ovf=%u logins=%u bursts=%llu/%llu miss=%llu vbytes=%llu shown=%u vdrop=%u verr=%u peak=%.0f gain=%s sum=%s bad=%llu/%llu,%llu/%llu,%llu/%llu,%llu/%llu,%llu/%llu passes=%.1f base=%llu/%llu,%llu/%llu gaps=%llu late=%llu again=%llu mended=%llu bins=%llu words=%llu/%llu track=%u%s link=%dkbps/%d%% ask=%u falls=%u air=%s ch=%d/%u\n",
+                   "ul=%.1f au=%u bcn=%u peer=%08x mac=%u %s T=%.2fus rms=%.2fus ovf=%u logins=%u bursts=%llu/%llu miss=%llu vbytes=%llu shown=%u vdrop=%u verr=%u peak=%.0f gain=%s sum=%s bad=%llu/%llu,%llu/%llu,%llu/%llu,%llu/%llu,%llu/%llu passes=%.1f base=%llu/%llu,%llu/%llu gaps=%llu late=%llu again=%llu mended=%llu bins=%llu words=%llu/%llu track=%u%s link=%dkbps/%d%% ask=%u falls=%u air=%s ch=%d/%u%s\n",
                    (unsigned long long)((now - k->t0) / 1000000u), login ? "LOGIN" : "LINK",
                    t.consume_seq, t.fires, t.misses, t.late, t.wd_trips, t.last_wait,
                    t.slot_state[0], t.slot_state[1], c->ul_meas_us, aus, c->beacons, c->ap_peer, c->mac_pkts,
@@ -2363,7 +2407,7 @@ static void *join_ctl_worker(void *arg) {
                    (unsigned long long)st.mac_missing, (unsigned long long)st.mac_late, (unsigned long long)st.mac_resent, (unsigned long long)st.mac_mended,
                    (unsigned long long)st.slots_bins, (unsigned long long)st.slots_words, (unsigned long long)st.slots_ok,
                    c->track & ~S2_FIQ_TRACK_REPLIES, c->track & S2_FIQ_TRACK_REPLIES ? "+replies" : "",
-                   kbps, quality, c->rate.requests, k->falls, astr, fpvos_ch_mhz(c->channel), __atomic_load_n(&c->hops, __ATOMIC_RELAXED));
+                   kbps, quality, c->rate.requests, k->falls, astr, fpvos_ch_mhz(c->channel), __atomic_load_n(&c->hops, __ATOMIC_RELAXED), txstr);
             join_latency_status(c);
             if (st.slots_wide) {
                 uint32_t h[16];
@@ -2463,8 +2507,9 @@ static int join_elsewhere(join_ctx *c, uint32_t sel, int *err, uint32_t *slots) 
 int cmd_join(int argc, char **argv) {
     const char *assets = NULL;
     const char *reg_str = "auto";
-    int bind = 0, live = 0, ok = 1, do_tx_cal = 1;
+    int bind = 0, live = 0, ok = 1, do_tx_cal = 1, tx_pwr_auto = 1;
     double tx_pwr_dbm = 0.5 * (double)TG_S2DSP_TX_PWR_DEFAULT_CAP_HDB;
+    double tx_min_dbm = 0.5 * (double)FPVOS_TPC_MIN_HDB;
     double tx_cap_dbm = 0.5 * (double)TG_S2DSP_TX_PWR_MAX_CAP_HDB;
     uint8_t ch = (uint8_t)TG_FPVOS_OPEN8030_DEFAULT_CHANNEL;
     uint8_t gain = AR8030_S2_TX_GAIN_SAFE_MAX;
@@ -2512,7 +2557,15 @@ int cmd_join(int argc, char **argv) {
         else if (!strcmp(argv[i], "--no-both")) comb_ants = 1;
         else if (!strcmp(argv[i], "--quad")) comb_ants = 4;
         else if (!strncmp(argv[i], "--region=", 9)) reg_str = argv[i] + 9;
-        else if (!strncmp(argv[i], "--tx-power=", 11)) tx_pwr_dbm = atof(argv[i] + 11);
+        else if (!strncmp(argv[i], "--tx-power=", 11)) {
+            if (!strcmp(argv[i] + 11, "auto")) {
+                tx_pwr_auto = 1;
+            } else {
+                tx_pwr_auto = 0;
+                tx_pwr_dbm = atof(argv[i] + 11);
+            }
+        }
+        else if (!strncmp(argv[i], "--tx-min=", 9)) tx_min_dbm = atof(argv[i] + 9);
         else if (!strncmp(argv[i], "--tx-cap=", 9)) tx_cap_dbm = atof(argv[i] + 9);
         else if (!strncmp(argv[i], "--tx-rms=", 9)) {
             float rms = (float)atof(argv[i] + 9);
@@ -2600,7 +2653,7 @@ int cmd_join(int argc, char **argv) {
         fprintf(stderr, "usage: fpvos_view join --assets=DIR [--live-tx] [--bind] [--channel=N] [--seconds=N]\n"
                         "         [--mcs=-1|0|3|5|6|8|10|auto[:MAX]] [--width=5|10|20|40|auto:MAX] [--video=1280x720@90 [--free-panel]]\n"
                         "         [--ant=0..3|auto] [--no-both|--quad] [--no-seek] [--no-rx-mute] [--rx-off]\n"
-                        "         [--tx-gain=0x00..0x15] [--tx-power=DBM] [--tx-cap=DBM] [--air-power=13..26] [--region=auto|ce|fcc|0..14]\n"
+                        "         [--tx-gain=0x00..0x15] [--tx-power=auto|DBM] [--tx-min=DBM] [--tx-cap=DBM] [--air-power=13..26] [--region=auto|ce|fcc|0..14]\n"
                         "         [--tx-rms=LSB] [--no-tx-cal] [--fem2=TX:RX] [--ul-us=US] [--latency=TICKS]\n"
                         "         [--carrier-hz=HZ] [--slots=A,B] [--free-run]\n");
         free(c);
@@ -2693,21 +2746,30 @@ int cmd_join(int argc, char **argv) {
             }
             if (tuned) {
                 uint8_t tx_ant = (fe.fem_bank2_en && fe.fem_bank2_tx == 0x01u) ? 2u : 0u;
-                int32_t req_hdb = (int32_t)llround(tx_pwr_dbm * 2.0);
-                if (req_hdb < -20) req_hdb = -20;
-                if (req_hdb > 62) req_hdb = 62;
+                c->tx_ant   = tx_ant;
+                c->tpc_auto = tx_pwr_auto;
+                int32_t start_hdb = fpvos_tpc_clamp((int32_t)llround(tx_pwr_dbm * 2.0), FPVOS_TX_MIN_PWR_HDB, cap_hdb);
+                int32_t min_hdb   = fpvos_tpc_clamp((int32_t)llround(tx_min_dbm * 2.0), FPVOS_TX_MIN_PWR_HDB, cap_hdb);
+                c->tpc_min_hdb   = (int8_t)min_hdb;
+                c->tpc_cap_hdb   = (int8_t)cap_hdb;
+                c->tpc_start_hdb = (int8_t)start_hdb;
                 if (s2_bridge_tx_pwr_set(open8030_channel_freq_khz(ch), tx_ant, 2u, 0u, 0u,
-                                         (int8_t)req_hdb, 0u, 0, &tx_tlm, 2000) != 0 ||
+                                         c->tpc_start_hdb, 0u, 0, &tx_tlm, 2000) != 0 ||
                     tx_tlm.reject_mask != 0u) {
                     char rbuf[128];
                     fpvos_tx_fmt_reject(tx_tlm.reject_mask, rbuf, sizeof rbuf);
                     fprintf(stderr, "join: refusing --live-tx: stock TX power solver rejected (%s)\n", rbuf);
                     tuned = 0;
                 } else {
-                    printf("join: TX power solved region=%u(%s) ant=%u req=%+.1fdBm cap=%+.1fdBm -> "
+                    int32_t reg_cap = (int8_t)(tx_tlm.solved_word1 & 0xffu);
+                    if (reg_cap > FPVOS_TX_MIN_PWR_HDB && reg_cap < c->tpc_start_hdb) {
+                        c->tpc_start_hdb = (int8_t)reg_cap;
+                    }
+                    printf("join: TX power solved (%s) region=%u(%s) ant=%u req=%+.1fdBm cap=%+.1fdBm -> "
                            "regcap=%+.1fdBm eff=%+.1fdBm idx=%u rfic=0x%02x dig=0x%02x PA=%d/%dC Die=%.1fC\n",
-                           reg_blk, reg_cc, tx_ant, 0.5 * req_hdb, 0.5 * cap_hdb,
-                           0.5 * (int8_t)(tx_tlm.solved_word1 & 0xffu),
+                           c->tpc_auto ? "AP TPC auto" : "fixed",
+                           reg_blk, reg_cc, tx_ant, 0.5 * c->tpc_start_hdb, 0.5 * cap_hdb,
+                           0.5 * reg_cap,
                            0.5 * (int8_t)((tx_tlm.solved_word1 >> 8) & 0xffu),
                            tx_tlm.solved_word0 & 0xffu, (tx_tlm.solved_word0 >> 8) & 0xffu,
                            (tx_tlm.solved_word0 >> 16) & 0xffu,
@@ -2923,6 +2985,9 @@ int cmd_join(int argc, char **argv) {
         c->say_no = c->say_done = 0u; /* the bridge begins anew, but keeps the messages */
         c->say_step = c->say_step == SAY_NEWS ? SAY_GO : SAY_STOP;
         c->say_policy = c->say_key = c->say_widths = c->say_most = c->say_fixed = -1;
+        c->say_said = 0u;
+        c->say_tx_step = 0u;
+        c->tpc_was = 0u;
         c->track = 0u;
         pthread_mutex_lock(&c->q_mu);
         c->rxq_live = 1;
