@@ -1,6 +1,9 @@
 /* What is chosen, and how the link gets there.
  *   cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen test/fpvos_channels_test.c -o /tmp/fpvos_channels_test
  * SPDX-License-Identifier: AGPL-3.0-or-later */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <assert.h>
 #include <unistd.h>
 

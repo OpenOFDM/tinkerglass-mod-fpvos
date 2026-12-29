@@ -1286,6 +1286,8 @@ static const uint16_t k_fpvos_cp_says20_idx[32] = {
     1359, 1361, 1405, 1409, 1430, 1434, 1461, 1469, 1479, 1486, 1495, 1620, 1628, 1644, 1680, 1710,
 };
 
+typedef uint32_t __attribute__((may_alias)) fpvos_cp_word; /* two int16 read as one word */
+
 /* Which of the two symbols 0 is it? `first` has symbol 0 at the anchors by the signs `is`. By the right ones an anchor and the next one turn alike all over
  * the band, whatever the channel; by the wrong ones, or without a burst, they do not. Takes the other ones only if they clearly fit, and turns `first`
  * and `sum` over for them. Only after a burst that was not surely the air unit's: the data's symbols come as fast as they are taken, so what the header
@@ -1303,7 +1305,7 @@ static inline uint32_t fpvos_cp_pick_signs(const struct fpvos_cp_mrc_state *st, 
         const int turns = s[j] != o[j], k = turns != turned;
         int32_t r = 0, q = 0, p = 0;
         for (uint32_t a = 0u; a < 4u; a++) {
-            const uint32_t v = *(const uint32_t *)(const void *)&first[a][j];
+            const uint32_t v = *(const fpvos_cp_word *)(const void *)&first[a][j];
             r += fpvos_cp_smuad(was[a], v) >> 10;
             q += fpvos_cp_smusdx(was[a], v) >> 10;
             p += fpvos_cp_smuad(v, v) >> 10;
@@ -1319,9 +1321,9 @@ static inline uint32_t fpvos_cp_pick_signs(const struct fpvos_cp_mrc_state *st, 
         for (uint32_t i = 0u; i < n; i += stp) {
             const uint32_t j = i + (i >= half ? 1u : 0u);
             if (s[j] == o[j]) continue;
-            uint32_t *f = (uint32_t *)(void *)&first[a][j];
+            fpvos_cp_word *f = (fpvos_cp_word *)(void *)&first[a][j];
             *f = fpvos_cp_qsub16(0u, *f);
-            *(uint32_t *)(void *)&sum[a][j] = *f;
+            *(fpvos_cp_word *)(void *)&sum[a][j] = *f;
         }
     }
     return is ^ 1u;
