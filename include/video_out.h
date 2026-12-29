@@ -14,6 +14,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "fpvos_layers.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -33,8 +35,29 @@ typedef struct fpvos_video_out fpvos_video_out;
  * Returns NULL on failure (e.g. non-goggles host or display unavailable). */
 fpvos_video_out *fpvos_video_open(int codec, int width, int height, int hide_gui, int strips);
 
-/* Show DJI's UI over the picture (it draws the OSD), or hide it again as after opening. One thread only. */
-void fpvos_video_show_ui(fpvos_video_out *v, int show);
+/* What a HUD of our own needs beyond the picture. None of it changes anything until it is called.
+ *
+ * "Picture Size": pictures of decoders opened from now on are this many percent of the panel's. */
+void fpvos_video_picture_size(int percent);
+/* Before fpvos_video_open(): fpvos_video_slot() is going to be used */
+void fpvos_video_with_box(int wanted);
+
+/* DJI's UI over the picture: hidden (no button reaches it), shown, or unseen: invisible, but with the buttons the lease
+ * does not keep, so that down still opens its quick bar. */
+enum { FPVOS_UI_HIDDEN, FPVOS_UI_SHOWN, FPVOS_UI_UNSEEN };
+void fpvos_video_show_ui(fpvos_video_out *v, int ui);
+
+/* The buttons the lease keeps from DJI's UI: none; OK (which opens the menu), back and up; or all six for an open menu, which
+ * also hides the UI. */
+enum { FPVOS_KEYS_NONE, FPVOS_KEYS_OK, FPVOS_KEYS_MENU };
+void fpvos_video_claim_keys(fpvos_video_out *v, int keys);
+
+/* A panel-sized layer over the video, under DJI's UI: open it once, then give it whole pictures of 1920x1080 pixels,
+ * 0xAARRGGBB with straight alpha, a few a second at most. -1: not available. One thread only. */
+int fpvos_video_overlay_open(fpvos_video_out *v);
+int fpvos_video_overlay_show(fpvos_video_out *v, const uint32_t *argb);
+/* The same, where argb differs from the picture given last only within `dirty`: only that is copied. */
+int fpvos_video_overlay_show_dirty(fpvos_video_out *v, const uint32_t *argb, const fpvos_ink *dirty);
 
 /* Submit one Annex-B Access Unit (H.265/H.264 NAL units with 00 00 00 01). */
 int fpvos_video_submit_au(fpvos_video_out *v, const uint8_t *au, size_t len, uint64_t pts_us);
@@ -73,6 +96,14 @@ void fpvos_video_lead_camera(fpvos_video_out *v, double fastest_hz);
 /* What to tell the air unit's camera: a frame in us x 256 (0: let go) and the low half of a capture time. Returns the number of this request, a new
  * one when there is something to say */
 uint32_t fpvos_video_lead(fpvos_video_out *v, uint32_t *period_q8, uint32_t *anchor);
+/* The camera's pictures and the screen's refreshes a second, and over how many seconds they were counted. 0: not yet */
+void fpvos_video_rates(fpvos_video_out *v, double *camera_hz, double *camera_s, double *screen_hz, double *screen_s);
+/* The picture in a box of the panel instead of its usual place: every picture scaled into FPVOS_SLOT_W x FPVOS_SLOT_H
+ * at x, y (even) by the goggles' 2D engine, at the camera's rate. on 0: back to the usual place. Returns 0 while the
+ * engine cannot do it. */
+#define FPVOS_SLOT_W 586
+#define FPVOS_SLOT_H 330
+int fpvos_video_slot(fpvos_video_out *v, int on, int x, int y);
 /* Before it is submitted: the picture with this pts_us was captured then, by the air unit's clock */
 void fpvos_video_captured(fpvos_video_out *v, uint64_t pts_us, uint64_t capture_us);
 /* `fpvos_view panel-guard`: the panel's own timing again */
