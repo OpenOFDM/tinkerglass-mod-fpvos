@@ -506,8 +506,8 @@ static fpvos_ui_menu_world ui_world(const fpvos_ui *ui, uint64_t now) {
 /* Four times a second: what the receiver and the air unit say, as the HUD's figures */
 static void ui_values(fpvos_ui *ui, const ar8030_osd_screen *screen, uint64_t now) {
     fpvos_ui_link *l = &ui->link;
+    ui->cfg.latency(ui->cfg.ctx); /* first: the status line clears the figures each time, and the sample would find none */
     ui->cfg.sample(l, ui->cfg.ctx);
-    ui->cfg.latency(ui->cfg.ctx);
     pthread_mutex_lock(&ui->mu);
     if (!l->linked && ui->linked_was) ui_parser_reset(ui); /* a new link's air unit may be another */
     const int live = ui->parser.air.serial_frames != ui->air.serial_frames;
