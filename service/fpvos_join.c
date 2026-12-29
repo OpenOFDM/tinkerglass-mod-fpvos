@@ -299,6 +299,7 @@ typedef struct {
     uint32_t         hops;          /* changes, as the modem counts them */
     int              hud_quality;   /* __atomic: of the last second, for the HUD */
     fpvos_ui        *ui;            /* the fpvOS HUD and menu, NULL: the reception HUD */
+    uint64_t         rec_key_us; /* when the recorder last had a keyframe asked for */
     int              ui_linked, ui_kbps; /* __atomic: the control thread's, for the UI */
     uint32_t         ui_shown;      /* the UI thread's: pictures shown at `ui_shown_us` */
     uint64_t         ui_shown_us;
@@ -458,7 +459,13 @@ static void join_on_au(const uint8_t *annexb, size_t len, int is_keyframe, void 
     __atomic_store_n(&c->last_video_us, now, __ATOMIC_RELAXED);
     __atomic_store_n(&c->strips_seen, 1, __ATOMIC_RELAXED);
     if (is_keyframe) join_whole_again(c, now);
-    fpvos_ui_motion_picture(c->ui, annexb, len);
+    const ar8030_air_times *at = c->ui ? fpvos_rx_air_times(c->rx) : NULL;
+    if (fpvos_ui_au(c->ui, annexb, len, is_keyframe, at ? at->capture_us : now) && now - c->rec_key_us >= 500000u) {
+        c->rec_key_us = now; /* the recorder begins with one */
+        pthread_mutex_lock(&c->s_mu);
+        if (!c->link.login && c->link.have_air) fpvos_link_ask_keyframe(&c->link);
+        pthread_mutex_unlock(&c->s_mu);
+    }
     if (!c->vout || __atomic_load_n(&c->again, __ATOMIC_ACQUIRE)) return;
     const ar8030_picture_mode mode = fpvos_rx_picture_mode(c->rx);
     pthread_mutex_lock(&c->au_mu);

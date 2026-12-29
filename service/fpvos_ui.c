@@ -25,6 +25,7 @@
 #include "fpvos_channels.h"
 #include "fpvos_layers.h"
 #include "fpvos_motion.h"
+#include "fpvos_streamrec.h"
 #include "fpvos_picture.h"
 #include "fpvos_rate.h"
 #include "fpvos_session.h"
@@ -62,6 +63,11 @@ typedef struct {
 
 struct fpvos_ui {
     ui_screen sc;
+    fpvos_srec *srec;      /* the camera stream recorder */
+    uint64_t rec_us;       /* since when something records, 0: nothing */
+    uint64_t rec_failed_at;
+    char rec_why[16];
+    uint64_t osd_us;       /* atomic: when the air unit's last OSD screen came */
     pthread_t mover;
     pthread_mutex_t motion_mu;
     fpvos_motion_in motion_in; /* under motion_mu: what the Dynamic HUD moves by */
@@ -130,6 +136,7 @@ void fpvos_ui_osd(fpvos_ui *ui, const ar8030_osd_screen *screen) {
     pthread_mutex_lock(&ui->mu);
     memcpy(&ui->screen, screen, sizeof ui->screen);
     ui->screen_seq++;
+    __atomic_store_n(&ui->osd_us, ui_now_us(), __ATOMIC_RELAXED);
     pthread_mutex_unlock(&ui->mu);
 }
 
@@ -143,6 +150,7 @@ void fpvos_ui_air_bytes(fpvos_ui *ui, const uint8_t *data, size_t len) {
 /* MSP_FC_VARIANT and MSP_RAW_IMU from the flight controller; under ui->mu */
 static void ui_msp(uint16_t cmd, const uint8_t *payload, size_t len, void *ctx) {
     fpvos_ui *ui = ctx;
+    fpvos_srec_msp(ui->srec, cmd, payload, len);
     if (cmd != 2u && cmd != 102u) return;
     pthread_mutex_lock(&ui->motion_mu);
     if (cmd == 2u) fpvos_motion_variant(&ui->motion_in, payload, len);
@@ -156,8 +164,7 @@ static void ui_parser_reset(fpvos_ui *ui) {
     ui->parser.msp_ctx = ui;
 }
 
-void fpvos_ui_motion_picture(fpvos_ui *ui, const uint8_t *annexb, size_t len) {
-    if (!ui) return;
+static void ui_motion_picture(fpvos_ui *ui, const uint8_t *annexb, size_t len) {
     const uint64_t now = ui_now_us();
     __atomic_store_n(&ui->motion_video_us, now, __ATOMIC_RELAXED);
     const int cam = __atomic_load_n(&ui->motion_cam, __ATOMIC_RELAXED);
@@ -170,6 +177,14 @@ void fpvos_ui_motion_picture(fpvos_ui *ui, const uint8_t *annexb, size_t len) {
     ui->motion_in.cam[0] = got.cam[0], ui->motion_in.cam[1] = got.cam[1], ui->motion_in.cam_us = now;
     ui->motion_in.cam_n++;
     pthread_mutex_unlock(&ui->motion_mu);
+}
+
+int fpvos_ui_au(fpvos_ui *ui, const uint8_t *annexb, size_t len, int keyframe, uint64_t time_us) {
+    if (!ui) return 0;
+    ui_motion_picture(ui, annexb, len);
+    if (!ui->srec) return 0;
+    fpvos_srec_au(ui->srec, annexb, len, keyframe, time_us);
+    return fpvos_srec_wants_key(ui->srec);
 }
 
 void fpvos_ui_picture(fpvos_ui *ui, const fpvos_lat_one *one, uint64_t shown_us, uint32_t lost) {
@@ -295,6 +310,18 @@ static void ui_channel(fpvos_ui *ui, int chosen) {
     if (fclose(f) != 0 || !ok) printf("join: ui: the channel was not saved\n");
 }
 
+/* A file in the run folder that the preload looks for (preload/record.c) */
+static void ui_flag(const fpvos_ui *ui, const char *name, int on) {
+    char path[320];
+    snprintf(path, sizeof path, "%s/%s", ui->cfg.run_root, name);
+    if (!on) {
+        (void)unlink(path);
+        return;
+    }
+    const int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+    if (fd >= 0) close(fd);
+}
+
 /* The next thing the menu asks for. A change of the page waits until the writer before it has ended. */
 static void ui_act(fpvos_ui *ui) {
     for (;;) {
@@ -320,7 +347,8 @@ static void ui_act(fpvos_ui *ui) {
             }
             break;
         }
-        default: break; /* the search and the recorder are not the menu's here */
+        case FPVOS_ACT_RECORD: ui_flag(ui, TG_FPVOS_REC_REQUEST_FILE, 1); break; /* the preload has the recorder */
+        default: break; /* the search is not the menu's here */
         }
         ui->have_act = 0;
     }
@@ -459,7 +487,7 @@ static fpvos_ui_menu_world ui_world(const fpvos_ui *ui, uint64_t now) {
          * as fpvOS has it (kestrel-gnd ui/bind_guard.hpp) */
         .bind_armed = !l->linked && ui->armed_last && now - ui->armed_at < 30000000u,
         .channel = l->channel, .channel_mode = chosen > 0 ? FPVOS_UI_CH_FIXED : chosen, .width_mhz = l->width_mhz,
-        .recording = 0, .folder = TG_FPVOS_CARD_MEDIA_DIR, .free_mb = ui->room, .channels = ch, .mhz = mhz, .channel_count = FPVOS_NCH,
+        .recording = ui->rec_us != 0u, .folder = TG_FPVOS_CARD_MEDIA_DIR, .free_mb = ui->room, .channels = ch, .mhz = mhz, .channel_count = FPVOS_NCH,
         .air = &ui->air,
     };
     return w;
@@ -536,10 +564,27 @@ static void ui_values(fpvos_ui *ui, const ar8030_osd_screen *screen, uint64_t no
         ui->armed_last = w.armed;
         if (w.armed) ui->armed_at = now;
     }
+    char rec[320];
+    snprintf(rec, sizeof rec, "%s/" TG_FPVOS_RECORDING_FILE, ui->cfg.run_root);
+    if (access(rec, F_OK) != 0) ui->rec_us = 0u;
+    else if (!ui->rec_us) ui->rec_us = now;
+    if (ui->rec_us) d.rec_s = (int)((now - ui->rec_us) / 1000000u);
+    d.rec_stream = ui->srec && fpvos_srec_active(ui->srec);
+    const char *why = ui->srec ? fpvos_srec_take_failure(ui->srec) : NULL;
+    if (why) snprintf(ui->rec_why, sizeof ui->rec_why, "%s", why), ui->rec_failed_at = now;
+    if (ui->rec_failed_at && now - ui->rec_failed_at < 5000000u) memcpy(d.rec_why, ui->rec_why, sizeof d.rec_why);
     if (d.armed != 1) ui->flying_since = 0u;
     else if (!ui->flying_since) ui->flying_since = now;
     if (ui->flying_since) d.flight_s = (int)((now - ui->flying_since) / 1000000u);
     ui->data = d;
+    if (d.rec_stream) {
+        const uint64_t osd = __atomic_load_n(&ui->osd_us, __ATOMIC_RELAXED);
+        fpvos_ui_hud_data all = d;
+        all.goggles_temp_c = ui->temp, all.goggles_pct = ui->pct;
+        const fpvos_srec_more more = { .linked = l->linked, .osd_fresh = osd && now - osd < 5000000u, .video_width = l->video_width,
+                                       .sats = fresh & FPVOS_UI_FC_GPS ? f->sats : -1, .mcs = l->linked ? d.mcs : -99 };
+        fpvos_srec_readings(ui->srec, &all, &more);
+    }
 
     pthread_mutex_lock(&ui->history_mu);
     fpvos_ui_stats_frame *s = &ui->link_frame;
@@ -630,6 +675,7 @@ static void *ui_thread(void *arg) {
 
     fpvos_batt_tone goggles = { 0, 0 };
     int drawn = 0, stats_up = 0, shown_small = 0, bar_busy = 0, bind_was = 0;
+    int flags_was = -1;
     int move_us = 0; /* the HUD wants drawing again this soon, changed or not */
     uint64_t frame_us = FRAME_US, drawn_at = 0u, linked_at = 0u, values_at = 0u, second_at = 0u, slow_at = 0u, bar_until = 0u;
     uint64_t picture_at = 0u, lock_us = 0u, locked_us = 0u, pairing_beep = 0u, stats_at = 0u;
@@ -765,6 +811,14 @@ static void *ui_thread(void *arg) {
         fpvos_video_claim_keys(ui->cfg.video, dji || !keys_ok ? FPVOS_KEYS_NONE : open ? FPVOS_KEYS_MENU : FPVOS_KEYS_OK);
         fpvos_video_show_ui(ui->cfg.video, dji ? FPVOS_UI_SHOWN : FPVOS_UI_UNSEEN);
         const int theme = (int)on[FPVOS_ROW_THEME];
+        /* what the recorder takes, the camera's stream or the screen, and Record on Arm: the preload's to act on */
+        const int from = (on[FPVOS_ROW_SOURCE] != FPVOS_UI_MENU_UNSET ? on[FPVOS_ROW_SOURCE] : ui->menu.source_default) == 0 && ui->srec;
+        const int flags = from | (on[FPVOS_ROW_REC_ARM] == 1) << 1;
+        if (flags != flags_was) {
+            flags_was = flags;
+            ui_flag(ui, TG_FPVOS_REC_SOURCE_FILE, flags & 1);
+            ui_flag(ui, TG_FPVOS_REC_ON_ARM_FILE, flags & 2);
+        }
         const int shrunk = ui->picture_pct < 100 && (small || (small = malloc(bytes)));
         const float scale = 0.5f * (float)(on[FPVOS_ROW_DYNAMIC] == 3 ? 6 : on[FPVOS_ROW_DYNAMIC]); /* small, medium, extreme */
         __atomic_store_n(&ui->motion_on, scale > 0.0f, __ATOMIC_RELAXED);
@@ -917,6 +971,8 @@ static void *ui_thread(void *arg) {
     sc->live = 0;
     pthread_mutex_unlock(&sc->mu);
     fpvos_video_claim_keys(ui->cfg.video, FPVOS_KEYS_NONE);
+    ui_flag(ui, TG_FPVOS_REC_SOURCE_FILE, 0);
+    ui_flag(ui, TG_FPVOS_REC_ON_ARM_FILE, 0);
     free(small);
     for (int i = 0; i < 2; i++)
         if (fd[i].fd >= 0) close(fd[i].fd);
@@ -965,6 +1021,9 @@ fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) {
     ui_read_menu(cfg->data_dir, &ui->menu);
     ui_read_page(ui);
     fpvos_ui_page_want(&ui->page, ui->menu.want);
+    char request[320];
+    snprintf(request, sizeof request, "%s/" TG_FPVOS_STREAM_REC_FILE, cfg->run_root);
+    ui->srec = fpvos_srec_new(request, TG_FPVOS_CARD_MEDIA_DIR, TG_FPVOS_CARD_MOUNT, TG_FPVOS_RECORD_MAX_BYTES);
     ui->picture_pct = fpvos_ui_picture_size(cfg->data_dir);
     const size_t bytes = (size_t)FPVOS_UI_HUD_W * FPVOS_UI_HUD_H * 4u;
     pthread_mutex_init(&ui->sc.mu, NULL);
@@ -976,6 +1035,7 @@ fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) {
         printf("join: ui: no screen layer: no fpvOS UI\n");
         fpvos_ui_hud_close(ui->hud);
         ui_screen_free(&ui->sc);
+        fpvos_srec_free(ui->srec);
         free(ui);
         return NULL;
     }
@@ -990,6 +1050,7 @@ void fpvos_ui_stop(fpvos_ui *ui) {
     pthread_join(ui->thread, NULL);
     if (ui->mover) pthread_join(ui->mover, NULL);
     ui_screen_free(&ui->sc);
+    fpvos_srec_free(ui->srec); /* finishes the file */
     if (ui->writer) (void)waitpid(ui->writer, NULL, 0);
     fpvos_ui_hud_close(ui->hud);
     pthread_mutex_destroy(&ui->mu);

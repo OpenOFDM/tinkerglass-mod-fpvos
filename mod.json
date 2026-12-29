@@ -115,6 +115,7 @@
           "service/fpvos_session.c",
           "service/fpvos_osd_link.c",
           "service/fpvos_hud.c",
+          "service/fpvos_streamrec.c",
           "service/fpvos_ui*.c"
         ],
         "include": [
