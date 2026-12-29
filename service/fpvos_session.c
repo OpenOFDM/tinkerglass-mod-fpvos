@@ -314,7 +314,7 @@ static pid_t unit_write_page(const fpvos_unit *u) {
     static char pairs[FPVOS_UNIT_KEYS][64];
     extern char **environ;
     const char *tgd = getenv("FPVOS_TGD"); /* tests */
-    if (!tgd || !*tgd) tgd = TG_PATH_CURRENT "/" TG_FILE_TGD;
+    if (!tgd || !*tgd) tgd = TG_PATHS_TGD;
     char *argv[5 + FPVOS_UNIT_KEYS] = { (char *)"tgd", (char *)"config", (char *)"set", (char *)"fpvos" }, *envp[128];
     for (size_t i = 0; i < FPVOS_UNIT_KEYS; i++) {
         (void)fpvos_unit_pair(u, i, pairs[i], sizeof pairs[i]);
@@ -381,14 +381,19 @@ static pid_t child_start(const char *assets, int channel, int pair, const ar8030
     snprintf(a, sizeof a, "--assets=%s", assets);
     snprintf(c, sizeof c, "--channel=%d", channel);
     snprintf(w, sizeof w, "--width=auto:%d", fpvos_setting_width());
-    /* All four antennas, at every width */
-    char *argv[11] = { (char *)"fpvos_view", (char *)"join", (char *)"--session", a, c, (char *)"--live-tx", w, (char *)"--quad" };
-    int n = 8;
-    if (mode) {
+    char *argv[12] = { (char *)"fpvos_view", (char *)"join", (char *)"--session", a, c };
+    int n = 5;
+    /* No transmit while the contract has it off. join's own defaults set the gain and the front end for the board. */
+    if (TG_S2DSP_TX_LIVE) argv[n++] = (char *)"--live-tx";
+    argv[n++] = w;
+    argv[n++] = (char *)"--quad"; /* all four antennas, at every width */
+    if (mode && TG_S2DSP_TX_LIVE) { /* asking takes transmit */
         snprintf(v, sizeof v, "--video=%ux%u@%u", mode->width, mode->height, mode->fps);
         argv[n++] = v;
+        if (TG_S2DSP_BOARD_N3) argv[n++] = (char *)"--free-panel"; /* its panel is not locked to the camera: video_out.c */
     }
     if (pair) argv[n++] = (char *)"--bind";
+    argv[n] = NULL;
     fflush(stdout);
     const pid_t parent = getpid(), pid = fork();
     if (pid == 0) {

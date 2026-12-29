@@ -17,12 +17,40 @@
 #include "l1c/s2_crt0.h"
 #include "l1c/s2_cm7.h"
 #include "../../gen/tg_fpvos_contract.h"
+#if TG_S2DSP_BOARD_N3
+#define S2_BOARD_N3 1
+#endif
 #include "../../include/fpvos_l1c_lite.h"
 #include "../../include/fpvos_rx_gain.h"
 
 #include "l1c/rfic.c"
 #include "l1c/rxdfe.c"
+#if RF_TX_BUILT
 #include "l1c/txdfe.c"
+#else
+/* N3 with the contract's tx_live at 0: receive only. The TX driver is not built; these stand in for what the code below calls. */
+#define L1C_CTRL_SHM_ADDR   0x733f8100u /* as in l1c/txdfe.c */
+#define L1C_STAT_MAGIC_W    0x43314c46u /* 'FL1C' */
+static const uint32_t g_tx_active = 0u;
+static uint32_t g_tx_seen_in_ms;
+static void tx_force_safe_off(void) {}
+static void tx_poll_completion(volatile struct fpvos_l1c_mbox *mb) { (void)mb; }
+static void tx_poll_oneshot(volatile struct fpvos_l1c_mbox *mb) { (void)mb; }
+static void tx_poll_sched(volatile struct fpvos_l1c_mbox *mb, volatile struct fpvos_l1c_hop *hop) { (void)mb; (void)hop; }
+/* The 1 kHz telemetry counters the diagnostics watch. */
+static void tx_on_1khz_tick(volatile struct fpvos_l1c_mbox *mb, volatile struct fpvos_l1c_tx_tlm *tlm)
+{
+    (void)mb;
+    (void)tlm;
+    volatile uint32_t *shm = (volatile uint32_t *)(uintptr_t)L1C_CTRL_SHM_ADDR;
+    shm[4] = L1C_STAT_MAGIC_W;
+    shm[5]++;
+    shm[6]++;
+    shm[9] = bb_timer_read();
+    shm[18]++;
+    shm[19]++;
+}
+#endif
 
 #define AMT_SHM_BASE 0x73005000u
 
@@ -59,7 +87,9 @@ static void sync_gain_mbox(void)
         g_mbox.gain_idx[a]  = g_gain_idx[a];
         g_mbox.gain_byte[a] = g_gain_byte[a];
     }
+#if !defined(S2_BOARD_N3) /* the N3's stays 0: its amplifiers are not switched one by one */
     g_mbox.fem_lna_mask = rfic_fem_lna_mask() | ((g_fem_rx_b1 & 0xffu) << 8);
+#endif
 }
 
 static void agc_reset(int enable)
@@ -109,6 +139,17 @@ static void agc_on_8ms_tick(void)
     }
 }
 
+/* The step for a wanted gain. On the N3 it holds the factory trim (n3_lna_choose()); on the Goggles 3 rfic.c adds that. */
+static uint8_t gain_step(uint32_t ant, int32_t db)
+{
+#if defined(S2_BOARD_N3)
+    return fpvos_l1c_gain_db_to_step(db, (int32_t)g_rx_gain_trim[ant]);
+#else
+    (void)ant;
+    return fpvos_l1c_gain_db_to_step(db, 0);
+#endif
+}
+
 static enum fpvos_l1c_status handle_tune(uint32_t freq_arg, uint32_t mode_arg, int32_t gain_arg)
 {
     /* Accept either Band-4 nf (< 0x10000, e.g. 0x0a5d = 5839 MHz) or center frequency in kHz. */
@@ -144,6 +185,10 @@ static enum fpvos_l1c_status handle_tune(uint32_t freq_arg, uint32_t mode_arg, i
     if (fpvos_l1c_parse_amt_trims((const volatile uint8_t *)(uintptr_t)AMT_SHM_BASE, freq_mhz, trims)) {
         rfic_set_rx_trim(trims);
         for (unsigned a = 0u; a < 4u; a++) g_mbox.rx_trim[a] = trims[a];
+#if defined(S2_BOARD_N3)
+        (void)fpvos_l1c_parse_amt_trims_lna((const volatile uint8_t *)(uintptr_t)AMT_SHM_BASE, freq_mhz, 1, trims);
+        rfic_set_lna_byp_trim(trims);
+#endif
     }
 
     int auto_gain = (gain_arg == FPVOS_L1C_GAIN_KEEP || gain_arg == FPVOS_L1C_GAIN_STAY || gain_arg == FPVOS_L1C_GAIN_DB_MAX);
@@ -158,7 +203,7 @@ static enum fpvos_l1c_status handle_tune(uint32_t freq_arg, uint32_t mode_arg, i
             /* Start mid-range (+25 dB) under pre-lock AGC so near-field never clips on ms 0.
              * Trim and FEM LNA bypass compensation are applied inside rfic_tune_port(). */
             int32_t db = auto_gain ? 25 : gain_arg;
-            steps[a] = fpvos_l1c_gain_db_to_step(db, 0);
+            steps[a] = gain_step(a, db);
         }
     }
 
@@ -192,7 +237,9 @@ static enum fpvos_l1c_status handle_tune(uint32_t freq_arg, uint32_t mode_arg, i
 
     if (!fast_retune) {
         rxdfe_start_modem_timer();
+#if RF_TX_BUILT
         if (!g_tx_inited) g_mbox.txdfe2_id = txdfe2_init();
+#endif
         st = rxdfe_start(ant_mask, rate_mode, g_mbox.nco_step, 0u, want_door2);
         if (st != FPVOS_L1C_OK) {
             rfic_stop_all(ant_mask);
@@ -220,7 +267,9 @@ static enum fpvos_l1c_status handle_tune(uint32_t freq_arg, uint32_t mode_arg, i
     sync_gain_mbox();
     /* Re-solve TX power & resonator/LPF for the new frequency so a channel change
      * can never inherit an old channel's gain or transmit on a forbidden channel. */
+#if !defined(S2_BOARD_N3)
     tx_pwr_recheck_on_retune(lo_khz, &g_tx_tlm);
+#endif
 
     /* Mirror into SHARERAM L1C_SHM telemetry so existing diagnostics work identically. */
     volatile uint32_t *shm = (volatile uint32_t *)(uintptr_t)L1C_CTRL_SHM_ADDR;
@@ -388,6 +437,7 @@ static uint32_t dispatch_cmd(uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2)
         return FPVOS_L1C_OK;
     }
 
+#if !defined(S2_BOARD_N3) /* the N3 has no power tables here: BAD_CMD */
     case FPVOS_L1C_CMD_TX_PWR_INIT:
         return tx_pwr_init(a0, (int32_t)a1, &g_tx_tlm);
 
@@ -401,6 +451,7 @@ static uint32_t dispatch_cmd(uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2)
 
     case FPVOS_L1C_CMD_TX_LOOPBACK:
         return tx_run_loopback(a0, a1, a2, &g_mbox, &g_tx_tlm);
+#endif
 
     default:
         return FPVOS_L1C_BAD_CMD;
@@ -409,13 +460,24 @@ static uint32_t dispatch_cmd(uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2)
 
 void HardFault_Handler(void)
 {
+#if !defined(S2_BOARD_N3)
     /* Unconditionally power off external PA and TX DAC on any fault before halting. */
     S2_REG32(RF_GPIO_BANK1) = 0u;
+#endif
+#if RF_TX_BUILT
     afe_tx2_power(0u);
+#if defined(S2_BOARD_N3)
+    if (g_rx_timer_started) seq0_halt();
+    if (g_fem_rx_b1) S2_REG32(RF_GPIO_BANK1) = g_fem_rx_b1;
+#endif
+#endif
     g_mbox.fault_cfsr = S2_REG32(CM7_SCB_CFSR);
     g_mbox.fault_hfsr = S2_REG32(CM7_SCB_HFSR);
     g_mbox.state      = FPVOS_L1C_STATE_FAULT;
     cm7_dsb();
+#if RF_TX_BUILT && defined(S2_BOARD_N3)
+    rfic_emergency_tx_off(); /* the halted program can no longer turn the chip's TX off itself */
+#endif
     for (;;) cm7_wfi();
 }
 
@@ -430,8 +492,10 @@ int main(void)
     /* Cold-boot AFE 247 MHz PLL + 4x RX ADC + 780 MHz DSP PLL + RF GPIO reset
      * (matches silicon-verified l1c_ofdm.c cold boot; MEASURE_RC/BB_TIMER_0/TXDFE2 run on first TUNE). */
     g_mbox.afe_locked = (uint32_t)rfic_init_afe_clocks();
+#if !defined(S2_BOARD_N3)
     tx_read_scp_temps();
     tx_publish_tlm(&g_tx_tlm);
+#endif
 
     cm7_dmb();
     g_mbox.magic = FPVOS_L1C_MAGIC;
@@ -478,7 +542,15 @@ int main(void)
 
             /* Watch AP bridge's rx_rate2 (0x733f8190): FIQ1 -> 11.2 MS/s once our DSP runs! */
             uint32_t want_fast = (shm[36] == FIQ_MAGIC_WORD) ? 1u : 0u;
-            if (want_fast && g_mbox.rate_mode == FPVOS_L1C_RATE_15M36) {
+#if defined(S2_BOARD_N3)
+            /* The change replaces the sequencer's program: not under a burst, whose end turns TX off. */
+            const int rate_hold = g_tx_active != 0u;
+#else
+            const int rate_hold = 0;
+#endif
+            if (rate_hold) {
+                /* next pass */
+            } else if (want_fast && g_mbox.rate_mode == FPVOS_L1C_RATE_15M36) {
                 rxdfe_switch_rate_live(FPVOS_L1C_RATE_11M2, 0u, g_rx_door2_en);
                 if (g_agc_auto) agc_reset(1);
                 g_mbox.rate_mode         = FPVOS_L1C_RATE_11M2;

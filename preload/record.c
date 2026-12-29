@@ -1,5 +1,5 @@
 /*
- * record.c — the goggles' recorder during a session (Goggles 3, fw 01.00.1600).
+ * record.c — the goggles' recorder during a session (Goggles 3, fw 01.00.1600; Goggles N3, fw 01.00.0900).
  *
  * DJI's media service encodes what the display shows and writes the usual DJI_nnnn.MOV; only the ways to it ask for an
  * aircraft: the shortcut bar's Record and the handler of the buttons. During a session both lead here. The recording ends
@@ -13,11 +13,11 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
-#include <dlfcn.h>
 #include <stdint.h>
 #include <time.h>
 
 #include "fpvos_rec.h"
+#include "fpvos_sym.h"
 #include "osd.h"
 #include "rec_times.h"
 
@@ -63,7 +63,7 @@ __attribute__((visibility("default")))
 void _ZN11GlassCoolie27handleRecordCaptureKeyEventEbh(void *self, _Bool long_press, unsigned char trigger)
 {
     static void (*real)(void *, _Bool, unsigned char);
-    if (!real) real = (void (*)(void *, _Bool, unsigned char))dlsym(RTLD_NEXT, "_ZN11GlassCoolie27handleRecordCaptureKeyEventEbh");
+    if (!real) real = (void (*)(void *, _Bool, unsigned char))tg_sym_next("_ZN11GlassCoolie27handleRecordCaptureKeyEventEbh", NULL);
     if (!record_press(trigger, long_press) && real) real(self, long_press, trigger);
 }
 
@@ -71,21 +71,21 @@ void _ZN11GlassCoolie27handleRecordCaptureKeyEventEbh(void *self, _Bool long_pre
 __attribute__((visibility("default"))) int DuQuickBarRecordCaptureItem_configFrameNumber(void *self)
 {
     static int (*real)(void *);
-    if (!real) *(void **)&real = dlsym(RTLD_NEXT, "DuQuickBarRecordCaptureItem_configFrameNumber");
-    return stock_osd_in_session() || !real ? 0 : real(self);    /* 0: white */
+    if (!real) *(void **)&real = tg_sym_next("DuQuickBarRecordCaptureItem_configFrameNumber", NULL);
+    return (R.get && stock_osd_in_session()) || !real ? 0 : real(self);    /* 0: white */
 }
 
 __attribute__((visibility("default"))) void DuQuickBarRecordCaptureItem_OnSetActive(void *self, unsigned char active)
 {
     static void (*real)(void *, unsigned char);
-    if (!real) *(void **)&real = dlsym(RTLD_NEXT, "DuQuickBarRecordCaptureItem_OnSetActive");
-    if (real) real(self, stock_osd_in_session() ? (unsigned char)record_runs() : active);
+    if (!real) *(void **)&real = tg_sym_next("DuQuickBarRecordCaptureItem_OnSetActive", NULL);
+    if (real) real(self, R.get && stock_osd_in_session() ? (unsigned char)record_runs() : active);
 }
 
 __attribute__((visibility("default"))) void DuQuickBarRecordCaptureItem_onTap(void *self, void *sender)
 {
     static void (*real)(void *, void *);
-    if (!real) *(void **)&real = dlsym(RTLD_NEXT, "DuQuickBarRecordCaptureItem_onTap");
+    if (!real) *(void **)&real = tg_sym_next("DuQuickBarRecordCaptureItem_onTap", NULL);
     if (record_press(BY_QUICK_BAR, 0)) DuQuickBarRecordCaptureItem_OnSetActive(self, 0);
     else if (real) real(self, sender);
 }
@@ -150,14 +150,14 @@ void record_step(int on)
 void record_start(const tg_host *host)
 {
     H = host;
-    void *get = dlsym(RTLD_DEFAULT, "_ZN13RecordManager11getInstanceEv");
-    *(void **)&R.start = dlsym(RTLD_DEFAULT, "_ZN13RecordManager11startRecordEv");
-    *(void **)&R.stop = dlsym(RTLD_DEFAULT, "_ZN13RecordManager10stopRecordEv");
-    *(void **)&R.state = dlsym(RTLD_DEFAULT, "_ZN13RecordManager11getRecStateEv");
-    *(void **)&g_setting = dlsym(RTLD_DEFAULT, "user_settings_wrapper_get_item");
+    void *get = tg_sym("_ZN13RecordManager11getInstanceEv");
+    *(void **)&R.start = tg_sym("_ZN13RecordManager11startRecordEv");
+    *(void **)&R.stop = tg_sym("_ZN13RecordManager10stopRecordEv");
+    *(void **)&R.state = tg_sym("_ZN13RecordManager11getRecStateEv");
+    *(void **)&g_setting = tg_sym("user_settings_wrapper_get_item");
     if (!g_setting) TG_LOG(H, TG_WARN, "no recording by itself: this UI does not tell its setting");
-    *(void **)&g_source = dlsym(RTLD_DEFAULT, "media_service_get_stream_type");
+    *(void **)&g_source = tg_sym("media_service_get_stream_type");
     if (get && R.start && R.stop && R.state) *(void **)&R.get = get;
     else TG_LOG(H, TG_WARN, "no recording during a session: missing symbols");
-    rec_times_start(H, state);
+    if (!TG_S2DSP_BOARD_N3) rec_times_start(H, state); /* its limits are for a panel at 100 Hz; the N3's has 60 */
 }

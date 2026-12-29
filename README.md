@@ -12,6 +12,9 @@ digital FPV links directly on the goggles' **Sparrow2 (C5) CEVA-XC DSP**.
 > The mod needs no files besides itself: every table is in the source, and pairing
 > writes the one file it keeps. See [docs/status.md](docs/status.md).
 
+**Goggles N3 (`zv300`, firmware `01.00.0900`):** the package builds, but only receives: transmit is off, so there is no
+pairing and no video on it yet. See [docs/n3.md](docs/n3.md).
+
 ## Architecture at a glance
 
 ```text
@@ -61,6 +64,7 @@ ln -s /path/to/tinkerglass-mod-fpvos mods-external/fpvos
 
 - [Architecture and air interface](docs/architecture.md)
 - [Status, how to run it, open items](docs/status.md)
+- [Goggles N3](docs/n3.md)
 - [Sparrow2 DSP & M7 staging notes](dsp/README.md)
 - [Agent & contributor rules](AGENTS.md)
 

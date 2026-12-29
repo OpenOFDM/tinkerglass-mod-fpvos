@@ -1,5 +1,5 @@
 /*
- * stock_osd.c — DJI's UI while it shows the air unit's OSD over our picture (Goggles 3, fw 01.00.1600).
+ * stock_osd.c — DJI's UI while it shows the air unit's OSD over our picture (Goggles 3, fw 01.00.1600; Goggles N3, fw 01.00.0900).
  *
  * The overlay is a view inside DJI's OSD, so the OSD has to be on the screen. It only knows O4 and would show
  * an empty link and an aircraft battery of 0.0V. While our OSD is on:
@@ -32,13 +32,14 @@
 #include <time.h>
 
 #include "fpvos_air.h"
+#include "fpvos_sym.h"
 #include "osd.h"
 #include "tg_fpvos_contract.h"
 
 #define EXPORT __attribute__((visibility("default")))
 #define REAL(ret, name, ...) \
     static ret (*real)(__VA_ARGS__); \
-    if (!real) real = (ret (*)(__VA_ARGS__))dlsym(RTLD_NEXT, name)
+    if (!real) real = (ret (*)(__VA_ARGS__))tg_sym_next(name, NULL)
 
 static const tg_display_api *g_display, *g_overlay; /* the latter: with overlay_shown(), NULL with an older core.display */
 static int g_ready;                     /* feed thread */
@@ -330,7 +331,7 @@ void stock_osd_set(int on) {
 
 void stock_osd_session(int on) {
     __atomic_store_n(&g_session, on, __ATOMIC_RELAXED);
-    if (g_ready) update();
+    if (g_ready && TG_OSD_UI_ENABLED) update();
 }
 
 void stock_osd_say(int what, int value) { /* apply() comes 4 times a second */
@@ -348,8 +349,8 @@ void stock_osd_link(int kbps, int quality) {
 static int start(const tg_host *host) {
     if (g_ready) return 0;
     int ok = 1;
-#define S(f, n) (ok &= (*(void **)&(f) = dlsym(RTLD_DEFAULT, n)) != NULL)
-#define N(f, n) (ok &= (*(void **)&(f) = dlsym(RTLD_NEXT, n)) != NULL) /* the stock one: we export that name too */
+#define S(f, n) (ok &= (*(void **)&(f) = tg_sym(n)) != NULL)
+#define N(f, n) (ok &= (*(void **)&(f) = tg_sym_next(n, NULL)) != NULL) /* the stock one: we export that name too */
     S(U.count, "CoreGroup_CountViews"); S(U.at, "CoreGroup_GetViewAtIndex");
     S(U.get_opacity, "CoreGroup_OnGetOpacity"); S(U.set_opacity, "CoreGroup__OnSetOpacity");
     S(U.set_visible, "CoreGroup__OnSetVisible"); S(U.image_opacity, "ViewsImage_OnSetOpacity");
@@ -380,7 +381,7 @@ static int start(const tg_host *host) {
         S(R.flicker, "DuOSDRecordIndicators_flickerTopRec");
         if (!ok) R.flicker = NULL;
         ok = 1;
-        *(void **)&g_new_str = dlsym(RTLD_DEFAULT, "EwNewStringAnsi");
+        *(void **)&g_new_str = tg_sym("EwNewStringAnsi");
     }
 #undef S
 #undef N

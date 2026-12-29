@@ -11,6 +11,8 @@ recorded ones.
 
 How it works: [architecture.md](architecture.md).
 
+**Goggles N3:** this file is about the Goggles 3. The N3 package only receives and has not run on an N3: [n3.md](n3.md).
+
 ## Running it
 
 From the goggles: FPVOS in Select Aircraft starts a session; Mods > fpvOS has the channel list and, next to it, Pair. Another
