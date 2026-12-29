@@ -38,6 +38,8 @@ jobs:
             service/open8030_mac.c service/open8030_dev.c test/fpvos_tx_sched_test.c \
             -lm -lpthread -o /tmp/fpvos_tx_sched_test
           /tmp/fpvos_tx_sched_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_capgap_test.c -o /tmp/fpvos_capgap_test
+          /tmp/fpvos_capgap_test
           for N3 in "" -DN3; do
             cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen $N3 \
               service/ar8030_dsp_rx.c service/ar8030_ldpc.c service/ar8030_osd.c service/open8030_mac.c \
