@@ -18,6 +18,8 @@
  *     fpvos_lost.h (a packet already received whole that arrives whole again when we did
  *     not spoil its reply via fpvos_again.h) indicates the air unit missed our reply and
  *     triggers a fast upward step.
+ *   - Missed bursts alone raise the power only as far as path loss + stress margin, as long as
+ *     the bursts' power is known: with a strong signal they are interference at the goggles.
  *   - Asymmetric dynamics: fast attack on lost replies, multi-burst fades, range loss,
  *     or unlinked state (+3..+6 dB per 200 ms tick); slow, hysteresis-damped step-down
  *     (-1 dB per 500 ms after 2 s link-up hold-off and 1 s sustained margin).
@@ -41,7 +43,6 @@
 #define FPVOS_TPC_DEFAULT_AIR_HDB   40        /* +20.0 dBm (100 mW) before first air report */
 #define FPVOS_TPC_RX_REF_HDB        (-170)    /* -85.0 dBm @ RFIC max gain (step 0) & GAIN_TARGET (measured CH 24) */
 #define FPVOS_TPC_AIR_TARGET_HDB    (-130)    /* -65.0 dBm target at air unit (~25+ dB fade margin) */
-#define FPVOS_TPC_MARGIN_HDB        (FPVOS_TPC_AIR_TARGET_HDB - FPVOS_TPC_RX_REF_HDB) /* +20.0 dB */
 
 #define FPVOS_TPC_HYST_UP_HDB       4         /* +2.0 dB deadband before stepping up */
 #define FPVOS_TPC_HYST_DOWN_HDB     6         /* -3.0 dB deadband before stepping down */
@@ -102,9 +103,9 @@ struct fpvos_tx_tpc {
     int32_t  cur_hdb;
     int32_t  want_hdb;
     int32_t  est_pl_hdb;
-    int32_t  rx_lvl_q4;
+    int32_t  pl_q4;             /* path loss, smoothed, in 1/16 hdb */
     int32_t  stress_hdb;
-    int      rx_lvl_init;
+    int      pl_init;
     int      was_linked;
     uint64_t link_up_us;
     uint64_t unlink_us;
@@ -166,9 +167,9 @@ static inline void fpvos_tx_tpc_init(struct fpvos_tx_tpc *t, int enabled,
     t->cur_hdb        = t->start_hdb;
     t->want_hdb       = t->start_hdb;
     t->est_pl_hdb     = 0;
-    t->rx_lvl_q4      = 0;
+    t->pl_q4          = 0;
     t->stress_hdb     = 0;
-    t->rx_lvl_init    = 0;
+    t->pl_init        = 0;
     t->was_linked     = 0;
     t->link_up_us     = 0u;
     t->unlink_us      = 0u;
@@ -294,26 +295,25 @@ static inline void fpvos_tx_tpc_step(struct fpvos_tx_tpc *t,
         uint32_t step = (in->atten_step <= 43u) ? in->atten_step : 43u;
         int32_t pwr_rel = fpvos_tpc_pwr_rel_hdb(in->rx_power);
         int32_t rx_lvl_hdb = (int32_t)(step * 4u) + pwr_rel;
-        int32_t raw_q4 = rx_lvl_hdb * 16;
-        if (!t->rx_lvl_init) {
-            t->rx_lvl_q4   = raw_q4;
-            t->rx_lvl_init = 1;
+        /* The path loss is smoothed, not the level: when the air unit changes its power both change, and the path loss does not. */
+        int32_t raw_q4 = (air_hdb - FPVOS_TPC_RX_REF_HDB - rx_lvl_hdb) * 16;
+        if (!t->pl_init) {
+            t->pl_q4   = raw_q4;
+            t->pl_init = 1;
         } else {
-            int32_t diff = raw_q4 - t->rx_lvl_q4;
-            if (diff < 0) {
+            int32_t diff = raw_q4 - t->pl_q4;
+            if (diff > 0) {
                 /* Fast attack on weakening signal (alpha = 1/2). */
                 int32_t d = diff / 2;
-                t->rx_lvl_q4 += (d != 0) ? d : -1;
-            } else if (diff > 0) {
+                t->pl_q4 += (d != 0) ? d : 1;
+            } else if (diff < 0) {
                 /* Slow release on strengthening signal (alpha = 1/8). */
                 int32_t d = diff / 8;
-                t->rx_lvl_q4 += (d != 0) ? d : (diff >= 4 ? 1 : 0);
+                t->pl_q4 += (d != 0) ? d : (diff <= -4 ? -1 : 0);
             }
         }
-        int32_t rx_lvl_s = (t->rx_lvl_q4 >= 0) ? ((t->rx_lvl_q4 + 8) / 16)
-                                               : ((t->rx_lvl_q4 - 8) / 16);
-        t->est_pl_hdb = air_hdb - (FPVOS_TPC_RX_REF_HDB + rx_lvl_s);
-        want = air_hdb + FPVOS_TPC_MARGIN_HDB + in->extra_margin_hdb + t->stress_hdb - rx_lvl_s;
+        t->est_pl_hdb = (t->pl_q4 >= 0) ? ((t->pl_q4 + 8) / 16) : ((t->pl_q4 - 8) / 16);
+        want = t->est_pl_hdb + FPVOS_TPC_AIR_TARGET_HDB + in->extra_margin_hdb + t->stress_hdb;
     } else if (deep_fade || lost_rep) {
         int32_t bump = (deep_fade || in->lost_replies >= 2u) ? FPVOS_TPC_STEP_FAST_HDB
                                                              : FPVOS_TPC_STEP_UP_HDB;
@@ -333,7 +333,11 @@ static inline void fpvos_tx_tpc_step(struct fpvos_tx_tpc *t,
         int32_t bump = (deep_fade || in->lost_replies >= 2u) ? FPVOS_TPC_STEP_FAST_HDB
                                                              : FPVOS_TPC_STEP_UP_HDB;
         int32_t boost = t->cur_hdb + bump;
-        if (boost < want_c) boost = want_c;
+        /* Bursts missed while the signal is strong are interference here, which more power from us does not help: a fade alone
+         * goes no further than the path loss and the stress margin ask for. Unless nothing was heard: then that is not known. */
+        const int known = in->gain_valid && in->rx_power != 0u;
+        if (boost < want_c || (known && !lost_rep)) boost = want_c;
+        if (boost < t->cur_hdb) boost = t->cur_hdb;
         nxt = fpvos_tpc_clamp(boost, floor_hdb, cap);
         if (nxt > t->cur_hdb) why = lost_rep ? FPVOS_TPC_WHY_REPLY : FPVOS_TPC_WHY_FADE;
     } else if (!in->thermal_throttle &&

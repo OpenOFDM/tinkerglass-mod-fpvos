@@ -233,6 +233,12 @@ static inline void fpvos_loop_spoilt(fpvos_reply_loop *l) {
     l->spoilt_until = l->lost.now + FPVOS_LOOP_SPOILT_BLOCKS;
 }
 
+/* A burst was missed. While the width changes that says nothing about the signal, and it has to be left out here: the change can be over
+ * by the time fpvos_loop_tpc() looks. */
+static inline void fpvos_loop_missed(fpvos_reply_loop *l) {
+    if (!fpvos_loop_changes(l)) l->missed_total++;
+}
+
 /* A block of a wide link's burst, as fpvos_lost_block() takes it. Returns nonzero if it is worth asking for again. No keyframe for one
  * that is given up: in the first session (2026-12-25) 45 were, and 3 pictures were damaged. The host sees which, and asks.
  * An unprovoked whole-block repeat (FPVOS_LOST_DUP while we did not spoil a reply) points to a lost reply on the air. */
@@ -493,12 +499,9 @@ FPVOS_LOOP_FN int fpvos_loop_tpc(fpvos_reply_loop *l, uint64_t now,
 
     const uint32_t d_lost = l->lost_replies - l->lost_replies_prev;
     l->lost_replies_prev  = l->lost_replies;
-    uint32_t d_miss       = l->missed_total - l->missed_prev;
+    const uint32_t d_miss = l->missed_total - l->missed_prev;
     l->missed_prev        = l->missed_total;
-    if (fpvos_loop_changes(l)) {
-        d_miss = 0u;
-        missed_streak = 0u;
-    }
+    if (fpvos_loop_changes(l)) missed_streak = 0u;
 
     int32_t air_hdb = 0;
     if (l->pwr.on && l->pwr.is > 0) {

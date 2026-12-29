@@ -1249,7 +1249,7 @@ static void track_block(uint32_t num) {
     if (g_bins_step.k + g_bins_step.count != FPVOS_BINS_SYMS) return;
     if (g_carry == CARRY_LAST) g_carry = CARRY_SEEN;
     fpvos_track_burst(&g_track, &g_bins);
-    if (g_track.missed > 0u) g_loop.missed_total++;
+    if (g_track.missed > 0u) fpvos_loop_missed(&g_loop);
     if (g_seek_on) {
         const int right = fpvos_words_right((const volatile uint32_t *)(uintptr_t)(num + FPVOS_WORDS_AT));
         if (fpvos_seek_burst(&g_seek, g_rr_seq, &g_bins, &g_track, right) && SCHED->enable == FPVOS_SCHED_MAGIC) {
@@ -2427,7 +2427,7 @@ static void burst_next(int looked) {
     } else {
         fpvos_wide_next(t, 0);
     }
-    if (t->missed > 0u) g_loop.missed_total++;
+    if (t->missed > 0u) fpvos_loop_missed(&g_loop);
     g_b.state = BURST_QUIET;
     if (g_b.says >= 2u) {
         g_b.says = 0u;
@@ -3027,6 +3027,7 @@ static void hop_step(void) {
     if (HOP->done != g_hop_done) {
         g_hop_done = HOP->done;
         g_hops++;
+        fpvos_loop_spoilt(&g_loop); /* the L1C left a reply out for it: that burst comes again */
         g_b.quiet_p = 0u; /* another noise */
         g_comb_new = 4u;
     }

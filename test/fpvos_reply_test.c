@@ -844,10 +844,34 @@ static void test_loop_tpc(void) {
     assert(l.tpc_why == (uint32_t)FPVOS_TPC_WHY_REPLY);
     assert(l.tpc.cur_hdb == FPVOS_TPC_MIN_HDB + FPVOS_TPC_STEP_UP_HDB);
 
+    /* Bursts missed while the width changes are not a fade, also if the change is over before the next look; the same ones without
+     * a change are, and nothing heard (no power): +6 dB */
+    l.tpc.cur_hdb = FPVOS_TPC_MIN_HDB;
+    l.tpc.stress_hdb = 0;
+    l.width.steps = 2;
+    l.width.waits = 1;
+    for (int k = 0; k < 3; k++) fpvos_loop_missed(&l);
+    l.width.waits = 0;
+    now += 200000u;
+    assert(fpvos_loop_tpc(&l, now, 1, 31u, 0u, 0, 0u, 58, 0) == 0);
+    assert(l.tpc.cur_hdb == FPVOS_TPC_MIN_HDB);
+    for (int k = 0; k < 3; k++) fpvos_loop_missed(&l);
+    now += 200000u;
+    assert(fpvos_loop_tpc(&l, now, 1, 31u, 0u, 0, 0u, 58, 0) == 1);
+    assert(l.tpc_why == (uint32_t)FPVOS_TPC_WHY_FADE && l.tpc.cur_hdb == FPVOS_TPC_MIN_HDB + FPVOS_TPC_STEP_FAST_HDB);
+    l.width.steps = 0;
+
+    /* A reply left out for another channel (the bridge's hop_step() says so): the burst that comes again is no lost reply */
+    for (int k = 0; k < 14; k++) assert(fpvos_loop_block(&l, 1, seq++, 1) == 0u);
+    fpvos_loop_spoilt(&l);
+    for (int k = 0; k < 2; k++) assert(fpvos_loop_block(&l, 1, seq++, 1) == 0u);
+    for (int k = 0; k < 2; k++) assert(fpvos_loop_block(&l, 1, (uint8_t)(seq - 4u + (uint8_t)k), 1) == 0u);
+    assert(l.lost_replies == 1u);
+
     /* Verify FPVOS_TPC_REPORT packs and unpacks cleanly. */
     const uint32_t rep = FPVOS_TPC_REPORT(l.tpc.cur_hdb, l.tpc_why, l.tpc.updates, 38u, l.lost_replies);
     assert((int8_t)(rep & 0xffu) == l.tpc.cur_hdb);
-    assert(((rep >> 8) & 15u) == (uint32_t)FPVOS_TPC_WHY_REPLY);
+    assert(((rep >> 8) & 15u) == (uint32_t)FPVOS_TPC_WHY_FADE);
     assert(((rep >> 20) & 0xffu) == 38u);
     assert(((rep >> 28) & 15u) == 1u);
 }

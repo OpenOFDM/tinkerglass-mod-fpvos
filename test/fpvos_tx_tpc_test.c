@@ -289,8 +289,9 @@ static void test_fade_and_unlink_emergency_boost(void) {
     fpvos_tx_tpc_step(&t, &in, &out);
     assert(t.cur_hdb == 4);
 
-    /* Sudden deep fade (>= 2 missed bursts) -> immediate +6 dB jump! */
+    /* Sudden deep fade, nothing heard any more -> immediate +6 dB jump! */
     in.now_us        = 1200000u;
+    in.rx_power      = 0u;
     in.missed_bursts = 2u;
     in.missed_streak = 2u;
     fpvos_tx_tpc_step(&t, &in, &out);
@@ -318,12 +319,79 @@ static void test_fade_and_unlink_emergency_boost(void) {
     /* Re-link at close range: holds, decays stress, and steps back down to floor! */
     in.linked     = 1;
     in.atten_step = 31u;
+    in.rx_power   = 158000u;
     uint64_t relink_t = 15000000u;
     for (int i = 0; i < 160; i++) {
         in.now_us = relink_t + (uint64_t)i * 200000u;
         fpvos_tx_tpc_step(&t, &in, &out);
     }
     assert(t.cur_hdb == FPVOS_TPC_MIN_HDB);
+}
+
+/* Missed bursts while the signal is known: no further than the path loss and the stress margin ask for. */
+static void test_misses_with_known_signal_are_limited(void) {
+    struct fpvos_tx_tpc t;
+    struct fpvos_tx_tpc_in in;
+    struct fpvos_tx_tpc_out out;
+    memset(&in, 0, sizeof in);
+    in.linked      = 1;
+    in.gain_valid  = 1;
+    in.rx_power    = 158000u;
+    in.air_dbm_hdb = 40;
+    in.reg_cap_hdb = 58;
+
+    /* Close by, two or more missed every second (interference at the goggles): stays at the floor */
+    fpvos_tx_tpc_init(&t, 1, FPVOS_TPC_MIN_HDB, 58, 4);
+    in.atten_step = 31u;
+    for (int i = 0; i < 300; i++) {
+        in.now_us        = 1000000u + (uint64_t)i * 200000u;
+        in.missed_bursts = (i % 5 == 2) ? 3u : 0u;
+        in.missed_streak = (i % 25 == 2) ? 2u : 0u;
+        fpvos_tx_tpc_step(&t, &in, &out);
+        assert(t.cur_hdb == 4);
+    }
+
+    /* Further away (75 dB: +10 dBm wanted): at once up by the stress margin, and never more */
+    fpvos_tx_tpc_init(&t, 1, FPVOS_TPC_MIN_HDB, 58, 20);
+    in.atten_step = 15u;
+    for (int i = 0; i < 300; i++) {
+        in.now_us        = 1000000u + (uint64_t)i * 200000u;
+        in.missed_bursts = (i % 5 == 2) ? 3u : 0u;
+        in.missed_streak = 0u;
+        fpvos_tx_tpc_step(&t, &in, &out);
+        assert(t.cur_hdb <= 20 + FPVOS_TPC_STRESS_MAX_HDB);
+        if (i == 2) assert(t.cur_hdb == 20 + FPVOS_TPC_STRESS_MAX_HDB && out.reason == FPVOS_TPC_WHY_FADE);
+    }
+
+    /* The same misses with a lost reply: that is about us, up without that limit */
+    fpvos_tx_tpc_init(&t, 1, FPVOS_TPC_MIN_HDB, 58, 4);
+    in.atten_step    = 31u;
+    in.missed_bursts = 2u;
+    in.lost_replies  = 1u;
+    in.now_us        = 1000000u;
+    fpvos_tx_tpc_step(&t, &in, &out);
+    assert(t.cur_hdb == 16 && out.reason == FPVOS_TPC_WHY_REPLY);
+}
+
+/* The air unit goes up from 16 to 23 dBm and down again, on the same path: ours stays where it is */
+static void test_air_power_change_moves_nothing(void) {
+    struct fpvos_tx_tpc t;
+    struct fpvos_tx_tpc_in in;
+    struct fpvos_tx_tpc_out out;
+    memset(&in, 0, sizeof in);
+    in.linked      = 1;
+    in.gain_valid  = 1;
+    in.reg_cap_hdb = 58;
+    fpvos_tx_tpc_init(&t, 1, FPVOS_TPC_MIN_HDB, 58, 16); /* 16 dBm at 28 dB: 73 dB, +8 dBm wanted */
+    for (int i = 0; i < 300; i++) {
+        const int up = i >= 100 && i < 200;
+        in.now_us      = 1000000u + (uint64_t)i * 200000u;
+        in.air_dbm_hdb = up ? 46 : 32;
+        in.atten_step  = up ? 17u : 14u;       /* 6 dB, */
+        in.rx_power    = up ? 199000u : 158000u; /* and 1 */
+        fpvos_tx_tpc_step(&t, &in, &out);
+        assert(t.cur_hdb == 16);
+    }
 }
 
 static void test_thermal_throttle_blocks_up_allows_down(void) {
@@ -385,6 +453,8 @@ int main(void) {
     test_single_miss_does_not_boost();
     test_lost_reply_boost_and_recovery();
     test_fade_and_unlink_emergency_boost();
+    test_misses_with_known_signal_are_limited();
+    test_air_power_change_moves_nothing();
     test_thermal_throttle_blocks_up_allows_down();
     printf("fpvos_tx_tpc_test: ALL PASS\n");
     return 0;
