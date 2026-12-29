@@ -1792,7 +1792,7 @@ static struct {
     int32_t  snr;                       /* the bursts' over the noise ahead of them, 1/10 dB, some 8 bursts' */
     uint32_t jumped, jumps_after;       /* a jump's samples are in g_jump; none before so many slots */
     uint32_t was, was_bb;               /* the width before this one while no burst has shown that the air unit is here; since when */
-    uint32_t cp_mrc, cp_seq, cp_pil_busy, cp_w_gen, cp_w_slot, hop_due, hop_seq; /* CP M7 per-subcarrier 4-ant MRC/IRC state */
+    uint32_t cp_mrc, cp_seq, cp_pil_busy, cp_w_gen, cp_w_slot, hop_due, hop_seq, half_due; /* CP M7 per-subcarrier 4-ant MRC/IRC state */
 } g_b;
 
 #define CP_CTRL ((volatile struct fpvos_cp_ctrl *)(uintptr_t)TG_S2DSP_CP_CTRL_GLOBAL)
@@ -1854,8 +1854,11 @@ static int cp_run_header(void) {
         (void)cp_wait_ack(g_b.cp_seq, CP_MRC_TIMEOUT_BB);
         g_b.cp_pil_busy = 0u;
     }
-    const uint32_t irc_f  = (g_bench & FPVOS_RXGAIN_NO_IRC) ? 0u : FPVOS_CP_F_IRC;
-    const uint32_t half_f = (g_b.carried && !g_b.anchored) ? FPVOS_CP_F_NEED_HALF : 0u;
+    /* The first one after a change of width has more to find out, and at 40 MHz no time for it: without the noise's directions, which it hardly knows yet, and
+     * its place is looked at once the samples are safe (burst_first40()) */
+    const uint32_t first  = g_b.carried && !g_b.anchored, first40 = first && burst_keeps_all();
+    const uint32_t irc_f  = first40 || (g_bench & FPVOS_RXGAIN_NO_IRC) ? 0u : FPVOS_CP_F_IRC;
+    const uint32_t half_f = first && !first40 ? FPVOS_CP_F_NEED_HALF : 0u;
     const uint32_t says_f = (burst_to() && g_b.anchored) ? FPVOS_CP_F_NEED_SAYS : 0u;
     const uint32_t sway_f = (g_bench & FPVOS_RXGAIN_NO_SWAY) ? FPVOS_CP_F_SKIP_SWAY : 0u;
     const uint32_t hop_f  = burst_keeps_all() ? FPVOS_CP_F_HOP_LATER : 0u;
@@ -2455,7 +2458,7 @@ static void burst_begin(void) {
     fpvos_sway_begin(&g_b.sway, g_b.t.step);
     g_comb_tlm = (uint32_t)fpvos_comb_size_n((const int32_t (*)[2])&g_comb.w[0], 1u) | (uint32_t)fpvos_comb_size_n((const int32_t (*)[2])&g_comb.w[1], 1u) << 16;
     g_comb_tlm2 = g_b.ants < 4u ? 0u : (uint32_t)fpvos_comb_size_n((const int32_t (*)[2])&g_comb.w[2], 1u) | (uint32_t)fpvos_comb_size_n((const int32_t (*)[2])&g_comb.w[3], 1u) << 16;
-    g_b.k = g_b.unread = g_b.swayed = g_b.again_head = g_b.keep = g_b.hop_due = 0u;
+    g_b.k = g_b.unread = g_b.swayed = g_b.again_head = g_b.keep = g_b.hop_due = g_b.half_due = 0u;
     g_b.state = BURST_SYMBOLS;
 }
 static void burst_measured(void) {
@@ -2589,6 +2592,51 @@ static void burst_gain_set(void) {
     g_b.gain_seq = l1c_lite_post(FPVOS_L1C_CMD_SET_GAIN_STEPS, burst_mask(), rxgain_lite_steps(g_b.ants), 0u);
 }
 
+/* The first burst after a change of width, at 40 MHz: `by` off the place it was expected at. The ring does not wait for it to be read there (it has 1 ms, and a
+ * header takes half of that), so the next one is taken there. It gets no reply, so what was in it comes again. */
+static void burst_moved(int32_t by) {
+    g_b.t.at = fpvos_wide_add(&g_b.t.s, g_b.t.at, by);
+    g_b.aside_by = 0;
+    g_b.k = 0u; /* neither half has been read, also when the samples are there already */
+    burst_next(0);
+    burst_tell(0u);
+}
+/* Its header is through. 1: it was not at its place, on to the next one. Else its samples are taken, and burst_step() looks at the rest after that. */
+static uint32_t burst_first40(int fits) {
+    const fpvos_wide_track *t = &g_b.t;
+    int32_t by = 0;
+    if (!fits) {
+        if (g_b.carried != 1u) return 0u;
+        for (uint32_t which = 0u; which < 2u && !by; which++) {
+            if (fpvos_wide_aligned(burst_yhead0_ptr(), &BURST_DSP(FPVOS_BURST_AT_SYM0 + 4u * which * FPVOS_BURST_TONES * t->s.m), &t->s, &by)) by *= 16;
+        }
+        if (by >= (int32_t)t->s.fft / 2 || by <= -(int32_t)t->s.fft / 2) {
+            g_b.carried = 2u;
+            burst_moved(by);
+            return 1u;
+        }
+        burst_unread(0u);
+        burst_unread(1u);
+        burst_find(); /* sooner than trying one place after the other, a burst each */
+        g_b.carried = 2u; /* and the first one that is found gets its reply */
+        burst_tell(0u);
+        return 1u;
+    }
+    by = fpvos_wide_late(t, &BURST_DSP(FPVOS_BURST_AT_NUM));
+    if (g_b.carried != 1u || (by <= BURST_OFF && by >= -BURST_OFF)) {
+        g_b.half_due = 1u;
+        return 0u;
+    }
+    if (g_b.halves < 5u && fpvos_wide_half_sway(burst_said_ptr() + FPVOS_BURST_TONES * t->s.m, t->s.m)) {
+        g_b.halves++;
+        by += (int32_t)(8u * t->s.fft);
+    } else {
+        g_b.carried = 2u;
+    }
+    burst_moved(by);
+    return 1u;
+}
+
 /* The header is the air unit's: does it say that it goes to another channel? At 40 MHz only that here: the data's symbols have to be taken first, and
  * the message is read once they are (cp_fpvos.c, hop_rest()) */
 static int burst_hop_heard(void) {
@@ -2634,6 +2682,16 @@ static uint32_t burst_step(void) {
             g_b.keep = 2u;
             if (g_b.hop_due && CP_CTRL->said_seq == g_b.hop_seq) (void)burst_hop_heard();
             g_b.hop_due = 0u;
+            if (g_b.half_due) {
+                g_b.half_due = 0u;
+                if (g_b.halves < 5u && fpvos_wide_half_sway(burst_said_ptr() + FPVOS_BURST_TONES * t->s.m, t->s.m)) {
+                    g_b.halves++;
+                    g_b.anchored = 0u;
+                    sched_stop();
+                    burst_moved((int32_t)(8u * t->s.fft));
+                    return 0u;
+                }
+            }
             if (g_b.k == 15u) {
                 g_b.half = g_b.pair = 0u;
                 g_b.state = BURST_PAIRS;
@@ -2659,6 +2717,7 @@ static uint32_t burst_step(void) {
             if (blind && (g_bench & 0xffu) && (--g_bench & 0xffu) == 0u) g_bench &= ~FPVOS_RXGAIN_BLIND;
             const int32_t along = blind ? 0 : (int32_t)BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_ALONG), all = (int32_t)BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_ALL);
             g_b.seen_rate = BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_RATE);
+            if (g_b.carried && !g_b.anchored && burst_keeps_all() && burst_first40(FPVOS_SYM0_FITS(along, all))) return 0u;
             if (!FPVOS_SYM0_FITS(along, all) && g_b.carried == 1u && !g_b.anchored && g_b.aside < BURST_ASIDES) {
                 int32_t by = 0; /* it is near: it says how far itself. Else half symbols after the place, before it */
                 for (uint32_t which = 0u; which < 2u && !by; which++) {
@@ -2685,6 +2744,10 @@ static uint32_t burst_step(void) {
                 burst_gain_gone();
                 burst_next(0);
                 burst_tell(0u);
+            } else if (g_b.half_due) {
+                burst_anchor();
+                g_b.anchored = 1u;
+                g_b.aside = 0u;
             } else if (g_b.carried && !g_b.anchored) { /* the first one at this width: it gets its reply already */
                 g_b.aside_by = 0;
                 const int half = g_b.halves < 5u && fpvos_wide_half(burst_said_ptr() + FPVOS_BURST_TONES * t->s.m, t->s.m);
@@ -2796,7 +2859,9 @@ static uint32_t burst_step(void) {
         const uint32_t k = g_b.keep ? g_b.kk : g_b.k;
         const uint32_t first = fpvos_wide_window(t, k);
         const uint32_t most = g_b.keep ? (FPVOS_WIDE_SYMS - k) : (k < 3u ? 3u - k : k < 15u ? 15u - k : FPVOS_WIDE_SYMS - k);
-        if (burst_from(burst_now(), first) > (int32_t)(g_b.ring - 1024u - 4u * t->s.symbol)) { /* the ring has gone over them */
+        /* (at 40 MHz the data's symbols are done a little faster than they come, one after the other, so if there is time for the first there is for the rest) */
+        const uint32_t spare = g_b.keep == 1u && burst_keeps_all() ? 1u : 4u;
+        if (burst_from(burst_now(), first) > (int32_t)(g_b.ring - 1024u - spare * t->s.symbol)) { /* the ring has gone over them */
             g_b.overruns++;
             burst_next(-1);
             break;

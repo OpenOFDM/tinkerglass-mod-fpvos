@@ -105,6 +105,21 @@ static inline int fpvos_wide_half(const volatile uint32_t *said, uint32_t m) {
     return along < 2u * across;
 }
 
+/* The same by the tones that fpvos_sway_head() takes: they are there without more work. All over the band, so the rows have to be by the channel */
+static inline int fpvos_wide_half_sway(const volatile uint32_t *said, uint32_t m) {
+    const uint32_t n = 432u * m;
+    uint32_t along = 0u, across = 0u;
+    for (uint32_t j = 0u; j < 96u; j++) {
+        uint32_t i = j * (n / 96u) & ~1u;
+        if (i >= n / 2u) i++;
+        const uint32_t v = said[i];
+        const int32_t re = (int16_t)(v & 0xffffu), im = (int32_t)v >> 16;
+        along += (uint32_t)(re < 0 ? -re : re);
+        across += (uint32_t)(im < 0 ? -im : im);
+    }
+    return along < 2u * across;
+}
+
 /* A window next to symbol 0 still shows how far: from one even tone to the next but one the turn is the delay's. `row`: symbol 0's
  * tones as they came, `sym0`: the values sent (fpvos_burst_sym0()). Samples, up to a quarter of a symbol either way, as it is the same
  * again after half of one. Returns 0 if it is not that symbol. */

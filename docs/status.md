@@ -200,6 +200,10 @@ running link and also while armed; how, in architecture.md, "Session" and "Chang
   half burst sent again at five of them. The first three had the picture running; then the air unit stopped sending pictures at 95 °C, see below.
 - **There is no time to give away in the header at 40 MHz.** Checking the signs of symbol 0 ahead of every estimate, 72 us, made a third of all bursts late (393 of 1,200). They are checked only after a burst that was not surely
   the air unit's (`fpvos_cp_pick_signs()`), it is always one estimate, and being late leaves the carrier alone. The header takes 509 to 519 us, 635 at the most.
+- **Steps up to 40 MHz lost bursts, now fewer; not proven clean.** In the first flight (2026-12-28, 170 s) 4 of 5 steps up lost some 4 bursts or more, a stutter each. The first burst after the step had more to do in its header
+  (the noise's directions, the check for half a symbol) than the ring leaves time for. Now it does without the first, and the check comes once the samples are safe (`burst_first40()`). In a timing model: 1 to 4 late bursts
+  before, none now. On the bench with a P1: none late at the two steps up that were seen, but one of them still broke the picture for 67 ms, and a step down for 107 ms, neither explained; the run ended after one of six rounds.
+  Never flown. Also new, for every burst at 40 MHz: the data's symbols are still tried with one symbol of the ring to spare, not four.
 - AUTO took its own air unit on 5839 MHz for noise and moved: before the link its pauses do not show in the levels (105 dB, 99 in the quietest eighth of a millisecond). It now waits up to 10 s for the signal over the noise
   that the modem measures between the bursts of a link of 10 MHz and more, and stays from 25 dB on: on the bench 53 dB, and it stayed. A link that stays at 5 MHz goes by the levels alone, as before.
 - **The air unit ran hot in these runs.** On the bench a P1 at 25 mW went from 78 to 95 °C within half a minute at 40 MHz. In two runs it stopped its encoder there and said so (`stopped` in the log's `air=`), while the link
