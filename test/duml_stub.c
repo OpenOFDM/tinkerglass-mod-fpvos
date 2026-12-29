@@ -144,9 +144,9 @@ int duss_hal_device_close(void *h) { (void)h; return 0; }
 static struct {
     pthread_mutex_t mu;
     pthread_cond_t cv;
-    void *next[8], *on;
+    void *next[8], *on, *was; /* was: given back at the last refresh. The panel may still be reading it */
     unsigned n, frames;
-    int run, colour;
+    int run, colour, was_colour;
     int32_t x, y, on_x, on_y;
     int (*pop)(void *, int8_t, void *, void *);
     void *user;
@@ -165,8 +165,10 @@ static void *refresh(void *arg) {
         void *back[9];
         unsigned n = 0;
         if (D.on && row(D.on, 0) != D.colour) D.torn++; /* written to while it was shown */
+        if (D.was && row(D.was, 0) != D.was_colour) D.torn++; /* or too soon after */
+        D.was = NULL;
         if (D.n) {
-            if (D.on) back[n++] = D.on;
+            if (D.on) back[n++] = D.was = D.on, D.was_colour = D.colour;
             for (unsigned i = 0; i + 1u < D.n; i++) back[n++] = D.next[i];
             D.on = D.next[D.n - 1u];
             D.colour = row(D.on, 0);

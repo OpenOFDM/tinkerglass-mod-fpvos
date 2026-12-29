@@ -166,6 +166,7 @@ struct fpvos_video_out {
     void *todo;           /* decoded, waiting */
     void *big_frame[N_BIG_BUFS];
     int big_busy[N_BIG_BUFS];
+    uint32_t big_freed[N_BIG_BUFS], big_frees; /* when each came back, in order of coming back */
 
     /* the panel locked to the camera; under mu but for `panel`, which is the refresh thread's */
     panel_out panel;
@@ -360,6 +361,7 @@ static void release_shown(fpvos_video_out *v, void *fb) {
         if (v->big_frame[i] != fb) continue;
         pthread_mutex_lock(&v->mu);
         v->big_busy[i] = 0;
+        v->big_freed[i] = ++v->big_frees;
         pthread_cond_broadcast(&v->big_cv);
         pthread_mutex_unlock(&v->mu);
         return;
@@ -846,7 +848,9 @@ static void *enlarge_worker(void *arg) {
         if (v->paused) continue;
         const int big = v->big && !v->engine_failed;
         int b = -1;
-        for (int i = 0; v->todo && big && i < N_BIG_BUFS && b < 0; i++) if (!v->big_busy[i]) b = i;
+        /* The longest free: one that only just came back may still be on the panel, and writing into it tears the picture */
+        for (int i = 0; v->todo && big && i < N_BIG_BUFS; i++)
+            if (!v->big_busy[i] && (b < 0 || v->big_freed[i] < v->big_freed[b])) b = i;
         if (!v->todo || (big && b < 0)) {
             pthread_cond_wait(&v->big_cv, &v->mu);
             continue;

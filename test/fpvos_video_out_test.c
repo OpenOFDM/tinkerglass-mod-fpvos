@@ -55,15 +55,24 @@ static size_t au(uint8_t *out, uint32_t w, uint32_t h, uint8_t colour) {
     return n;
 }
 
-static void whole(fpvos_video_out *v, int w, int h, int pictures, uint8_t colour) {
+static void whole_one(fpvos_video_out *v, int w, int h, uint8_t colour) {
     uint8_t a[256];
-    for (int i = 0; i < pictures; i++) {
-        const size_t n = au(a, (uint32_t)w, (uint32_t)h, (uint8_t)(colour + i % 2));
-        assert(fpvos_video_submit_au(v, a, n, now_us()) == 0);
-        usleep(12000);
-    }
     const size_t n = au(a, (uint32_t)w, (uint32_t)h, colour);
     assert(fpvos_video_submit_au(v, a, n, now_us()) == 0);
+    usleep(12000);
+}
+
+static void whole(fpvos_video_out *v, int w, int h, int pictures, uint8_t colour) {
+    uint8_t a[256];
+    for (int i = 0; i < pictures; i++) whole_one(v, w, h, (uint8_t)(colour + i % 2));
+    const size_t n = au(a, (uint32_t)w, (uint32_t)h, colour);
+    assert(fpvos_video_submit_au(v, a, n, now_us()) == 0);
+    usleep(60000);
+}
+
+/* Each in a colour of its own: a buffer written to too soon shows */
+static void colours(fpvos_video_out *v, int w, int h, int pictures, uint8_t first) {
+    for (int i = 0; i < pictures; i++) whole_one(v, w, h, (uint8_t)(first + i));
     usleep(60000);
 }
 
@@ -98,8 +107,10 @@ static void *again(void *arg) { /* as the receiver does it: from a thread that s
     assert(fpvos_video_again(v, FPVOS_CODEC_HEVC, 1280, 720, 0) == 0);
     usleep(50000);
     on_panel(1920, 1080, 10, 10); /* the last picture stays */
+    colours(v, 1280, 720, 60, 110);
+    on_panel(1920, 1080, 169, 169); /* enlarged */
     whole(v, 1280, 720, 20, 20);
-    on_panel(1920, 1080, 20, 20); /* enlarged */
+    on_panel(1920, 1080, 20, 20);
 
     assert(fpvos_video_again(v, FPVOS_CODEC_HEVC, 1408, 1056, 0) == 0);
     on_panel(1920, 1080, 20, 20); /* and where it is */
