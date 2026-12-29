@@ -57,7 +57,7 @@ not leave our firmware on the radio. `join` has a child of its own, the video de
   start only (video mode, strips, a bandwidth that takes another program), `join` ends and the supervisor starts it again. After 4 failures of
   the radio in a row, or crashes, the session gives up.
 - **Start and stop.** The FPVOS row (`aircraft.c`) starts a session, or opens the channel list while one runs;
-  it has the tick meanwhile.
+  it has the tick meanwhile. Its picture is `assets/tile.rgba`, made into a bitmap of the UI's for every list; if that fails it has none.
   Choosing another aircraft writes `run/fpvos/leave`, on which the supervisor ends the session. Another mod's row is held back then, because that mod would take the radio before it is
   back: it has to be chosen again.
 - **Channels** (`fpvos_channels.h`), as fpvOS's own receiver has them. Where an air unit starts does not depend on us (a P1: 5805 MHz, then 5839 until told otherwise), so we look for it. What is chosen in the list

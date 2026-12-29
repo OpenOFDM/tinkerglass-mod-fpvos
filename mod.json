@@ -50,7 +50,9 @@
     "assets/fpvos_burst_boot.bin",
     "assets/fpvos_burst1.bin",
     "assets/fpvos_burst2.bin",
-    "assets/fpvos_burst4.bin"
+    "assets/fpvos_burst4.bin",
+    "assets/icon.rgba",
+    "assets/tile.rgba"
   ],
   "build": {
     "preload": {
@@ -329,6 +331,7 @@
     {
       "label": "fpvOS",
       "subtitle": "Channel of the air unit",
+      "icon": "assets/icon.rgba",
       "run": "channels",
       "page_label": "Channels",
       "priority": 210
@@ -336,6 +339,7 @@
     {
       "label": "Pair fpvOS",
       "subtitle": "Choose this, then press the air unit's pairing button",
+      "icon": "assets/icon.rgba",
       "run": "channels",
       "args": ["--pair"],
       "page_label": "Pair",
@@ -344,6 +348,7 @@
     {
       "label": "fpvOS air unit power",
       "subtitle": "What the air unit may send with when armed",
+      "icon": "assets/icon.rgba",
       "run": "channels",
       "args": ["--power"],
       "page_label": "Air unit power",
@@ -352,6 +357,7 @@
     {
       "label": "fpvOS video mode",
       "subtitle": "Size and rate of the air unit's picture",
+      "icon": "assets/icon.rgba",
       "run": "channels",
       "args": ["--video"],
       "page_label": "Video mode",

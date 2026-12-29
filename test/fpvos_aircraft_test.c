@@ -24,9 +24,80 @@ static void *s_at(void *ds, int i) { (void)ds; return i >= 0 && i < STOCK + g_ot
 static void s_set(void *self, int i) { (void)self; g_set = i; }
 static void *f_str(const char *s) { return strdup(s); }
 static void *f_share(void *s) { return s; }
-static void *f_obj(const void *c, long a) { (void)c; (void)a; return calloc(1, 64); }
+static void *f_obj(const void *c, long a) { (void)c; (void)a; return calloc(1, 80); }
 static void *f_copy(void *t) { void *n = malloc(256); memcpy(n, t, 256); return n; }
 static void f_post(slot_t s, void *sender) { (void)sender; g_posted += s.fn == DISMISS; }
+
+/* The UI's bitmaps: rows with some room between them */
+#define ROW (TILE_W * 4 + 32)
+static unsigned char g_raw[64], g_lk[16], g_px[ROW * TILE_H], *g_px_at = g_px;
+static int g_made, g_unlocked, g_no_lock;
+static void *g_pic;
+static void *f_create(int f, uint64_t size, uint64_t z, int n) {
+    assert(!f && size == ((uint64_t)TILE_H << 32 | TILE_W) && !z && n == 1);
+    g_made++;
+    memset(g_px, 0x55, sizeof g_px);
+    for (int i = 0; i < 64; i++) g_raw[i] = (unsigned char)i;
+    return g_raw;
+}
+static void *f_lock(void *b, int n, uint64_t at, uint64_t size, int r, int w) {
+    assert(b == g_raw && !n && !at && size == ((uint64_t)TILE_H << 32 | TILE_W) && !r && w == 1);
+    const int d[2] = { 4, ROW };
+    memcpy(g_lk, &g_px_at, 8);
+    memcpy(g_lk + 8, d, 8);
+    return g_no_lock ? NULL : g_lk;
+}
+static void f_unlock(void *l) { assert(l == g_lk); g_unlocked++; }
+static void f_bitmap(void *value, void *bitmap) { assert(value); g_pic = bitmap; }
+
+static void picture(void *(*at)(void *, int), int row) {
+    /* no file, one that is cut short, one too large: the row is there without a picture */
+    char p[400];
+    snprintf(p, sizeof p, "%s/tile", g_dir);
+    unsigned char f[12 + 2 * 1 * 4] = { 'N', 'C', '0', '1', 2, 0, 0, 0, 2, 0, 0, 0, 200, 100, 50, 255, 200, 100, 50, 51 };
+    assert(!icon_load(p) && at(NULL, row) && !g_made);
+    for (int k = 0; k < 3; k++) {
+        f[8] = k == 0 ? 2 : 1;           /* two rows said, one there; then right; then too wide */
+        f[4] = k == 2 ? 201 : 2;
+        const int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        assert(fd >= 0 && write(fd, f, sizeof f) == (ssize_t)sizeof f && close(fd) == 0);
+        assert(icon_load(p) == (k == 1));
+        if (k != 1) { assert(at(NULL, row) && !g_pic); continue; }
+        assert(at(NULL, row) && g_made == 1 && g_unlocked == 1 && g_pic);
+        const unsigned char *d = g_px + 59 * ROW + 99 * 4, is[8] = { 50, 100, 200, 255, 10, 20, 40, 51 };
+        assert(!memcmp(d, is, 8) && !d[-1] && !d[8] && g_px[TILE_W * 4] == 0x55); /* in the middle, premultiplied */
+        const unsigned char *o = g_pic;
+        assert(*(void *const *)(o + 40) == g_raw && o[48] == 12 && o[52] == 20 && !memcmp(o + 56, g_raw + 4, 8) && o[65] == 1);
+        g_pic = NULL;
+    }
+    unlink(p);
+
+    /* the one we ship fills the tile; every list gets a new one */
+    assert(icon_load("assets/tile.rgba"));
+    g_made = 0;
+    assert(at(NULL, row) && g_pic && at(NULL, row) && g_made == 2);
+    int lime = 0, white = 0;
+    for (int i = 0; i < TILE_W * TILE_H; i++) {
+        const unsigned char *d = g_px + i / TILE_W * ROW + i % TILE_W * 4;
+        lime += d[0] < 40 && d[1] > 220 && d[2] > 150 && d[2] < 220;
+        white += d[0] > 240 && d[1] > 240 && d[2] > 240;
+    }
+    assert(lime > 1000 && white > 1000);
+
+    /* the UI gives no bitmap: the row stays, and it is not asked again */
+    g_pic = NULL;
+    g_no_lock = 1;
+    assert(at(NULL, row) && at(NULL, row) && !g_pic && g_made == 3);
+    g_no_lock = 0;
+    assert(icon_load("assets/tile.rgba"));
+    g_px_at = NULL;
+    assert(at(NULL, row) && at(NULL, row) && !g_pic && g_made == 4);
+    g_px_at = g_px;
+    /* a UI without these functions */
+    assert(icon_load("assets/tile.rgba"));
+    g_ew.create_bmp = NULL;
+    assert(at(NULL, row) && !g_pic && g_made == 4);
+}
 
 static const char *request(void) { /* the launch request, taken away; "" none */
     static char b[64];
@@ -105,6 +176,9 @@ int main(void) {
         }
         close(fd);
     }
+    g_other = 0;
+    g_ew.set_bitmap = f_bitmap; g_ew.create_bmp = f_create; g_ew.lock_bmp = f_lock; g_ew.unlock_bmp = f_unlock; g_ew.res_bmp = (void *)2;
+    picture(at, STOCK);
     char cmd[80];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir);
     assert(system(cmd) == 0);

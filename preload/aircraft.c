@@ -5,7 +5,7 @@
  * Select Aircraft is a radio group fed by DuStatusMenuUavSwitchItemMenuDataSource. Three pointers are replaced:
  *
  *   vtable Size   what was there + 1
- *   vtable At     the extra index returns a copy of a stock tile, "FPVOS"
+ *   vtable At     the extra index returns a copy of a stock tile, "FPVOS", with a picture of its own (assets/tile.rgba)
  *   GOT setter    a press on it starts a session, or opens the channel list while a session runs. A press on
  *                 another row ends a running session: an aircraft of DJI's then goes on to what was there, another mod's
  *                 row does not, since it would take the radio before it is back (press it again then)
@@ -69,6 +69,12 @@ typedef struct {
     void *(*new_obj)(const void *cls, long arg);
     void *(*copy_tile)(void *tile);
     void  (*post)(slot_t slot, void *sender);
+    /* optional, for the tile's own picture: without them it has none */
+    void  (*set_bitmap)(void *value, void *bitmap);
+    void *(*create_bmp)(int, uint64_t, uint64_t, int);
+    void *(*lock_bmp)(void *, int, uint64_t, uint64_t, int, int);
+    void  (*unlock_bmp)(void *);
+    const void *res_bmp;
 } ew_syms_t;
 
 static const tg_host *H;
@@ -93,6 +99,68 @@ static void leave(void)
     else NOTE(TG_WARN, "another aircraft was chosen, but the session cannot be told");
 }
 
+/* ---- the tile's picture, as stock_ui.c of the Analog mod makes its own ---- */
+
+#define TILE_W 200                  /* of DuStatusMenuUavSwitchIndexedImageMenuItem's image */
+#define TILE_H 120
+static unsigned char g_icon[TILE_W * TILE_H * 4];   /* premultiplied BGRA, as the UI has it */
+static int g_icon_ok;
+static uint64_t xy(int x, int y) { return (uint32_t)x | (uint64_t)(uint32_t)y << 32; }
+
+/* NC01: "NC01", width, height (LE32), RGBA; into the middle */
+static int icon_load(const char *path)
+{
+    static unsigned char line[TILE_W * 4];
+    unsigned char h[12];
+    g_icon_ok = 0;
+    memset(g_icon, 0, sizeof g_icon);
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    if (read(fd, h, 12) == 12 && !memcmp(h, "NC01", 4)) {
+        const int w = h[4] | h[5] << 8, n = h[8] | h[9] << 8, x0 = (TILE_W - w) / 2, y0 = (TILE_H - n) / 2;
+        g_icon_ok = w > 0 && n > 0 && w <= TILE_W && n <= TILE_H;
+        for (int y = 0; g_icon_ok && y < n; y++) {
+            if (read(fd, line, (size_t)w * 4) != w * 4) { g_icon_ok = 0; break; }
+            for (int x = 0; x < w; x++) {
+                unsigned char *d = g_icon + ((y0 + y) * TILE_W + x0 + x) * 4;
+                const unsigned a = line[4 * x + 3];
+                for (int c = 0; c < 3; c++) d[c] = (unsigned char)((line[4 * x + 2 - c] * a + 127) / 255);
+                d[3] = (unsigned char)a;
+            }
+        }
+    }
+    close(fd);
+    return g_icon_ok;
+}
+
+/* A ResourcesBitmap around a new bitmap with the picture; NULL: none, and it is not tried again */
+static void *tile_bitmap(void)
+{
+    if (!g_icon_ok || !g_ew.set_bitmap || !g_ew.create_bmp || !g_ew.lock_bmp || !g_ew.unlock_bmp || !g_ew.res_bmp) return NULL;
+    g_icon_ok = 0;
+    unsigned char *raw = g_ew.create_bmp(0, xy(TILE_W, TILE_H), 0, 1);
+    unsigned char *lk = raw ? g_ew.lock_bmp(raw, 0, 0, xy(TILE_W, TILE_H), 0, 1) : NULL;
+    unsigned char *o = NULL;
+    if (lk) {
+        unsigned char *px = *(unsigned char **)lk;
+        const int dx = *(int *)(lk + 8), dy = *(int *)(lk + 12), ok = px && dx == 4 && dy >= TILE_W * 4;
+        for (int y = 0; ok && y < TILE_H; y++) memcpy(px + (long)y * dy, g_icon + y * TILE_W * 4, TILE_W * 4);
+        g_ew.unlock_bmp(lk);
+        o = ok ? g_ew.new_obj(g_ew.res_bmp, 0) : NULL;
+    }
+    if (!o) {
+        NOTE(TG_WARN, "FPVOS tile: the UI gives no bitmap, it stays without a picture");
+        return NULL;
+    }
+    *(void **)(o + 40) = raw;
+    memcpy(o + 48, raw + 12, 4);
+    memcpy(o + 52, raw + 20, 4);
+    memcpy(o + 56, raw + 4, 8);
+    o[65] = 1;
+    g_icon_ok = 1;
+    return o;
+}
+
 /* Built anew for every list: EW collects strings and objects that no live object refers to */
 static void *make_tile(void *ds, int n)
 {
@@ -104,6 +172,8 @@ static void *make_tile(void *ds, int n)
     if (!stock) return NULL;
     void *title = g_ew.new_str("FPVOS");
     void *value = g_ew.new_obj(g_ew.value_class, 0);
+    void *icon = value ? tile_bitmap() : NULL;
+    if (icon) g_ew.set_bitmap(value, icon);
     char *tile = title && value ? g_ew.copy_tile(stock) : NULL;
     if (!tile) return NULL;
     title = g_ew.share_str(title);
@@ -241,6 +311,11 @@ static void resolve(void *h, ew_syms_t *s)
     SYM(copy_tile, "MxBindableMenuItemData_CreateCopy");
     SYM(post, "EwPostSignal");
     SYM(stock_size, "DuStatusMenuUavSwitchItemMenuDataSource_Size");
+    SYM(set_bitmap, "MxBindableMenuItemIndexedImageValue_OnSetBitmap");
+    SYM(create_bmp, "EwCreateBitmap");
+    SYM(lock_bmp, "EwLockBitmap");
+    SYM(unlock_bmp, "EwUnlockBitmap");
+    SYM(res_bmp, "__vmt_ResourcesBitmap");
 #undef SYM
     if (s->ds_vmt) s->set_slot = (void **)((char *)s->ds_vmt + SET_GOT_FROM_VMT);
 }
@@ -275,6 +350,11 @@ static int slots_match(const ew_syms_t *s)
 static void *worker(void *arg)
 {
     (void)arg;
+    char files[200], tile[256];
+    if (H->path(TG_PATH_KIND_FILES, NULL, files, sizeof files) > 0) {
+        snprintf(tile, sizeof tile, "%s/assets/tile.rgba", files);
+        if (!icon_load(tile)) NOTE(TG_WARN, "FPVOS tile: no picture");
+    }
     for (int i = 0; i < 160; i++) {     /* up to 40 s */
         void *h = dlopen("libew_gls.so", RTLD_NOW | RTLD_NOLOAD);
         if (!h) h = dlopen("/system/lib64/libew_gls.so", RTLD_NOW | RTLD_NOLOAD);
