@@ -251,6 +251,7 @@ int fpvos_ui_au(fpvos_ui *ui, const uint8_t *annexb, size_t len, int keyframe, u
 void fpvos_ui_video_prepare(const char *data_dir) { (void)data_dir; }
 fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) { (void)cfg; return NULL; }
 void fpvos_ui_stop(fpvos_ui *ui) { (void)ui; }
+int fpvos_ui_armed(const fpvos_ui *ui) { (void)ui; return -1; }
 void fpvos_ui_osd(fpvos_ui *ui, const ar8030_osd_screen *screen) { (void)ui; (void)screen; }
 void fpvos_ui_air_bytes(fpvos_ui *ui, const uint8_t *data, size_t len) { (void)ui; (void)data; (void)len; }
 void fpvos_ui_picture(fpvos_ui *ui, const fpvos_lat_one *one, uint64_t shown_us, uint32_t lost) { (void)ui; (void)one; (void)shown_us; (void)lost; }

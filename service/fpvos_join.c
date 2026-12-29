@@ -399,7 +399,9 @@ static void join_on_lost(void *ctx) {
 
 static void join_on_osd(const ar8030_osd_screen *s, void *ctx) {
     join_ctx *c = (join_ctx *)ctx;
-    fpvos_osd_link_screen(&c->osd, s);
+    static const ar8030_osd_screen empty;
+    /* the fpvOS HUD draws the flight controller's OSD itself: DJI's overlay gets an empty screen, or both show */
+    fpvos_osd_link_screen(&c->osd, fpvos_ui_gone(c->ui) ? s : &empty);
     fpvos_ui_osd(c->ui, s);
     const int tone = c->session ? fpvos_batt_step(&c->batt, fpvos_osd_batt(s), join_now_us()) : FPVOS_TONE_NONE;
     if (tone && !fpvos_ui_quiet(c->ui, tone)) (void)fpvos_osd_link_tone(&c->osd, tone);
@@ -2000,7 +2002,10 @@ static void join_armed(join_ctx *c, join_ctl *k, uint64_t now) {
     pthread_mutex_lock(&c->rx_mu);
     const int low_power = fpvos_rx_osd(c->rx)->air.low_power, low_setting = fpvos_rx_osd(c->rx)->air.low_setting;
     pthread_mutex_unlock(&c->rx_mu);
-    (void)fpvos_osd_link_armed(&c->osd, fpvos_armed(&k->arm_since, low_power, low_setting, now));
+    int armed = fpvos_armed(&k->arm_since, low_power, low_setting, now);
+    const int fc = fpvos_ui_armed(c->ui); /* the flight controller's own word goes first; -1: none, or no fpvOS HUD */
+    if (fc >= 0) armed = fc ? FPVOS_ARMED_YES : FPVOS_ARMED_NO;
+    (void)fpvos_osd_link_armed(&c->osd, armed);
 }
 
 #define MODE_EVERY_US 4000000u        /* the camera starts anew */

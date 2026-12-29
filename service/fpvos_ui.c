@@ -469,6 +469,8 @@ static int ui_osd_armed(const ar8030_osd_screen *o) {
     return seen && words ? 1 : -1;
 }
 
+int fpvos_ui_armed(const fpvos_ui *ui) { return ui ? __atomic_load_n(&ui->fc_armed, __ATOMIC_RELAXED) : -1; }
+
 static fpvos_ui_menu_world ui_world(const fpvos_ui *ui, uint64_t now) {
     static uint8_t ch[FPVOS_NCH];
     static uint16_t mhz[FPVOS_NCH];
@@ -541,7 +543,7 @@ static void ui_values(fpvos_ui *ui, const ar8030_osd_screen *screen, uint64_t no
     if (fresh & FPVOS_UI_FC_HOME) d.dist_m = f->dist_m;
     if (fresh & FPVOS_UI_FC_MODE) d.armed = f->armed, memcpy(d.mode, f->mode, sizeof d.mode);
 
-    ui->fc_armed = !l->linked ? -1 : fresh & FPVOS_UI_FC_MODE ? f->armed : ui_osd_armed(screen);
+    __atomic_store_n(&ui->fc_armed, !l->linked ? -1 : fresh & FPVOS_UI_FC_MODE ? f->armed : ui_osd_armed(screen), __ATOMIC_RELAXED);
     if (l->linked) {
         d.link_pct = l->quality, d.kbps = l->kbps, d.fps = l->fps, d.latency_ms = l->latency_ms;
         d.mcs = l->mcs;
