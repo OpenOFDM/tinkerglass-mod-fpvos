@@ -32,6 +32,7 @@
     "answers DJI's repeated question for the last O4 background clip from memory during a session, which saves CPU",
     "shows the air unit's OSD, bitrate and signal in DJI's own OSD, and hides what that shows of an O4 link, and its connection messages, during a session",
     "sets the air unit's power and its low power while disarmed as the settings say; the air unit remembers both",
+    "shows a reception HUD of antennas, signal bars, channel and the goggles' battery over the picture, through core.display's overlay card, and hides DJI's battery icon while it does",
     "has the air unit send the video mode chosen for it, 1080p at 60 pictures a second unless another is; the air unit remembers it",
     "sets the air unit's camera, encoder and rate choice as the settings say, in place of what it had; the air unit remembers most of them",
     "has the air unit take its pictures in step with the goggles' screen, without changing the screen's timing; it stops when the link ends",
@@ -102,7 +103,8 @@
           "service/fpvos_tx_cal.c",
           "service/fpvos_join.c",
           "service/fpvos_session.c",
-          "service/fpvos_osd_link.c"
+          "service/fpvos_osd_link.c",
+          "service/fpvos_hud.c"
         ],
         "include": [
           "include",
@@ -293,6 +295,30 @@
       "options": ["Auto", "On", "Off"],
       "live": true,
       "help": "More of the bitrate for the middle of the picture."
+    },
+    "hud_side": {
+      "type": "enum",
+      "label": "Reception HUD",
+      "default": "Center",
+      "options": ["Center", "Right", "Left", "Off"],
+      "live": true,
+      "help": "Antennas, channel, signal level and goggles battery. Green, amber and red say how much gets lost. Center draws a slim single-row strip at the top or bottom edge, Right and Left a compact one at that side. Hides under DJI's menus, takes no button, and is in recordings."
+    },
+    "hud_vpos": {
+      "type": "enum",
+      "label": "HUD position",
+      "default": "Top",
+      "options": ["Top", "Middle", "Bottom"],
+      "live": true,
+      "help": "Top, Middle or Bottom with Left and Right. With Center: the bottom edge with Bottom, else the top."
+    },
+    "hud_size": {
+      "type": "enum",
+      "label": "HUD size",
+      "default": "Medium",
+      "options": ["Small", "Medium", "Large", "Extra large"],
+      "live": true,
+      "help": "The reception HUD's size."
     }
   },
   "menu": [

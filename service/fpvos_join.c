@@ -38,6 +38,7 @@
 #include "fpvos_reply.h"
 #include "fpvos_osd_link.h"
 #include "fpvos_fall.h"
+#include "fpvos_hud.h"
 #include "fpvos_peek.h"
 #include "fpvos_rx.h"
 #include "fpvos_video.h"
@@ -287,6 +288,8 @@ typedef struct {
     fpvos_ch_levels  levels;        /* AUTO: how loud they were */
     uint8_t          channel, on_air; /* the one the link is on; the one the modem says it is on */
     uint32_t         hops;          /* changes, as the modem counts them */
+    int              hud_quality;   /* __atomic: of the last second, for the HUD */
+    uint32_t         ant_levels;    /* __atomic: S2_FIQ_LEVELS_OFF */
     int              level;         /* signal bars in the status, and since when */
     uint64_t         level_us;
 } join_ctx;
@@ -1430,6 +1433,8 @@ static int join_fiq_cb(const uint8_t *slot, void *ctx) {
     uint32_t say;
     memcpy(&say, slot + S2_FIQ_TPC_OFF, sizeof say);
     __atomic_store_n(&c->tpc_report, say, __ATOMIC_RELAXED);
+    memcpy(&say, slot + S2_FIQ_LEVELS_OFF, sizeof say);
+    __atomic_store_n(&c->ant_levels, say, __ATOMIC_RELAXED);
     memcpy(&say, slot + S2_FIQ_SAY_OFF, sizeof say);
     c->say_done = say & 0xffffu;
     __atomic_store_n(&c->falls, (uint8_t)(say >> 24), __ATOMIC_RELAXED);
@@ -1992,6 +1997,18 @@ static void join_air_text(const ar8030_air_report *a, char *out, size_t cap) {
              a->encoder < 0 ? "?" : a->paused ? "paused" : a->encoder ? "video" : "stopped", a->no_picture, a->not_sent, (unsigned long long)a->count);
 }
 
+/* What the HUD shows (fpvos_hud.h), on its thread */
+#define HUD_VIDEO_US 1000000
+static void join_hud(fpvos_hud_in *in, void *ctx) {
+    join_ctx *c = (join_ctx *)ctx;
+    const uint64_t last = __atomic_load_n(&c->last_video_us, __ATOMIC_RELAXED);
+    in->ants = (c->comb_ants == 4 ? 15u : c->comb_ants == 2 ? 3u : 1u << (c->gain_ant & 3u)) & ~(__atomic_load_n(&c->comb_excl, __ATOMIC_RELAXED) & 15u);
+    in->levels = __atomic_load_n(&c->ant_levels, __ATOMIC_RELAXED);
+    in->video = last && (int64_t)(join_now_us() - last) < HUD_VIDEO_US;
+    in->quality = __atomic_load_n(&c->hud_quality, __ATOMIC_RELAXED);
+    in->mhz = fpvos_ch_mhz(__atomic_load_n(&c->channel, __ATOMIC_RELAXED));
+}
+
 static void join_status(join_ctx *c, const char *tone, const char *detail, const char *shortv, int level) {
     char name[48];
     snprintf(name, sizeof name, "%u MHz", open8030_channel_freq_khz(c->channel) / 1000u);
@@ -2318,6 +2335,8 @@ static void *join_ctl_worker(void *arg) {
             const double secs = (double)(now - k->last_osd) / 1e6;
             const int kbps = (int)((double)(st.video_bytes - k->osd_bytes) * 8e-3 / secs + 0.5);
             const int quality = fpvos_rate_quality(blocks - k->osd_blocks, bad - k->osd_bad);
+            __atomic_store_n(&c->hud_quality, quality, __ATOMIC_RELAXED);
+            fpvos_session_hud_battery(fpvos_hud_battery_known());
             k->last_osd = now;
             k->osd_bytes = st.video_bytes;
             k->osd_blocks = blocks;
@@ -2687,6 +2706,8 @@ int cmd_join(int argc, char **argv) {
 
     int rc = 1;
     (void)fpvos_osd_link_open(&c->osd, fpvos_run_root());
+    c->hud_quality = 100;
+    if (c->session) fpvos_hud_start(fpvos_run_root(), join_hud, c, fpvos_setting_hud);
     pthread_mutex_init(&c->rx_mu, NULL);
     pthread_mutex_init(&c->q_mu, NULL);
     pthread_cond_init(&c->q_cv, NULL);
@@ -3106,6 +3127,7 @@ int cmd_join(int argc, char **argv) {
         pthread_mutex_unlock(&c->q_mu);
         pthread_join(rx_thr, NULL);
     }
+    fpvos_hud_leave();
     /* First of all the stock radio: nothing that can go wrong below may leave ours running. */
     fprintf(stderr, "fpvos_view: restoring stock O4 radio...\n");
     fprintf(stderr, "fpvos_view: stock O4 radio %s\n", fpvos_radio_stock() == 0 ? "is back" : "RESTORE FAILED: reboot the goggles");
@@ -3151,6 +3173,7 @@ int cmd_join(int argc, char **argv) {
         pthread_mutex_unlock(&c->au_mu);
         pthread_join(au_thr, NULL);
     }
+    fpvos_hud_stop();
     fpvos_osd_link_close(&c->osd);
     for (uint32_t i = 0; i < sizeof c->auq / sizeof c->auq[0]; i++) free(c->auq[i].data);
     pthread_mutex_destroy(&c->au_mu);

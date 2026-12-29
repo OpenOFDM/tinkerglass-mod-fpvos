@@ -12,6 +12,7 @@
  *   bitrate, downlink signal    stay, and get our link's values the way an O4 link's arrive; those of DJI's
  *                               own modem, zeros without an O4 link, are dropped meanwhile
  *   sleep, screensaver          are put off, as with a connected aircraft
+ *   the goggles' battery        goes while the HUD (service/fpvos_hud.c) is on the screen with a value of its own
  *   REC sign                    shows while the goggles record (record.c); the card of an aircraft is hidden
  *
  * All of that for as long as a session runs or the OSD is on.
@@ -39,9 +40,10 @@
     static ret (*real)(__VA_ARGS__); \
     if (!real) real = (ret (*)(__VA_ARGS__))dlsym(RTLD_NEXT, name)
 
-static const tg_display_api *g_display;
+static const tg_display_api *g_display, *g_overlay; /* the latter: with overlay_shown(), NULL with an older core.display */
 static int g_ready;                     /* feed thread */
 static int g_on, g_pending, g_settled = 1, g_layout, g_link; /* atomic */
+static int g_battery;                   /* atomic: our HUD has a value for the goggles' battery */
 static int g_feed, g_session;           /* atomic: the OSD is on; a session runs. g_on is either */
 static void *g_root;                    /* atomic: the UI's root group */
 
@@ -54,7 +56,7 @@ static struct {
     void *(*auto_object)(void *, void *);
     int (*get_layout)(void *);
     void *layout, *layout_class;
-    void *osd, *oa_layer, *group, *image, *notes, *capsule, *toast;
+    void *osd, *oa_layer, *group, *image, *notes, *capsule, *toast, *battery;
     void *idle, *idle_class;
     void (*become_busy)(void *), (*leave_busy)(void *);
     int (*idle_state)(void *), (*has_reason)(void *);
@@ -145,7 +147,7 @@ LINK_PUSH(DeviceVTSignalQualityDown_PushData)
 
 static const char *const KEEP[] = {
     "__vmt_DuDisplayPortView",
-    "__vmt_DuOSDGlassBatteryIndicator", "__vmt_DuOSDRecordAndCapture", "__vmt_DuOSDScreenRecordIcon",
+    "__vmt_DuOSDRecordAndCapture", "__vmt_DuOSDScreenRecordIcon",
     "__vmt_DuSafetyFrameSafetyFrameView", "__vmt_ViewsImage", "__vmt_DuOSDAuxiliaryLineView",
 };
 #define NKEEP ((int)(sizeof KEEP / sizeof KEEP[0]))
@@ -209,11 +211,13 @@ static void recorder(void *osd, int on) {
 
 static void hide_all(void *root, void *osd, int on) {
     void *const groups[] = { osd, child(root, U.oa_layer) };
+    /* A pilot never has none: under a menu, where the HUD goes, DJI's comes back */
+    const int battery = on && __atomic_load_n(&g_battery, __ATOMIC_RELAXED) && g_overlay && g_overlay->overlay_shown();
     for (int i = 0; i < g_ngone; i++) g_gone[i].seen = 0;
     for (int g = 0; g < 2; g++)
         for (int i = 0, n = groups[g] ? U.count(groups[g]) : 0; i < n; i++) {
             void *v = U.at(groups[g], i);
-            hide(v, on && !is_link(v));
+            hide(v, vmt_of(v) == U.battery ? battery : on && !is_link(v));
         }
     recorder(osd, on);
     if (!on) g_ngone = 0;
@@ -302,6 +306,8 @@ void stock_osd_watch(void) {
 int stock_osd_settled(void) { return __atomic_load_n(&g_settled, __ATOMIC_RELAXED); }
 int stock_osd_layout(void) { return __atomic_load_n(&g_layout, __ATOMIC_RELAXED); }
 
+void stock_osd_battery(int ours) { __atomic_store_n(&g_battery, ours, __ATOMIC_RELAXED); }
+
 int stock_osd_in_session(void) { return __atomic_load_n(&g_session, __ATOMIC_RELAXED); }
 
 static void update(void) {
@@ -354,7 +360,7 @@ static int start(const tg_host *host) {
     S(U.osd, "__vmt_DuOSDView"); S(U.oa_layer, "__vmt_DuOSDOALayer");
     S(U.group, "__vmt_CoreGroup"); S(U.image, "__vmt_ViewsImage");
     S(U.notes, "__vmt_DuNotificationViewView"); S(U.capsule, "__vmt_DuNotificationViewCapsule");
-    S(U.toast, "__vmt_DuNotificationViewToast");
+    S(U.toast, "__vmt_DuNotificationViewToast"); S(U.battery, "__vmt_DuOSDGlassBatteryIndicator");
     for (int i = 0; i < NKEEP; i++) S(g_keep[i], KEEP[i]);
     S(U.idle, "DuPowerManagementgIdleManager"); S(U.idle_class, "__vmt_DuPowerManagementIdleManager");
     S(U.idle_state, "MxPowerManagementIdleManager_OnGetState"); S(U.has_reason, "MxPowerManagementIdleManager_Busy");
@@ -379,6 +385,7 @@ static int start(const tg_host *host) {
 #undef S
 #undef N
     g_display = host->service_get(TG_SERVICE_DISPLAY, 2);
+    g_overlay = host->service_get(TG_SERVICE_DISPLAY, 3);
     g_ready = ok && g_display;
     return g_ready ? 0 : -1;
 }

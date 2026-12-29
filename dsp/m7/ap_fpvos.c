@@ -551,7 +551,7 @@ static uint32_t         g_aside, g_halves; /* tries next to the place, TRACK_PLA
 static int32_t          g_aside_by; /* how far from the place they are by now */
 static uint32_t         g_carry, g_carry_tx, g_carry_frac, g_says, g_rate_seq; /* told so often; the L1C has been told the ring's rate */
 static uint32_t         g_txpwr_due, g_txpwr_packed, g_txpwr_freq, g_txpwr_seq;
-static uint32_t         g_tpc_pwr_peak[4];
+static uint32_t         g_tpc_pwr_peak[4], g_ant_levels; /* the latter for the host: S2_FIQ_LEVELS_OFF */
 #define BURST_SHIFT(mhz) g_burst_shift[(mhz) == 40u ? 2u : (mhz) == 20u ? 1u : 0u]
 
 static void duplex_reset(void) {
@@ -566,7 +566,7 @@ static void duplex_reset(void) {
     g_txpwr_due = g_txpwr_seq = 0u;
     g_seek.good = 0;
     g_lite_pwr[0] = g_lite_pwr[1] = g_lite_pwr[2] = g_lite_pwr[3] = 0u;
-    g_tpc_pwr_peak[0] = g_tpc_pwr_peak[1] = g_tpc_pwr_peak[2] = g_tpc_pwr_peak[3] = 0u;
+    g_tpc_pwr_peak[0] = g_tpc_pwr_peak[1] = g_tpc_pwr_peak[2] = g_tpc_pwr_peak[3] = g_ant_levels = 0u;
 }
 
 /* ---- RX gain, set by the L1C ---- */
@@ -814,7 +814,7 @@ static uint32_t ring_next(uint32_t base, uint32_t *end_bb28) {
 #define DSP_UNTOUCHED       0x80008000u
 #define WIRE_WORDS          3072u
 #define WIRE_WORDS_TLM      2752u
-_Static_assert(64u + FPVOS_WORDS_END + 16u <= WIRE_WORDS_TLM && WIRE_WORDS_TLM + 152u <= WIRE_WORDS, "short slot");
+_Static_assert(64u + FPVOS_WORDS_END + 16u <= WIRE_WORDS_TLM && WIRE_WORDS_TLM + 156u <= WIRE_WORDS, "short slot");
 #define TRACK_SURE          32u
 #define TRACK_ANCHOR        128u
 #define TRACK_OFF           (3 * FPVOS_BINS_ONE)  /* the prefix leaves 16 samples either way */
@@ -941,6 +941,10 @@ static void reply_tpc(uint64_t now_us) {
     const uint32_t atten_step = gain_valid ? ((g_rxg_tlm[ref_ant] >> 24) & 0x7fu) : 0u;
     const uint32_t rx_power = gain_valid ? g_tpc_pwr_peak[ref_ant] : 0u;
     const int32_t extra_margin = (gain_valid && ref_ant != g_loop.tpc_ant) ? 8 : 0;
+    uint32_t levels = 0u;
+    for (uint32_t a = 0u; a < n_ant; a++)
+        if (g_rxg_tlm[a] & 0x80000000u) levels |= fpvos_ant_level((g_rxg_tlm[a] >> 24) & 0x7fu, g_tpc_pwr_peak[a]) << (8u * a);
+    g_ant_levels = levels;
     g_tpc_pwr_peak[0] = g_tpc_pwr_peak[1] = g_tpc_pwr_peak[2] = g_tpc_pwr_peak[3] = 0u;
 
     const uint32_t missed_streak = g_burst_mhz ? burst_missed_cur() : g_track.missed;
@@ -1524,6 +1528,7 @@ static void stream_tlm(uint32_t at) {
     } else {
         tw[36] = 0u;
     }
+    tw[37] = g_ant_levels;
 }
 
 static void apply_turn_words(const volatile uint32_t *v, uint32_t nwords, uint32_t *off_bytes, uint32_t done) {

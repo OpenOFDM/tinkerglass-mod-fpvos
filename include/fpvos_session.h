@@ -22,6 +22,7 @@
 #include "ar8030_stream.h"
 #include "fpvos_air.h"
 #include "fpvos_air_set.h"
+#include "fpvos_hud.h"
 #include "s2_loader.h"
 
 /* Exit codes of `join --session`: why it ended. */
@@ -99,6 +100,8 @@ int fpvos_radio_stock(void);
 /* Home's status row. Does nothing before fpvos_session_status_on(). level: signal bars 0..4, -1 none. */
 void fpvos_session_status_on(void);
 void fpvos_session_status(const char *tone, const char *value, const char *detail, const char *shortv, int level);
+/* The HUD shows the goggles' battery: the next status says so, and the preload takes DJI's icon away while the HUD is on the screen */
+void fpvos_session_hud_battery(int known);
 /* Start the log anew when it is full: run/ is on flash. */
 void fpvos_session_log_cap(void);
 
@@ -115,6 +118,8 @@ int fpvos_setting_profile(void);
 /* "Strips", 1: whole pictures, and "Refresh Sync" */
 int fpvos_setting_strips(void);
 int fpvos_setting_sync(void);
+/* "Reception HUD", "HUD position" and "HUD size" */
+void fpvos_setting_hud(fpvos_hud_set *set);
 /* A try with so many strips begins (0: it went well), kept on flash: should a decoder take the goggles with it, the next start knows. Then
  * fpvos_strips_tried() returns 1 until another number is chosen */
 void fpvos_strips_try(int strips);

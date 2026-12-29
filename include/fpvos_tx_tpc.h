@@ -156,6 +156,14 @@ static inline int32_t fpvos_tpc_pwr_rel_hdb(uint32_t rx_power) {
     return fpvos_tpc_clamp(hdb, -48, 24);
 }
 
+/* An antenna's level for the host, from its gain and the loudest ms of a tick (rx_power): dBm + 128, by the same reference as the path loss.
+ * 0: not known */
+static inline uint32_t fpvos_ant_level(uint32_t atten_step, uint32_t rx_power) {
+    if (rx_power == 0u) return 0u;
+    const int32_t dbm = (FPVOS_TPC_RX_REF_HDB + (int32_t)atten_step * 4 + fpvos_tpc_pwr_rel_hdb(rx_power)) / 2;
+    return (uint32_t)fpvos_tpc_clamp(dbm + 128, 1, 255);
+}
+
 static inline void fpvos_tx_tpc_init(struct fpvos_tx_tpc *t, int enabled,
                                      int32_t min_hdb, int32_t max_hdb, int32_t start_hdb) {
     if (!t) return;

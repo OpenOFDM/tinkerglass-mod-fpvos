@@ -116,6 +116,8 @@ static void *guard_thread(void *arg) {
             record_start(H);
         }
         const int on = fpvos_lock_held(lock);
+        char said[512];
+        stock_osd_battery(on && read_text(status, said, sizeof said) == 0 && strstr(said, "\n" TG_FPVOS_HUD_BATTERY_LINE "\n") != NULL);
         stock_osd_session(on);
         if (ui) {
             stock_osd_watch();

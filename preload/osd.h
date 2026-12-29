@@ -28,6 +28,8 @@ int  stock_osd_flying(void);
 /* The same for a whole session, with an OSD or without (guard thread, every round), and whether one runs (any thread). */
 void stock_osd_session(int on);
 int  stock_osd_in_session(void);
+/* The session's HUD has a value for the goggles' battery (guard thread) */
+void stock_osd_battery(int ours);
 
 /* record.c: the goggles' recorder during a session. step(): every round. armed(): FPVOS_ARMED_* (fpvos_rec.h), any thread */
 void record_start(const tg_host *host);

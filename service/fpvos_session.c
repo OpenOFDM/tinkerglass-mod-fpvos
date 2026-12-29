@@ -111,7 +111,7 @@ static int radio_taken(void) {
 
 /* ---- status and log ---- */
 
-static int g_status_on;
+static int g_status_on, g_hud_battery;
 
 static void status_write(int with_pid, const char *tone, const char *value, const char *detail, const char *shortv, int level) {
     static char last[512];
@@ -123,11 +123,13 @@ static void status_write(int with_pid, const char *tone, const char *value, cons
                   tone, value, detail, shortv, tone);
     if ((size_t)n >= sizeof text) return;
     if (level >= 0) n += snprintf(text + n, sizeof text - (size_t)n, "glyph=signal\nlevel=%d\n", level);
+    if ((size_t)n < sizeof text && with_pid && g_hud_battery) n += snprintf(text + n, sizeof text - (size_t)n, TG_FPVOS_HUD_BATTERY_LINE "\n");
     if ((size_t)n >= sizeof text || !strcmp(text, last)) return;
     if (tg_status_store(path, text) == 0) memcpy(last, text, sizeof last);
 }
 
 void fpvos_session_status_on(void) { g_status_on = 1; }
+void fpvos_session_hud_battery(int known) { g_hud_battery = known; }
 
 void fpvos_session_status(const char *tone, const char *value, const char *detail, const char *shortv, int level) {
     status_write(1, tone, value, detail, shortv, level);
@@ -244,6 +246,16 @@ int fpvos_setting_strips(void) {
 int fpvos_setting_sync(void) {
     char line[128];
     return *setting(TG_FPVOS_SYNC_KEY, line, sizeof line) != '0';
+}
+
+void fpvos_setting_hud(fpvos_hud_set *set) {
+    static const fpvos_choice side[] = { { "Right", FPVOS_HUD_RIGHT }, { "Left", FPVOS_HUD_LEFT }, { "Off", FPVOS_HUD_OFF }, { NULL, 0 } };
+    static const fpvos_choice vpos[] = { { "Middle", FPVOS_HUD_MIDDLE }, { "Bottom", FPVOS_HUD_BOTTOM }, { NULL, 0 } };
+    static const fpvos_choice size[] = { { "Small", FPVOS_HUD_SMALL }, { "Large", FPVOS_HUD_LARGE }, { "Extra large", FPVOS_HUD_XLARGE }, { NULL, 0 } };
+    char line[128];
+    set->side = fpvos_choice_parse(side, setting(TG_FPVOS_HUD_SIDE_KEY, line, sizeof line), FPVOS_HUD_CENTER);
+    set->vpos = fpvos_choice_parse(vpos, setting(TG_FPVOS_HUD_VPOS_KEY, line, sizeof line), FPVOS_HUD_TOP);
+    set->size = fpvos_choice_parse(size, setting(TG_FPVOS_HUD_SIZE_KEY, line, sizeof line), FPVOS_HUD_MEDIUM);
 }
 
 void fpvos_strips_try(int strips) {

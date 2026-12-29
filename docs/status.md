@@ -42,6 +42,9 @@ Not tried yet:
 8. Air unit power and Low power while disarmed: that the air unit takes them, the message, and arming, when its signal gets up to
    9 dB stronger at once. The P1 cannot pretend to be armed: it takes its flight controller, props off.
 
+9. The reception HUD (2026-12-29, host tests only): the strip at the top over a picture; that the levels follow each antenna when a hand covers it; that DJI's battery icon goes
+   and comes back under a menu; whether the strip covers something of the flight controller's OSD (a 16:9 picture fills the screen, "HUD position" moves it down).
+
 On the bench:
 
 ```sh

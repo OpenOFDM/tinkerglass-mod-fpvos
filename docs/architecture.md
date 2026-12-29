@@ -287,6 +287,21 @@ the goggles over live video, with a Betaflight font.
   first and the screen waits until the layout is known. With the other one nothing is drawn and the log says so.
 - `fpvos_view osd-test [seconds]` shows a made-up screen without radio or picture.
 
+### Reception HUD
+
+The same as in Analog and OpenOFDM, by the same renderer (`g3_analog_hud.h`), with the same three settings: the antennas with their bars, the channel (here in
+MHz), the level, the goggles' battery. `service/fpvos_hud.c` draws it in the receiver, on a thread of its own at low priority, five looks a second, and
+core.display shows it as its overlay card, so it hides under DJI's menus and takes no button.
+
+- **Levels.** Every 200 ms the AP bridge has each antenna's loudest ms and gain, for the transmit power control. It puts them into the telemetry in dBm + 128
+  (`fpvos_ant_level()`, `S2_FIQ_LEVELS_OFF`), by the same reference: -85 dBm at full gain and the power that is aimed at. That was measured on one channel, so
+  the numbers are good to some dB. None with a fixed `--tx-power`. Bars from -55, -65, -75 and -85 dBm, as the other mods have them.
+- **Antennas.** 0 to 3 are R0, R1, A2, A3 as in Analog. One that is left out of the sum because it clips is dim. The headband's are never in use.
+- **Colour.** What gets lost in a second, by `fpvos_rate_quality()`: amber from about 2.5 % of the blocks, red from about 14 %. Amber too when no antenna has had a bar
+  for 2 s. Without a picture for a second: NO SIG, in red.
+- **Battery.** From `dji_sys`' log. While the HUD has a value, `hud_battery=1` is in `run/fpvos/status`, and `stock_osd.c` takes DJI's icon away as long as
+  core.display says that the HUD is on the screen.
+
 ### Transmit path
 
 The replies are made on the modem, one per cycle, and no samples go there over USB.
