@@ -31,13 +31,19 @@ static int m_stop(void *m) { (void)m; g_stops++; g_state = IDLE; return 0; }
 static int m_setting(int item, int *v) { g_item = item; if (g_there) *v = g_value; return 0x100 | g_there; } /* a bool: only bit 0 counts */
 static void m_key(void *self, _Bool l, unsigned char by) { (void)self; (void)l; (void)by; g_stock++; }
 int stock_osd_in_session(void) { return g_on; }
-static void quiet(char level, const char *who, const char *fmt, ...) { (void)level; (void)who; (void)fmt; }
+static int g_source_is = 1, g_warned, g_running, g_times;       /* g_times: starts and stops told to rec_times.c */
+static int m_source(int *type) { *type = g_source_is; return 0; }
+void rec_times_start(const tg_host *host, int (*s)(void)) { (void)host; assert(s); }
+void rec_times_began(int64_t t0) { assert(t0 == g_now * 1000000 && !g_running); g_running = 1; g_times++; }
+void rec_times_stopped(void) { g_running = 0; g_times++; }
+static void quiet(char level, const char *who, const char *fmt, ...) { (void)level; (void)who; g_warned += strstr(fmt, "not the panel") != NULL; }
 
 static void *fake_dlsym(void *lib, const char *n) {
     static const struct { const char *name; void (*fn)(void); } k[] = {
         { "_ZN13RecordManager11getInstanceEv", (void (*)(void))m_get }, { "_ZN13RecordManager11startRecordEv", (void (*)(void))m_start },
         { "_ZN13RecordManager10stopRecordEv", (void (*)(void))m_stop }, { "_ZN13RecordManager11getRecStateEv", (void (*)(void))m_state },
         { "user_settings_wrapper_get_item", (void (*)(void))m_setting },
+        { "media_service_get_stream_type", (void (*)(void))m_source },
         { "_ZN11GlassCoolie27handleRecordCaptureKeyEventEbh", (void (*)(void))m_key },
     };
     void *p = NULL;
@@ -159,6 +165,22 @@ int main(void) {
     key(BY_MOTOR_OFF, 0);
     key(BY_QUICK_BAR, 1);
     assert(g_stock == 1 && counts(0, 0));
+
+    /* every start and stop was told, a start that failed was not; and that the recorder takes the O4 video, once a recording */
+    assert(!g_running && g_times > 0 && !g_warned);
+    g_times = 0;
+    g_fail = 1;
+    key(BY_QUICK_BAR, 0);
+    assert(g_times == 0);
+    g_fail = 0;
+    g_source_is = 0;
+    for (int i = 0; i < 2; i++) {
+        key(BY_QUICK_BAR, 0);
+        rounds(2000);
+        key(BY_QUICK_BAR, 0);
+        rounds(500);
+    }
+    assert(g_times == 4 && g_warned == 2 && !g_running);
     printf("fpvos_rec_test: ok\n");
     return 0;
 }

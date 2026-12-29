@@ -38,6 +38,7 @@ Not tried yet:
 5. Pair from its row on the mod's page. The same pairing from the bench works and goes on into the video (2026-12-24, "Pairing" below).
 6. Record: the REC sign, a file on the card, and that it is closed when the session ends. And by itself (`recording: armed` in tinkerglass's log):
    from arming to disarming, two files with a loss of the link of more than 6 s in between, none with DJI's setting off.
+   And that it lasts as long as it took ("A recording's times" below).
 7. The row next to OPENOFDM.
 8. Air unit power and Low power while disarmed: that the air unit takes them, the message, and arming, when its signal gets up to
    9 dB stronger at once. The P1 cannot pretend to be armed: it takes its flight controller, props off.
@@ -385,6 +386,31 @@ A new instruction in a kernel is right only once the kernel itself ran on the go
 
 **On the bench** (2026-12-25 18:46, the bench unit, four antennas, 25 mW, 70 C): 5 MHz 0 of 1,424 half bursts failed at MCS 8 and 6 after the link's first second (in it 5 of 306, with the decoder of before 2 of 304), 40 MHz MCS 8 0 of 950. With the signal fading to nothing, against the decoder of before: 40 MHz MCS 8 265 of 5,230
 (337 of 5,178), 5 MHz 1 of 3,562 (9), 20 MHz 5 of 3,932. A pass with its check takes 11.6 us at MCS 8 (some 18 to 20), and about as much at MCS 10. `BURST_PASS_US` is still 20: until it is lowered the time saved is not used for more passes.
+
+### A recording's times
+
+**Nothing here was measured with this mod yet**; the correction (`preload/rec_times.c`, 2026-12-29) ran in host tests only.
+
+- Measured by others: OpenOFDM's files were 8 to 11 % slow at 100 Hz, with 2 to 20 % of the frames lost; Analog's 4 to 6 % slow at every second refresh
+  of 59.94 Hz and 1.3 % at every one.
+- The rule (gaps rounded to the grid, at least one slot) gives all three with 2.5 to 6 ms of jitter in a simulation. With 1 to 6 ms and up to 20 % lost it
+  gives for us, as DJI writes the file and corrected:
+
+| panel | grid 48 | grid 50 | grid 60 | corrected |
+|---|---|---|---|---|
+| 100 Hz | +4 to +12 % | 0 to +10 % | -17 to +6 % | 0.0 to +0.3 % |
+| 90 Hz (720p 90) | -6 to +6 % | -10 to +5 % | -23 to +3 % | -0.1 to +0.3 % |
+
+- The length is known to some 0.5 s, whatever it is: the file says only the second it was made in.
+- Two of DJI's own O4 recordings of 2026 (H.264, a grid of 60) have the layout the code expects; copies were rewritten, 48 and 18 bytes differed.
+- OpenOFDM saw in flight that the panel does not take a new timing while DJI's recorder runs. Then 720p 90 is not locked if the recording begins first, and
+  the panel goes dark for each try. If its rate does change on the way, the file is as long as it should be, but a part of it is off: 3 s after half of
+  2 minutes at 100 and half at 90 Hz.
+
+To measure: a running stopwatch before the camera, 3 minutes each at 1080p 60, 1080p 100 and 720p 90, first with a build without the correction, then with
+it; noting the wall time from press to press. Then `ffprobe -v error -show_entries format=duration FILE`, and for the gaps
+`ffprobe -v error -select_streams v:0 -show_entries packet=duration_time -of csv=p=0 FILE | sort | uniq -c`. The log has a line for each file
+(`recording: ... was ... (... ms a frame, was a grid of ...)`). Once also right after an O4 aircraft of 60 pictures a second, and one of 48 or 50.
 
 ## Open items, in order
 

@@ -95,6 +95,20 @@
     "note_kind": 128,
     "note_code": 132
   },
+  "record": {
+    "$comment": "DJI's recordings (preload/rec_times.c, movtime.c): PREFIX nnnn SUFFIX in DCIM's folders on the card. closed_ms: the recorder is idle for so long before a file is touched; settle_ms: and a file is waited for so long. slot_us: two refreshes of the panel at its own 100 Hz (2135 x 1112 at 237.6 MHz), the least a frame can last; slow_us: the most, a third of them lost at 85 Hz: beyond that something else is wrong. hole_us: a longer gap is missing frames, a shorter one may be the muxer's rounding on any of its grids (48, 50, 60 a second). frames_min: with fewer the start is not known well enough. first_ms: from the whole second a file says it was made in to its first frame, on average (four recordings of OpenOFDM's: -0.18 to 0.55 s). slack_ms: frames may add up to so much more than the time taken.",
+    "dcim": "/mnt/media_rw/sdcard0/DCIM",
+    "prefix": "DJI_",
+    "suffix": ".MOV",
+    "closed_ms": 1000,
+    "settle_ms": 20000,
+    "slot_us": 19984,
+    "slow_us": 35000,
+    "hole_us": 55000,
+    "frames_min": 500,
+    "first_ms": 200,
+    "slack_ms": 1000
+  },
   "s2dsp": {
     "$comment": "Volatile Sparrow2 (C5) CEVA-XC DSP, SHARERAM landmarks, and 122.88 MHz TDD TX timing margins on Goggles 3 fw 01.00.1600. Resampling from S2 native 15.36 MS/s: 2.8 MS/s = 35/192, 5.6 MS/s = 35/96, 11.2 MS/s = 35/48.",
     "native_rate_hz": 15360000,

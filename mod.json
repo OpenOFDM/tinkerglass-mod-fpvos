@@ -29,6 +29,7 @@
     "does not start while an O4 aircraft is armed, or while Analog or OpenOFDM has the radio",
     "adds an FPVOS row to the stock Select Aircraft menu; choosing another aircraft there ends the session",
     "records what the goggles show with their own recorder during a session, by the Record button or, with DJI's own setting for it, while the aircraft is armed",
+    "writes the true frame times into those recordings' files on the SD card once they are finished; no picture is changed",
     "answers DJI's repeated question for the last O4 background clip from memory during a session, which saves CPU",
     "shows the air unit's OSD, bitrate and signal in DJI's own OSD, and hides what that shows of an O4 link, and its connection messages, during a session",
     "sets the air unit's power and its low power while disarmed as the settings say; the air unit remembers both",
@@ -58,6 +59,8 @@
         "preload/clip_poll.c",
         "preload/guard.c",
         "preload/osd_feed.c",
+        "preload/movtime.c",
+        "preload/rec_times.c",
         "preload/record.c",
         "preload/stock_osd.c"
       ],

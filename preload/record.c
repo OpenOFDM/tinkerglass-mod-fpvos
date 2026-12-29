@@ -6,6 +6,7 @@
  * with the session. From OpenOFDM (record.c), which has the way to the recorder from the Analog mod.
  *
  * DJI's setting to record from motors on to motors off counts here too: fpvos_view says whether the aircraft is armed.
+ * The frame times in its files are put right afterwards (rec_times.c).
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -18,6 +19,7 @@
 
 #include "fpvos_rec.h"
 #include "osd.h"
+#include "rec_times.h"
 
 enum { BY_QUICK_BAR = 1, BY_MOTOR_UP = 5, BY_MOTOR_OFF = 6, BY_SESSION_END = 100, BY_LINK_LOST }; /* DJI's: TRIGGER_BY_*, 4 is the RC */
 enum { SET_MOTOR_UP = 5 };              /* enum_us_type_kv_t: wm169_record_on_motor_up and the like, one for each kind of aircraft */
@@ -27,6 +29,7 @@ enum { IDLE = 1, STARTING, RECORDING, STOPPING };       /* media_rec_record_stat
 static const tg_host *H;
 static struct { void *(*get)(void); int (*start)(void *), (*stop)(void *), (*state)(void *); } R;
 static int (*g_setting)(int item, int *value); /* bit 0: there is one */
+static int (*g_source)(int *type);             /* what the recorder takes: 0 the O4 video, 1 what the panel shows */
 static volatile int g_ours;     /* started during the session */
 static int g_armed = FPVOS_ARMED_LOST;  /* atomic, and */
 static int64_t g_armed_ms;              /* when that came */
@@ -38,8 +41,12 @@ static int go(int want, int by)
 {
     const int s = state();
     if (s == STOPPING) return -1;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
     const int r = want ? R.start(R.get()) : R.stop(R.get());
     if (r == 0) g_ours = want;
+    if (r == 0 && want) rec_times_began((int64_t)t.tv_sec * 1000000000 + t.tv_nsec);
+    else if (r == 0) rec_times_stopped();
     TG_LOG(H, r ? TG_WARN : TG_INFO, "recording: %s (by %d, was %d): %d", want ? "start" : "stop", by, s, r);
     return r;
 }
@@ -120,8 +127,21 @@ static void armed_step(int on)
     if (want == record_runs() || (!want && state() == STOPPING) || go(want, by) == 0 || ++tries >= TRIES) want = -1;
 }
 
+/* DJI's "Camera View Recording" decides it. Off, there is no O4 video to record during a session, and no file (seen with the
+ * Analog mod) */
+static void source_step(void)
+{
+    static int told;
+    int type = -1;
+    if (!g_ours) { told = 0; return; }
+    if (told || !g_source) return;
+    told = 1;
+    if (g_source(&type) == 0 && type != 1) TG_LOG(H, TG_WARN, "recording: takes source %d, not the panel: is Camera View Recording on?", type);
+}
+
 void record_step(int on)
 {
+    source_step();
     if (R.get) armed_step(on);
     if (on || !R.get || !g_ours) return;
     if (!record_runs() || go(0, BY_SESSION_END) == 0) g_ours = 0;     /* else again next round */
@@ -136,6 +156,8 @@ void record_start(const tg_host *host)
     *(void **)&R.state = dlsym(RTLD_DEFAULT, "_ZN13RecordManager11getRecStateEv");
     *(void **)&g_setting = dlsym(RTLD_DEFAULT, "user_settings_wrapper_get_item");
     if (!g_setting) TG_LOG(H, TG_WARN, "no recording by itself: this UI does not tell its setting");
+    *(void **)&g_source = dlsym(RTLD_DEFAULT, "media_service_get_stream_type");
     if (get && R.start && R.stop && R.state) *(void **)&R.get = get;
     else TG_LOG(H, TG_WARN, "no recording during a session: missing symbols");
+    rec_times_start(H, state);
 }

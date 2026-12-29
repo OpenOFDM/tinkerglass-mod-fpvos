@@ -83,6 +83,16 @@ not leave our firmware on the radio. `join` has a child of its own, the video de
   aircraft (`fpvos_rec.h`): arming starts it, disarming ends it, also when it was started by hand, and so does the loss of the link; a link that
   comes back armed starts a new file. The air unit does not say that it is armed. We take it from low power being over, so with "Low power while
   disarmed" off nothing starts or ends by itself. DJI's other setting, which of the two records, is not looked at: here only the goggles can.
+  DJI's "Camera View Recording" has to be on: only then does the recorder take the panel's picture instead of the O4 video, of which there is none
+  (it is written to the log if not; we do not change it).
+- **A recording's times** (`rec_times.c`, `movtime.c`). The recorder takes every second refresh of the panel: 50 pictures a second at 100 Hz, 45 when
+  the panel follows a camera of 90. Its muxer puts each on a grid of 48, 50 or 60 a second (the last O4 stream's), by its gap to the one before, at least
+  one slot on. A late one counts a slot more and nothing makes up for it, so a file plays too slow, or too fast on a grid finer than the frames, and
+  unevenly. But all its frames are there. When the recorder has been idle for 1 s, they are spread evenly over the time from the first frame to the stop;
+  gaps of over 55 ms, where some are missing, are kept. That holds for any grid, so DJI's rate is not touched. Written are only `stts` and four
+  durations, in place, by a thread that is there only until a session's recordings are done with. Files: those with a number after all there were at the
+  start and before the next recording's, made meanwhile, in all parts of a split one. Left with DJI's times: under 500 frames, more or fewer frames than can
+  be, another layout, and all that was not done yet when the UI or the goggles went off. A write cut short leaves a file that plays.
 - **Recovery.** `run/fpvos/radio` holds the boot id from before the radio is loaded until DJI's firmware is back. The
   supervisor restores the radio after a child that crashed. If the supervisor is killed, the child gets SIGTERM; if both
   are, `guard.c` in the preload finds the file without the lock and runs `fpvos_view stock`, up to three times.
