@@ -533,7 +533,7 @@ static enum fpvos_l1c_status tx_run_loopback(uint32_t a0, uint32_t a1, uint32_t 
         return (st != FPVOS_L1C_OK) ? st : FPVOS_L1C_TX_REJECTED;
     }
 
-    /* Configure RXDFE on RFIC1 lanes (0x0c, 27.0 MS/s 16-bit -> IQ_RING_DEFAULT 0x732f0000). */
+    /* Configure RXDFE on RFIC1 lanes (0x0c, 27.0 MS/s 16-bit -> IQ_RING_DEFAULT). */
     struct fpvos_l1c_rxdfe_cfg rc;
     (void)fpvos_l1c_rate_params(FPVOS_L1C_RATE_27M0, &rc);
     if (dcoc_byp) rc.d6 |= 0x00400000u;

@@ -103,6 +103,8 @@ enum fpvos_l1c_status {
 #define FPVOS_L1C_GAIN_STAY  0x7ffffffe
 /* Optional bit in CMD_TUNE / CMD_SET_RATE a1: request Door 2 planar 16-bit 4-ant DMA. */
 #define FPVOS_L1C_FLAG_DOOR2 (1u << 16)
+/* With it, at 44.8 MS/s: the long ring (FPVOS_L1C_DOOR2_RING_LONG), which holds a whole burst of 40 MHz. */
+#define FPVOS_L1C_FLAG_LONG  (1u << 17)
 
 struct fpvos_l1c_mbox {
     uint32_t magic;            /* +0x00: FPVOS_L1C_MAGIC ('PF1L') */
@@ -140,12 +142,12 @@ struct fpvos_l1c_mbox {
     uint32_t dcoc_valid_mask;  /* +0x9c: bit a = antenna a analog DCOC calibrated */
     uint32_t dcoc_before_rms;  /* +0xa0: pre-cal packed 4x uint8 |DC_I|+|DC_Q| */
     uint32_t dcoc_after_rms;   /* +0xa4: post-cal packed 4x uint8 |DC_I|+|DC_Q| */
-    uint32_t ring_base;        /* +0xa8: active IQ_RING_BASE (default 0x732f0000) */
+    uint32_t ring_base;        /* +0xa8: active IQ_RING_BASE (default 0x732e0000) */
     uint32_t ring_len;         /* +0xac: active IQ ring bytes */
     uint32_t rx_power[4];      /* +0xb0..+0xbf: mean 12-bit I^2+Q^2 from IQ_RING (0 during TX ms) */
     uint32_t door2_en;         /* +0xc0: 1 when Door 2 (0x52110000) 4-ant planar 16-bit DMA is active */
-    uint32_t door2_lane_stride;/* +0xc4: planar byte stride between adjacent antenna rings (179200 B) */
-    uint32_t door2_ring_words; /* +0xc8: planar 32-bit complex samples per antenna ring (44800) */
+    uint32_t door2_lane_stride;/* +0xc4: planar byte stride between adjacent antenna rings (286720 B) */
+    uint32_t door2_ring_words; /* +0xc8: planar 32-bit complex samples per antenna ring (44800, or 71680: FPVOS_L1C_FLAG_LONG) */
     uint32_t hw_power[4];      /* +0xcc..+0xdb: live 24-bit RXDFE_LANE+0x40 MMIO power readbacks */
     uint32_t hw_clip[4];       /* +0xdc..+0xeb: latest RXDFE stat[11] clip flag[31] + sat count[15:0] */
     uint32_t door2_wr0;        /* +0xec: DOOR2_WR_CNT baseline latched at arm (0x521100e4 is free-running) */
@@ -553,11 +555,13 @@ static inline uint32_t fpvos_l1c_rxdfe_d34(uint32_t shift_6db) {
 #define FPVOS_L1C_DOOR2_D28_NCO_CONT   (1u << 29)
 #define FPVOS_L1C_DOOR2_BURST_5M       0x0100u
 #define FPVOS_L1C_DOOR2_BURST_20M      0x0400u
-#define FPVOS_L1C_DOOR2_LANE_STRIDE    179200u /* 4 x 11,200 x 4 B = 0x2bc00 B per antenna */
+#define FPVOS_L1C_DOOR2_LANE_STRIDE    286720u /* from one antenna's ring to the next: room for the long one */
 #define FPVOS_L1C_DOOR2_RING_WORDS     44800u  /* 4 x 11,200 32-bit complex samples per antenna */
+#define FPVOS_L1C_DOOR2_RING_LONG      71680u  /* 1.6 ms at 44.8 MS/s: more than a burst of 40 MHz (Door 2 takes it: goggles, 2026-12-29) */
 
 /* The rates it runs at. An antenna's ring holds 4 ms at 11.2 MS/s, 2 at 22.4 and 1 at 44.8; the latter two are for the bench's
- * recorder only so far (S2_WIDE_QUAD), and were not run before 2026-12-25. */
+ * recorder only so far (S2_WIDE_QUAD), and were not run before 2026-12-25. With FPVOS_L1C_FLAG_LONG the ring at 44.8 MS/s is
+ * FPVOS_L1C_DOOR2_RING_LONG samples, 1.6 ms: the link's, at 40 MHz. */
 static inline int fpvos_l1c_door2_rate(uint32_t rate_mode) {
     return rate_mode == FPVOS_L1C_RATE_11M2 || rate_mode == FPVOS_L1C_RATE_22M4 || rate_mode == FPVOS_L1C_RATE_44M8;
 }

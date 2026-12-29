@@ -704,8 +704,131 @@ it; noting the wall time from press to press. Then `ffprobe -v error -show_entri
     About 8 of the 21 breaks in the picture in the flight of 2026-12-28 were such bursts. The cause: the reply was spoilt only once all of the half had been through the correction. At 40 MHz that begins 2,186 to 2,251 us
     after the burst's begin (234 bursts traced on the bench) and the reply's header goes out at 2,249, so it was always too late. How it is now: architecture.md, "What it repeats".
     In the timing model of the bridge at 40 MHz the reply was spoilt for 0 of 174 hopeless first halves before, and for all 174 now if one of the first 10 of 16 pairs is wrong; if only a later one is, still for none. No overrun.
-    To check on the bench first, as nothing but the header has ever been blanked: `FPVOS_HURT=0` at 40 MHz (it marks a half when it is through, so after the header) and look at `made unreadable and come again`.
-    None come again: the air unit goes by the header alone, and the late part (`FPVOS_AGAIN_LAST`) is of no use. Then `FPVOS_HURT=0` at 20 MHz, `over=`, and a flight.
+    **Flown 2026-12-29 (3743f60): asking at the first wrong pair and blanking the reply's data does not work at 40 MHz.** 0 of 11 first halves with a readable number came again, also
+    where two replies in a row had their data blanked: the air unit goes by the header alone. The blanking is taken out again.
+    **The first half is looked at before its reply's header goes out: built 2026-12-29, not on the goggles yet.** How: architecture.md, "Only the header counts". In short: the DSP
+    transforms the first ten data symbols while the CP reads the header and joins them afterwards, which gives the bridge 0.55 ms before the second half's samples have to be out
+    of the ring; in it the first half is unpacked and its first pairs corrected. The limits for "more passes will not do" are in `fpvos_early.h`, from 34,000 replayed first halves.
+    Timing model with the bridge's own code, job times from the trace of 2026-12-28 and from the emulator, the correction's results from the replayed halves (new against old, 5,286 bursts a case):
+
+    | 40 MHz, every 5th first half damaged whole | header taken away in time, new | old | bursts not read | ring overruns | first half kept at | burst through at |
+    |---|---|---|---|---|---|---|
+    | MCS 6, strong signal | 1,062 of 1,062 | 279 | 0 | 0 | 1,069 us (old 1,325) | 3,047 us (old 3,290) |
+    | MCS 8, strong signal | 1,062 of 1,062 | 279 | 0 | 0 | 1,069 | 3,047 |
+    | MCS 10, strong signal | 1,062 of 1,062 | 282 | 0 | 0 | 1,069 | 3,439 (old 3,681) |
+    | MCS 6, 30 % of the halves at the edge | 1,073 of 1,092 | 374 | 0 | 0 | 1,069 | 3,352 |
+    | MCS 8, the same | 1,062 of 1,062 | 282 | 0 | 0 | 1,069 | 3,219 |
+    | MCS 10, the same | 1,062 of 1,064 | (1,050 of 2,032) | 0 | 0 | 1,069 | 3,677 |
+
+    A damaged first half is known 1,420 us after the burst's begin (latest 1,491; the header's limit is 2,189). No half that was right was asked for, no header taken away without cause.
+    From the third burst after a search on (before that the place is not sure, and nothing is transformed ahead). With the DSP's symbol jobs 10 % slower: the same. 20 % slower, where
+    keeping a symbol takes longer than the next one takes to come: no overrun either, the look then leaves the ring more time (`keep_bb`), and finds about half.
+    **What it does not do:** on a weak signal, without damaged bursts, it finds few of the first halves that fail (MCS 8 at the level where most fail: 136 of 389 in time, old 157 of 625;
+    MCS 10 there: 252 of 930, as before), because there a half fails in one late pair or for lack of time for passes. It brings back halves; it does not make a weak signal better.
+    A side effect in the model: the burst is through some 240 us sooner, so fewer halves fail for lack of time (MCS 10 at the edge: 4 against 4,074 first halves).
+    **Limits met on the way, none of them the chip's:** the wide DSP image was exactly as large as its slot (the slot now begins 32 KiB lower, at 0x731F8000: `dsp_burst_base`);
+    the 1.0 ms of the four-antenna ring is the 700 KiB it was given of the 3 MiB (a ring that held a whole burst, 1.4 ms, needs some 1 MiB in one piece, or lanes at different
+    strides: not done). **Door 2 takes a longer ring (tried 2026-12-29, goggles, no air unit, receiving only):** with 67,584 words an antenna from 0x732F0000
+    (1.51 ms) and with 71,680 from 0x732E0000 (1.60 ms), both ending at 0x733F8000, every word of all four rings changed between three reads 30 ms apart, the 8 KiB
+    below stayed as filled, and the count of written samples ran at 44.8 MS/s (`~/fpvos-bench/long-ring-2026-12-29`: `mk.sh` builds a copy of the mod with the ring so
+    and a `ring-test` command, `run.sh`, `look.py`). Not seen with noise: that the samples go on without a gap where a ring wraps. **Built into the mod 2026-12-29, not yet run on a link:**
+    at 44.8 MS/s the four antennas' rings are 71,680 samples each (1.6 ms; a burst of 40 MHz is 1.4), from `iq_ring_base` 0x732E0000 up to the control block at
+    0x733F8000, 286,720 bytes apart at every rate (`rxdfe_door2_lane_stride`); at 11.2 and 22.4 MS/s they stay 44,800 samples (4 and 2 ms), and so does the bench
+    recorder's at 44.8 (it does not ask for the long one, and copies the rings next to each other before it sends them). The bridge asks with `FPVOS_L1C_FLAG_LONG`
+    and reads the length back from the L1C's mailbox (`burst_captures()`). What lay there moved down into the free 0x73140000..0x73180000: the second piece of the
+    pairs' tables (`dsp_maps2_base`), both DSP start stubs and the thin rates' tables. Seen on the goggles without an air unit: both M7s and the DSP start from the
+    moved places, the search runs on four antennas, the stock radio comes back. Not seen: a link, so neither the long ring under the burst code nor the tables at
+    their new place under the decoder, nor the recorder's copy. Timing simulator on the bridge's code as it is, long against short ring (`sim_long`, `sim_short`):
+    ring overruns at the start 0 against 4, and more first halves known in time on a weak signal (MCS 8 where most fail: 246 of 402 against 81 of 389; MCS 6 at
+    the highest level replayed: 54 of 90 against 15 of 90); on a strong signal the same.
+    **What would get every lost first half known in time (replay, 2026-12-29, `~/fpvos-bench/breadth-2026-12-29`):** not the order of the pairs and not the
+    limits. At the levels where some halves are lost and some not, with 1,000 us for the correction, the order as it is knows 72 % (MCS 6), 85 % (MCS 8) and
+    83 % (MCS 10) of the lost ones. A few passes on every pair first and then the open ones is worse (66 to 79 %: such a round costs 400 to 600 us); the pair with
+    the most failing checks first gives 3 to 5 points if finding it costs no more than 4 us a pair; giving a hopeless pair up at any pass, or looser limits, 1
+    point. A shorter pass does it: 9 us a pass 87, 95 and 89 %, 6.5 us 96, 99.7 and 95 %. The halves that stay unknown have slow but good pairs first and the
+    wrong one late, and only the whole half corrected in time finds that.
+    **Where a pass's time goes beyond its kernel:** the check after every pass (711 packets against a pass of 5,503 at rate 2/3 in the emulator, 11 to 13 % on
+    top), not the loop around it (some 70 packets). Reckoned on the replay, not built: the check left out when the one before left a word far from right saves 15 to
+    31 % of the checks (2 to 3 % of a pass) with no pair seen right late; failing rows counted inside the pass, and a check only when few are left, up to 9 %;
+    pairing words of like difficulty nothing that can be had. A half at the edge needs 77 (MCS 8) to 121 (MCS 10) passes of a pair, three quarters of its time.
+    A pair without passes took 8.75 us on the chip in the trace of 2026-12-28 where its packets say 3.6 to 7: not split up yet.
+    **A half burst's correction jobs alone on the DSP (goggles, no air unit, 2026-12-29, `~/fpvos-bench/pair-time-2026-12-29`: a bench copy whose bridge
+    runs the jobs of a half as on a link over soft values dumped from the emulator, timed with the M7's cycle counter):** a pair without passes 7.1 to 7.7 us at
+    MCS 6 and 8 and 8.7 to 9.4 at MCS 10 (two a job; one a job 0.3 more each); a pass with its check 8.6 us at MCS 6, 8.9 at MCS 8, 8.4 at MCS 10. The emulator
+    says 4 % less for the pairs and 11 % less for the passes, so nothing is hidden on the chip: a pair's fixed work is as long as a pass. The bridge reckoned 12
+    and 13 us; it now reckons 9 (11 at MCS 10) and 10 (`BURST_PAIR_US`, `BURST_PAIR10_US`, `BURST_PASS_US`). Timing simulator with the chip's times: the old
+    numbers left the time unused (MCS 10, half the bursts weak: 880 first halves wrong, 856 of them only for lack of passes), the new ones 492 wrong, and the burst
+    is through 144 us before the next at the latest. Lost first halves known in time, with the chip's times: MCS 6 at the edge 90 of 90, MCS 8 weak 317 of 360.
+    Not on a link yet: `over=` and lost bursts at 40 and 20 MHz decide whether 10 and 9 hold.
+    **Bench with the air unit, 2026-12-29 (temporary folder, `FPVOS_HURT=0`: every 61st first half made unreadable; logs `b1-*`, `b2-*` in
+    `~/fpvos-bench/first-half-check-2026-12-29/logs`):** 40 MHz, this tree: 23 first halves made unreadable, 16 counted as come again, no broken picture,
+    `over=0`, no burst missed; the build before: 23, 0, 21 broken pictures, `over=1`. 20 MHz: 20 of 20 in both, `over=0`. The 7 not counted are the bench's
+    count, not losses: a first half made unreadable before it is unpacked has no packet number, the bench takes the second half's less one, and that is not
+    always it. The timestamps (a second run, 19 and 13): header back from the CP at 798 us, symbols 3 to 14 kept at 1,134, unpacked by 1,452, corrected by
+    1,614, told at 1,646, asked again at 1,482 (the limit is 2,189); burst through at 2,733 (latest 3,093, the next begins at 4,234). A job of two pairs takes
+    16 us and 4 to the next. The look's own counter stays 0 on a strong signal: it counts jobs whose passes the ring capped, and the burst's own budget is the
+    smaller one. Not shown: a weak signal (passes), so `BURST_PASS_US` 10 is confirmed on the chip alone.
+    **The CP's header, stage by stage (goggles, no air unit, 2026-12-29, `~/fpvos-bench/cp-header-2026-12-29`: a bench copy whose CP notes its cycle count at
+    13 places, fed a four-antenna header made by the host test; the chip's signs, rate and sums equal the PC's):** 509 us, the same every run. In us: noise matrix
+    16, symbols 1 and 2 turned at the 108 anchor tones 69, first estimate 38, smoothing 16, votes 34, smoothing 28, weights 94, coherence and slope 32, the tones
+    for the bridge 128 (101 of them the sway's 96 tones of three symbols), rate 9, weights to the shared memory 40 to 45. A single read of the shared memory costs
+    the CP 23 cycles, a word in a burst of eight 3.9; the header makes some 2,700 single reads, 150 us of it. With the sway's tones and the hop after a first answer,
+    weights and numbers could be out at about 400 us. **But that is not what holds the first half up:** with the header's results 100 us sooner the timing
+    simulator keeps the first half 64 us sooner (1,005 against 1,069 us: the DSP's own work bounds it) and knows a few more lost first halves in time at MCS 8
+    (266 of 373 against 246 of 402), none more at MCS 6 and 10. At MCS 10 where most fail, 906 of 930 wrong first halves are wrong only for lack of passes: the
+    burst's time for correction is the limit there, and of that the pairs' fixed work is 576 us (48 pairs of 12 us).
+    **Timestamps for the bench (`~/fpvos-bench/trace-2026-12-29`, never in the repository):** `mk.sh trace` patches a copy of the checkout so that the bridge notes,
+    in every 16th burst, each job to the DSP and when it sees it done, the header to and from the CP (with the CP's own count), pilots, replies, what it tells
+    the host, and each round of its loop over 20 us; `bench.sh` with `pk-trace` pulls them, `trace.py` prints a burst step by step or the summary (DSP idle between
+    which jobs, the CP's header as the bridge waits against the CP's count, the longest round). In the simulator the marks change nothing (times within 1 us).
+    To check on the bench: `FPVOS_HURT=0` at 40 MHz, which now makes the first half unreadable before anything looks at it (the symbols transformed ahead are shifted down to nothing),
+    and `made unreadable and come again`, `looks at the first half before its reply`, `over=`; then at 20 MHz, where nothing has changed but the blanking; then a flight.
+    **A pass of the error correction is over a fifth shorter: built 2026-12-29, timed on the goggles, no link tried.** The DSP's data memory is four blocks of 128 KiB
+    (from 0, 0x20000, 0x40000, 0x60000), and a block takes one access a cycle: two vector loads of a packet from one block cost a packet time, and a store wants a cycle
+    in which its block is not loaded from. The decoder had all but its columns between 0x20000 and 0x40000. Now the columns and state A are below 0x20000, what the rows said
+    and the edges' values above it, state B and the in-between minima at the end of the fourth block (`Place` in `ldpc_kernel.py`, `Pairs` in `build_fpvos_burst.py`); no
+    packet has changed, and the emulator's cases give the same bits. A pass alone, with the image's addresses, on the goggles (packet times of 1.19 ns; the same image timed over 200 and over 400 passes, which takes out the 62,000 packet times an image costs once):
+
+    | rate | packets | before | now |
+    |---|---|---|---|
+    | 1/2 | 5,691 | 7,880 (9.4 us) | 6,272 (7.5 us) |
+    | 3/4 | 5,787 | 8,250 (9.8 us) | 6,380 (7.6 us) |
+    | 2/3 | 5,503 | 7,720 (9.2 us) | 6,056 (7.2 us) |
+
+    ("Before" was timed over 100 passes only; the once-an-image cost is taken off it by reckoning.)
+    **`BURST_PASS_US` is still 13**: until a bench run shows what the bridge sees for a job of two pairs (11.6 to 11.8 us before), the time saved is not handed out as passes.
+    **What is left over the packets is some 590 packet times a pass (10 %), and nearly all of it is the two state buffers.** Timed with classes of operations taken out of
+    the same packets (`build_wait20.py`, `build_wait21.py`, rate 3/4, the once-an-image cost taken off): 13 without stores, 17 without vector loads, 80 without the stores
+    to the state buffers alone, 210 without the loads of state and in-between minima, 450 without the stores of the values, 505 without the columns' loads. An edge reads the
+    state from the buffer the edge before stored to, and state A shares its block with the columns that are loaded.
+    **Other blocks for the state buffers gain 2 % at most, and want room the image does not have** (`build_wait28.py`: state A, state B and the minima in each of the four
+    blocks, 64 layouts at rate 3/4): ours 6,374; best 6,235, with the two states in the third and fourth block, one each, and the minima in either. State A below 0x20000
+    as now costs 135 over that, state B there 55, the minima there 410; anything in the second block (what the rows said, the values) 550 to 890; both states in one block
+    520. The third block is all soft values in the image, so this belongs to a new memory map. Some 450 packet times stay in every layout. Not tried: the state kept in
+    registers from edge to edge.
+    **The scalar steps, the loops and the branches cost nothing:** 21 packet times a pass with every vector operation taken out. Each timed alone and free as well: entering
+    and turning a hardware loop (bodies of 8, 31 and 62 packets, 1 to 250 turns), a word load, a vector load, a store or a pointer write at any place in a loop's body, long
+    packets, a unit that reads another's fresh result, the pass at other places in the program memory.
+    **A slip in the timing, found 2026-12-29 and corrected above:** a probe image costs some 43,500 packet times once, plus 9 for each word of its code, and over the 100
+    passes of the earlier runs that read as 620 packet times a pass. The 1,200 "waits" (21 %) and the 520 "of the skeleton" reported before were half that slip. Differences
+    between images of the same size stand (the layout's gain, the orders, the slack).
+    Not a matter of the packets' order (30 other valid orders of the first round: within 7 below and 320 above ours, 7 of the second: within 7 below and 63 above) or of slack
+    (6 or 7 packets a vector in the first round, 5 or 6 in the second: the pass gets longer).
+    The rules, the probes and what is not understood about stores: s2-docs chapter 11, "Data Memory Timing"; `~/fpvos-bench/pass-wait-2026-12-29`. `ceva_sim.py` counts the
+    two sure rules now (`stalls`).
+    **A new memory map for the symbol jobs: looked into 2026-12-29, not built, and not worth building on its own.** A four-antenna burst at 40 MHz is 2.18 million packets in
+    the emulator; 60,440 of them load twice from one block (2.8 %), and 64,992 store and load in one (cost not known). The double loads: the samples with the rotation table
+    15,900; the transform's tables with its buffers some 19,000; the transpose 9,900 and the transform's first stage 8,400, both two lines of the transform's own 16 KiB;
+    the combining 3,200; the rest 4,000. All of it is below 0x20000, and nothing can leave: from 0x1F780 to 0x2AA00 the symbol's rows and the decoder's row messages take
+    turns, 0x25900 to 0x2AA00 are the CP's weights, and from 0x2C000 to 0x7D000 lie the planes, 324 KiB of the 512, full at 40 MHz. Within the first two blocks a
+    rearrangement could end perhaps half the double loads, 1 to 1.5 % of the burst's packets, by moving the buffers of every stage. Soft values of 8 bits would free
+    half the planes; the user decided against them (2026-12-29).
+    **First move, taken back (2026-12-29):** the three rows of a symbol's values went into the 8 KiB behind the rotation table (0x12000) and the window of
+    samples into the second block. With two antennas the rotation table is 16 KiB, not 8: the rows lay over it, and from the second data symbol on every
+    two-antenna wide burst came out unreadable. The check did not see it: it only printed how far the DSP's transform is from the C one (881 to 2,319 against 13)
+    and compared the bits with a C decoder fed the same rows. It now asserts that distance, and that the table lies over nothing. Four antennas were not
+    affected. The gain had been 13,000 double loads of 2.18 M packets in the emulator, never timed on the goggles.
+    The 5 MHz program's decoder keeps its old places.
     **Changes of width after that:** 48 changes between 20 and 40 MHz in two runs (the setting switched every 2 to 3 s; `FPVOS_AIR=1` has a bench run follow the settings' width and
     power), no block lost at any, no decoder error. Before, about 6 of 96 lost a burst. The step up to 40 MHz now wants 0.5 passes a pair at most (`FPVOS_WIDTH_UP40`), not 0.9.
     **Full power squashes the signal's peaks** (2026-12-25, bench, air unit disarmed, no motors; this corrects an earlier entry here that ruled full power out). Air unit the bench unit, MCS 8, live:

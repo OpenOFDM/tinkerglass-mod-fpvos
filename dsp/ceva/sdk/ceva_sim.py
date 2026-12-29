@@ -210,6 +210,16 @@ class CevaSim:
         self.call_hooks: dict[int, Callable[["CevaSim"], None]] = dict(call_hooks or {})
         self.cpm: dict[int, int] = dict(cpm_regs or {})
 
+        # What the data memory makes a packet wait (measured on Goggles 3, 2026-12-29: s2-docs chapter 11, "Data Memory Timing"). Counted, not
+        # acted on: `stalls` by rule, `stall_at` by PC. The memory is four blocks of 128 KiB with one access a cycle each: two vector loads
+        # of a packet from one block cost a packet time; a load of bytes stored 1..5 packets before waits until 6 after the store. Not in
+        # here, as its rule is not known: dense stores and loads of one block (a store wants a cycle in which its block is not loaded from).
+        self.stalls: dict[str, int] = {"two loads in a block": 0, "load after store": 0}
+        self.stall_at: dict[int, int] = {}
+        self.same_block: int = 0            # packets with a store and a load in one block: what the unknown rule is about
+        self._mem_acc: list[tuple[str, int, int]] = []
+        self._stored_at: dict[int, int] = {}
+
         # Byte-addressed sparse memory (word-aligned helpers below)
         self.mem: dict[int, int] = {}
         if dmem:
@@ -480,6 +490,35 @@ class CevaSim:
         return ops
 
     def _exec_packet(self, i: int, pc: int) -> int:
+        """A packet, and what its memory accesses make it wait (`stalls`)."""
+        self._mem_acc = []
+        nxt = self._exec_packet_only(i, pc)
+        acc = self._mem_acc
+        if acc:
+            now = self.pkt + self.stalls["two loads in a block"] + self.stalls["load after store"]
+            loads = [a for a in acc if a[0] == "L"]
+            wait = 0
+            for _, addr, size in loads:
+                for cell in range(addr >> 2, (addr + size) >> 2):
+                    t = self._stored_at.get(cell)
+                    if t is not None and now - t < 6:
+                        wait = max(wait, 6 - max(now - t, 1))
+            two = len(loads) == 2 and loads[0][1] >> 17 == loads[1][1] >> 17
+            if wait:
+                self.stalls["load after store"] += wait
+            if two:
+                self.stalls["two loads in a block"] += 1
+            if wait or two:
+                self.stall_at[pc] = self.stall_at.get(pc, 0) + wait + two
+            stores = [a for a in acc if a[0] == "S"]
+            if stores and loads and any(st[1] >> 17 == ld[1] >> 17 for st in stores for ld in loads):
+                self.same_block += 1
+            for _, addr, size in stores:
+                for cell in range(addr >> 2, (addr + size) >> 2):
+                    self._stored_at[cell] = now + wait + two
+        return nxt
+
+    def _exec_packet_only(self, i: int, pc: int) -> int:
         """Execute a single-issue or multi-issue VLIW packet at `words[i]`."""
         pkt_len = asm_mod.packet_word_len(self.words, i)
         # Fast path: single standalone instruction (no 0x3Dxx header and single op)
@@ -1481,6 +1520,7 @@ class CevaSim:
         if s_idx is not None:
             self._check_read(f"sc{s_idx}", pc, "ls0_addr")
         addr = self.sc[ptr]
+        self._mem_acc.append(("L", addr, 32 if vu is not None else 64))
         u0 = [self.read_u32(addr + 4 * k) for k in range(8)]
         if vu == 0:
             self.vreg[vk] = u0 + list(self.vreg[vk][8:])
@@ -1514,6 +1554,7 @@ class CevaSim:
         if s_idx is not None:
             self._check_read(f"sc{s_idx}", pc, "ls0_addr")
         addr = self.sc[ptr]
+        self._mem_acc.append(("S", addr, 64))
         for k in range(16):
             self.write_u32(addr + 4 * k, self.vreg[vk][k])
         if s_idx is not None:

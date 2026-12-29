@@ -275,6 +275,35 @@ static inline int32_t fpvos_sway_due(const fpvos_sway *w, uint32_t k, uint32_t n
     }
     return w->base + f + (m > 2 && xx ? xf / xx * 16 * (m * at - x) : 0);
 }
+/* The header's carrier (fpvos_sway_head() below) from its rows as each antenna has them, before anybody has combined them: `rows` are
+ * [symbol][antenna][tone]. A tone's product with the same tone a symbol on has the antenna's channel no more, and the symbols' LEAD, which
+ * the combined rows have had taken off, is one turn for all tones: that of the carrier the header was turned by, w->step[0]. So the bridge
+ * knows the carrier of a burst as soon as the DSP has transformed its header, half a millisecond before the CP has read it. */
+static inline int fpvos_sway_head_raw(fpvos_sway *w, const fpvos_wide_shape *s, const volatile uint32_t *rows, uint32_t ants) {
+    const uint32_t n = 432u * s->m, look = 96u;
+    for (uint32_t part = 0u; part < 2u; part++) {
+        int64_t re = 0, im = 0, all = 0;
+        for (uint32_t j = 0u; j < look; j++) {
+            uint32_t i = j * (n / look) & ~1u;
+            if (i >= n / 2u) i++;
+            int32_t x = 0, y = 0; /* (the antennas' products first: they all turn alike, their noise does not) */
+            for (uint32_t ant = 0u; ant < ants; ant++) {
+                const uint32_t p = rows[((part * ants + ant) * n) + i], q = rows[(((part + 1u) * ants + ant) * n) + i];
+                const int32_t a = (int16_t)(p & 0xffffu), b = (int32_t)p >> 16, u = (int16_t)(q & 0xffffu), v = (int32_t)q >> 16;
+                x += (u * (a / 2) + v * (b / 2)) >> 12;
+                y += (v * (a / 2) - u * (b / 2)) >> 12;
+            }
+            re += (int64_t)x * x - (int64_t)y * y;
+            im += 2 * (int64_t)x * y;
+            all += (int64_t)x * x + (int64_t)y * y;
+        }
+        const int64_t size = (re < 0 ? -re : re) + (im < 0 ? -im : im);
+        if (all == 0 || 2 * size < all) return 0;
+        const int32_t rest = (int32_t)((uint32_t)fpvos_angle(re, im) - 2u * (uint32_t)w->step[0] * s->symbol);
+        fpvos_sway_point(w, (int32_t)(2u * part + 1u), w->step[0] - w->base + rest / 2 / (int32_t)s->symbol);
+    }
+    return 1;
+}
 /* Symbols k .. k + n - 1 are through, the data's from 3 on: from each to the next */
 static inline void fpvos_sway_heard(fpvos_sway *w, const fpvos_wide_shape *s, const volatile uint32_t *num, uint32_t k, uint32_t n) {
     for (uint32_t i = k > 3u ? k : 4u; i < k + n; i++) {

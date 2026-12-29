@@ -7,11 +7,13 @@
  * 2026-12-25: of 40 bursts that were copies only, all 40). So a second half comes again if the reply to the burst after it is spoilt, and
  * there is time to know of it. Before that was known, 6 of 7 single first halves came back and 2 of 8 second ones.
  * What came right and comes again is thrown away by its number (fpvos_rx.c).
- * For a first half that is often too late: one that cannot be read takes all the passes there are, and at 40 MHz, with the samples kept first,
- * its correction only begins as the header goes out. In the flights up to 2026-12-28 1 of 9 came again there where the whole burst was damaged, 10 of 42
- * at 20 MHz. So the bridge asks at the first pair that fails, and once the header is out the rest of the reply is blanked: its data is one
- * code word of rate 1/2 over 12 symbols, and with 7 of them gone nobody can read it. That the air unit takes such a reply for a missing one
- * is not shown yet.
+ * For a first half that used to be too late: one that cannot be read takes all the passes there are, and at 40 MHz, with the samples kept
+ * first, its correction only began as the header went out. In the flights up to 2026-12-28 1 of 9 came again there where the whole burst was
+ * damaged, 10 of 42 at 20 MHz. Blanking the reply's data once its header was out did not help: flown 2026-12-29, 0 of 11 came again at
+ * 40 MHz, also where two replies in a row were treated so. A reply with a good header counts as received, whatever its data is. So the
+ * header it has to be, and the bridge has to know in time: it unpacks the first half and corrects its first pairs before the second half's
+ * samples are kept (ap_fpvos.c, burst_early()), asks at the first pair that fails, and asks before that if a pair is too far from right
+ * after the passes it had (fpvos_early.h).
  *
  * Pure logic with no I/O, shared with the host test.
  *
@@ -26,10 +28,6 @@
  * caller adds. The reply is on the air from 3,285 on, its header from 3,560; by 2,600 the L1C has taken it */
 #define FPVOS_AGAIN_FROM    2600
 #define FPVOS_AGAIN_TO      3500
-#define FPVOS_AGAIN_SYM0    3560    /* the header's first symbol; two of the header, then the data's */
-#define FPVOS_AGAIN_SYM_NS  97143   /* 544 samples at 5.6 MS/s */
-#define FPVOS_AGAIN_SYMS    14u
-#define FPVOS_AGAIN_LAST    7u      /* the last symbol to begin at: 7 of the data's 12 are left */
 #define FPVOS_AGAIN_MOST    8u      /* in a row, 45 ms: without any reply the air unit gives the link up after 1 s */
 
 typedef struct {
@@ -46,26 +44,20 @@ static inline void fpvos_again_bad(fpvos_again *a, uint32_t half, uint32_t at, u
 static inline void fpvos_again_good(fpvos_again *a) { a->row = a->have = 0u; }
 static inline void fpvos_again_none(fpvos_again *a) { a->bad[0] = a->bad[1] = a->row = a->have = 0u; }
 
-/* `us` since the burst at at[i] began. 0: nothing to do; else spoil the reply that is on its way, now: from its symbol n - 1 on */
-static inline uint32_t fpvos_again_due(fpvos_again *a, uint32_t i, int32_t us, uint32_t playing) {
-    if (!a->bad[i] || us < FPVOS_AGAIN_FROM) return 0u;
-    if (us <= FPVOS_AGAIN_TO && !playing) return 0u;
+/* `us` since the burst at at[i] began. 1: spoil the header of the reply that is on its way, now */
+static inline int fpvos_again_due(fpvos_again *a, uint32_t i, int32_t us, uint32_t playing) {
+    if (!a->bad[i] || us < FPVOS_AGAIN_FROM) return 0;
+    if (us <= FPVOS_AGAIN_TO && !playing) return 0;
     a->bad[i] = 0u;
-    if (a->have && a->last == a->at[i]) return 0u; /* it has been, for the other half */
-    uint32_t sym = 0u;
-    if (us > FPVOS_AGAIN_TO) { /* the next one that is as far off as the header is at the window's end */
-        const int32_t late = us - FPVOS_AGAIN_TO;
-        if (!playing || late > (int32_t)(FPVOS_AGAIN_LAST * FPVOS_AGAIN_SYM_NS / 1000u)) return 0u;
-        sym = ((uint32_t)late * 1000u + FPVOS_AGAIN_SYM_NS - 1u) / FPVOS_AGAIN_SYM_NS;
-        if (sym > FPVOS_AGAIN_LAST) return 0u;
-    }
+    if (us > FPVOS_AGAIN_TO) return 0;             /* its header is out: nothing done to it now makes the air unit send again */
+    if (a->have && a->last == a->at[i]) return 0;  /* it has been, for the other half */
     if (a->bad[i ^ 1u] && a->at[i ^ 1u] == a->at[i]) a->bad[i ^ 1u] = 0u; /* it is for both */
-    if (a->row >= FPVOS_AGAIN_MOST) return 0u;
+    if (a->row >= FPVOS_AGAIN_MOST) return 0;
     a->have = 1u;
     a->last = a->at[i];
     a->row++;
     a->times++;
-    return 1u + sym;
+    return 1;
 }
 
 #endif /* FPVOS_AGAIN_H */

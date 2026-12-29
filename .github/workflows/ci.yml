@@ -83,6 +83,8 @@ jobs:
           /tmp/fpvos_cp_mrc_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_again_test.c -o /tmp/fpvos_again_test
           /tmp/fpvos_again_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_early_test.c -lm -o /tmp/fpvos_early_test
+          /tmp/fpvos_early_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude service/ar8030_dsp_rx.c service/ar8030_ldpc.c service/open8030_mac.c \
             test/fpvos_lost_test.c -lm -o /tmp/fpvos_lost_test
           /tmp/fpvos_lost_test

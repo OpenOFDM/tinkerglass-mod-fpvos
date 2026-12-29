@@ -836,7 +836,7 @@ def emit_words(a: ca.CevaAsm, w: Where, dma_in: str) -> None:
     # Its tables. MCS -1? Its single word, from both halves of the tones, goes on as a pair
     def tables(at: int, n: int) -> None:
         load(a, w.maps, 0)
-        a.mov32_d(4 * at + (MAPS_GAP if at >= MAPS_FIRST else 0), 1)
+        a.mov32_d((4 * at + (MAPS_GAP if at >= MAPS_FIRST else 0)) & 0xFFFFFFFF, 1)    # (the second piece may lie below the first)
         a.nop(6)
         a.add(0, 1, 0)
         a.nop(5)
@@ -949,7 +949,7 @@ def emit_words(a: ca.CevaAsm, w: Where, dma_in: str) -> None:
     a.mov32_d(4 * PAIR_WORDS, 14)
     a.nop(5)
     a.mpy(2, False, 14, False, 15)
-    a.mov32_d(4 * RATES[SIX][3] + MAPS_GAP, 14)
+    a.mov32_d((4 * RATES[SIX][3] + MAPS_GAP) & 0xFFFFFFFF, 14)
     a.nop(6)
     a.add(15, 14, 15)
     a.nop(5)

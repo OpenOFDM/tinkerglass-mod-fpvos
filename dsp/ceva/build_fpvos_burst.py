@@ -51,12 +51,16 @@ K = {k: int(str(v), 0) for k, v in json.loads((ROOT / "contract.json").read_text
 BOOT_BASE, STAGE_BASE, MAGIC = K["dsp_burst_boot_base"], K["dsp_burst_base"], K["dsp_magic"] ^ 0xB
 PMEM_BASE = ENTRY = base.WIDE_PMEM
 assert D["MAGIC"] == 0xB
+assert (D["KEEP"], D["KEPT"], D["RAW"], D["JOIN"]) == (1 << 16, 2 << 16, 4 << 16, 8 << 16)
 
 # The mailbox is build_fpvos_dsp.py's. Jobs:
 OP_MEASURE = 1      # a0 = 1,408 samples of two antennas in the ring, a2 = the ring's end, a3 = its size: COV as fpvos_comb_measure() has it
 OP_SYMBOLS = 2      # a0 = symbol k's window in the ring, a1 = k | how many << 8, a2, a3 as before. With symbol 0 the turns and the offsets are new
                     # Four antennas, symbols 15 on: a1 | 1 << 16 only keeps their samples, turned and added up, in STASH; | 2 << 16 goes on
                     # from there. So the ring may be shorter than a burst: the first half's code words are corrected in between.
+                    # Four antennas with the CP's weights (CP_MRC), data symbols: a1 | 4 << 16 (RAW) only transforms them and keeps each antenna's row in the
+                    # planes, which are free until the first half is unpacked: there are no weights yet while the CP reads the header. | 9 << 16 (JOIN,
+                    # with KEEP) then makes of those rows what | 1 << 16 would have made of the samples; a0 is not used.
 OP_PAIRS = 3        # a0 = pair p's cells (of the rate), a1 = p | how many << 8, a2 = where the bits go, a3 = passes there are left for it, a4 = where the numbers and the head go, or 0
 OP_REPLY = base.OP_REPLY    # as there
 OP_OTHER = base.OP_OTHER    # back to the 5 MHz program
@@ -77,6 +81,7 @@ CP_MRC, CP_W_ADDR, CP_W_GEN, CP_W_HAVE = D["AT_CP_MRC"], D["AT_CP_W_ADDR"], D["A
 CP_YHEAD, CP_PILOT, CP_EXCL = D["AT_CP_YHEAD"], D["AT_CP_PILOT"], D["AT_CP_EXCL"]
 CP_W_STRIDE = 0x1C00
 WAS = 0x168                        # the size of the last data symbol's pilots
+AHEAD, GP_HI = 0x16C, 0x170        # OP_SYMBOLS' a1 >> 18 & 3 (RAW, JOIN); sub_gather_pilots: where the upper half's tones are counted from
 STASH, STASH_STEP = K["dsp_burst_stash_base"], 8192     # symbol 15's samples, 16's, ...
 CP_STASH = K["cp_mrc_stash_base"]                       # CP-MRC 24-symbol stash Z[3..26] (192 KiB, 0x731C0000..0x731EFFFF)
 assert K["dsp_burst_out_base"] + 8 * D["SLOT"] <= STASH and STASH + 12 * STASH_STEP <= 0x73290000 and D["STASH_FROM"] == 15
@@ -91,10 +96,12 @@ CHAN, POWER, PILOTS, SEQ, SYM0, FFT_TABLES, DECODE, EVERY = 0x800, 0x2400, 0x3F0
 CP_W_DMEM = (CHAN, 0x25900, 0x27400, 0x28F00)
 TURN = 0x10000
 WORK, PLANES = 0x14000, D["PLANES"]
+SAID_AT, STATE_B = 0x1F780, 0x7E2C0     # (the decoder's: Pairs)
 # while a symbol is at work
 WINDOW, SAMPLES, BINS, SCRATCH, TONES, SIGN_ROW, VALUES, OVERS, SUMS = 0x14000, 0x18400, 0x1A800, 0x1C800, 0x1E840, 0x20400, 0x22000, 0x23C00, 0x25800
 INNERS, NOWHERE = BINS, SCRATCH      # MCS 10, once the row is made
 SIX_PLANES = ((VALUES, 0), (INNERS, 0), (OVERS, 1), (OVERS, 0), (VALUES, 1), (INNERS, 1))    # where each comes from, I or Q: bits 0, 2, 4, 1, 3, 5
+RAW, RAW_MOST = PLANES + 4 * 0x1C00, D["RAW_MOST"]   # a data symbol's four rows as they come out of the transform, symbols 3 to 12: behind the header's rows (HEADS)
 HEADS, HEAD_STEP, SUM, CHAN0, SIGNED, SAID = PLANES, 0x1C00, PLANES + 0x5480, PLANES + 0x7000, PLANES + 0x8C00, PLANES + 0xA800     # nothing is in the planes then
 # The channel by the pilots, 20 and 40 MHz only (emit_follow()). The first ones are for good, the others while a symbol is at work
 NODE_TAB, RAMP, ONE = 0x2AA00, 0x2B500, 0xFC80      # [6][112], a vector, 31 words
@@ -109,6 +116,7 @@ TAKEN = 1408
 QUARTER = TAKEN * 4                 # an antenna's samples of a measurement, with four
 LATE = 16                           # so many bytes more are fetched of an antenna's ring: its samples can be up to 12 bytes on (LANES)
 QSTEP = QUARTER + 64
+MEAS4 = WINDOW                      # four antennas' samples of a measurement (job 1), up to BINS
 OTHER = 0x2080                      # four antennas' windows by turns at WINDOW and so far behind it
 CODES = ("r12", "r34", "r23")
 SIX = 7                             # MCS 10's rate: six bits a tone
@@ -126,7 +134,11 @@ HOW = {"chan": (12, 7)}
 class Pairs:
     """words_kernel's memory for the decoder, here while no symbol is at work"""
     planes = PLANES
-    place = ldpc.Place(WORK, WORK + 24 * ldpc.COL)
+    # By the memory's blocks (ldpc.Place): the columns, state A and the pair's cells below 0x20000; what the rows said and the values above it
+    # (the first 2 KiB of `said` do not fit there, and stay below); state B and `mid` at the fourth block's end, between the next pair's table
+    # and the stack. They lie over the transpose's two tiles (0x7E400 to 0x7E800): both are a subroutine's scratch, the transform's and a
+    # pass's row's, and hold nothing after it. Nothing here pushes to the stack: 1 KiB is left of it.
+    place = ldpc.Place(WORK, 0, said=SAID_AT, low=WORK + 24 * ldpc.COL, top=STATE_B, mid=STATE_B + 3 * ldpc.VECS * 64)
     addr = (place.end + 63) // 64 * 64              # a pair's cells, and two vectors
     raw = addr + 9216 + 128 + 64
     result = raw + 9216 + 128
@@ -141,14 +153,14 @@ assert RAMP + 64 <= BEND and BEND + 4 * W["WORDS"] <= ODDS and ODDS + 4 * 24 * l
 POINTS, AWAY, OFFS, PARTS = SAMPLES + 64, SAMPLES + 0x1C00, BINS, SCRATCH
 assert POINTS + 4 * 1728 + 64 <= AWAY and OFFS + 4 * 1728 <= PARTS and PARTS + 4 * 1728 <= TONES
 BORDER, LIMITS, SHIFT_BY, K4, NEARS = (SUMS + 64 + 4 * i for i in range(5))
-assert Pairs.end <= NODE_TAB and NODE_TAB + 6 * NODE_ROW <= RAMP and RAMP + 64 <= PLANES
+assert Pairs.end <= SAID_AT and Pairs.place.vals_end <= NODE_TAB and NODE_TAB + 6 * NODE_ROW <= RAMP and RAMP + 64 <= PLANES
 MORE = PLANES + 2 * 12 * 6912                    # at MCS -1 the values of the other tones: over those there are no use for then
 
 
 # The next pair's table, fetched while a pair is corrected; it stays from job to job. In front of it the planes' stores go a vector too far, behind
-# it are the transpose's scratch and the stack
+# it are the decoder's state B and `mid` (over the transpose's scratch) and the stack
 NEXT = 0x7D080
-assert PLANES + 4 * 12 * 6912 + 64 <= NEXT and NEXT + 4 * D["THIN"] <= 0x7E400
+assert PLANES + 4 * 12 * 6912 + 64 <= NEXT and NEXT + 4 * D["THIN"] <= STATE_B and STATE_B + 6 * ldpc.VECS * 64 <= 0x7EC00
 
 
 class Shape:
@@ -710,7 +722,7 @@ def emit_measure4(a: ca.CevaAsm) -> None:
     a.mov32_d(QSTEP, 14)
     a.nop(5)
     a.mpy(6, False, 14, False, 15)
-    a.mov32_d(WINDOW, 14)
+    a.mov32_d(MEAS4, 14)
     a.nop(6)
     a.add(15, 14, 15)
     a.nop(5)
@@ -720,7 +732,7 @@ def emit_measure4(a: ca.CevaAsm) -> None:
     a.vxor("vo0", "vo0", "vo0")
     a.nop(2)
     for ant in range(4):
-        lane_pointer(a, 0, WINDOW + ant * QSTEP, ant)
+        lane_pointer(a, 0, MEAS4 + ant * QSTEP, ant)
         a.mov32_r(COV4 + 4 * (17 + 2 * ant), 5)
         a.mov32_r(COV4 + 4 * (25 + ant), 6)
         a.nop(3)
@@ -741,21 +753,21 @@ def emit_measure4(a: ca.CevaAsm) -> None:
     a.vmova_a0_vc0()
     a.nop(3)
     for ant in range(4):                # shifted up, and to where the fetched ones begin: there every antenna's are the same samples
-        lane_pointer(a, 0, WINDOW + ant * QSTEP, ant)
-        a.mov32_r(WINDOW + ant * QSTEP, 1)
+        lane_pointer(a, 0, MEAS4 + ant * QSTEP, ant)
+        a.mov32_r(MEAS4 + ant * QSTEP, 1)
         a.nop(3)
         a.call_label("sub_shift_lane")
         a.nop(2)
     a.mov32_r(COV4 + 4, 5)
     a.nop(3)
     for ant in range(4):
-        a.mov32_r(WINDOW + ant * QSTEP, 0)
+        a.mov32_r(MEAS4 + ant * QSTEP, 0)
         a.nop(3)
         a.call_label("sub_pow1")
         a.nop(2)
     for i, j in base.COMB4_PAIRS:
-        a.mov32_r(WINDOW + i * QSTEP, 0)
-        a.mov32_r(WINDOW + j * QSTEP, 1)
+        a.mov32_r(MEAS4 + i * QSTEP, 0)
+        a.mov32_r(MEAS4 + j * QSTEP, 1)
         a.nop(3)
         a.call_label("sub_cross1")
         a.nop(2)
@@ -796,7 +808,7 @@ def lane_pointer(a: ca.CevaAsm, r: int, at: int, lane: int | None = None) -> Non
 def emit_subs_measure4(a: ca.CevaAsm) -> None:
     """The 5 MHz program's parts for it, with this one's memory; and sub_shift_lane: an antenna's vectors from r0 shifted up by vc0, to r1,
     which may be up to a vector before r0."""
-    assert base.Q4_BYTES == QUARTER and WINDOW + 4 * QSTEP <= BINS
+    assert base.Q4_BYTES == QUARTER and MEAS4 + 4 * QSTEP <= BINS
     keep = base.SUMS
     base.SUMS = SUMS
     try:
@@ -1006,6 +1018,9 @@ def emit_samples(a: ca.CevaAsm, s: Shape) -> None:
     load(a, TURNS + 4 * D["TIMES"], 0)
     a.nop(1)
     a.vmova_a0_vc0()
+    # (two antennas: a factor a sample for both, twice what four have there)
+    assert TURN + s.window <= WINDOW or WINDOW + s.window <= TURN, "the turns lie over the window"
+    assert not any(TURN < at + 4 * 1728 and at < TURN + s.window for at in (SIGN_ROW, VALUES, OVERS)), "the turns lie over a row of the symbol's"
     for r, at in enumerate((WINDOW, TURN, WINDOW)):
         a.mov32_r(at, r)
     piped(a, "samples_turn", s.window // 64, lambda k: k.st(k.mul(k.alu("vsub16", k.shr(k.ld(0), 0, "lshiftw"), "vi7"), k.ld(1), conj=False), 2),
@@ -3118,6 +3133,16 @@ def emit_subs_cp_mrc(a: ca.CevaAsm, s: Shape, t: Tables) -> None:
 
     # VLIW-pipelined scattered pilot gather directly from BINS (lower half then upper half).
     a.label("sub_gather_pilots")
+    a.mov32_d(BINS + 4 * (s.fft - s.tones // 2), 7)
+    a.mov32_d(BINS + 4 - 2 * s.tones, 8)
+    a.nop(5)
+    jump(a, "sub_gp_from")
+    a.label("sub_gather_pilots_at")     # from a whole row at a7
+    a.mov_a_to_a(8, 7)
+    a.nop(5)
+    a.label("sub_gp_from")
+    store(a, 7, GP_HI + 4)
+    store(a, 8, GP_HI)
     load(a, SYM, 2)
     a.sub_imm(2, 3, 2)
     a.nop(5)
@@ -3125,8 +3150,9 @@ def emit_subs_cp_mrc(a: ca.CevaAsm, s: Shape, t: Tables) -> None:
     load(a, LANE, 2)
     a.nop(1)
     pointer(a, 1, SIGN_ROW, 2, 24 * s.m * 4)
-    a.mov32_d(BINS + 4 * (s.fft - s.tones // 2), 7)
+    load(a, GP_HI + 4, 7)
     a.mov32_d(0, 3)
+    a.nop(5)
     a.label("sub_gp_half")
     a.mov32_d(3 * s.m - 1, 2)
     a.nop(7)
@@ -3166,7 +3192,7 @@ def emit_subs_cp_mrc(a: ca.CevaAsm, s: Shape, t: Tables) -> None:
     a.nop(2)
     a.label("sub_gp_hi")
     a.mov32_d(1, 3)
-    a.mov32_d(BINS + 4 - 2 * s.tones, 7)
+    load(a, GP_HI, 7)
     a.nop(5)
     jump(a, "sub_gp_half")
 
@@ -3176,6 +3202,28 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, cp_stash, kept) -> None:
     Header symbols (k = 0..2): 4x FFT -> burst-wide UP -> DDMA_OUT Y_head to SHARERAM for CP.
     Data symbols (k = 3..26): 4x FFT + fused per-subcarrier W_a MAC into TONES + pilot gather ->
     CP_STASH (KEEP=1, all 24 symbols 3..26) or data_eq (KEEP=0 / KEEP=2)."""
+    def ahead(is_: int, label: str) -> None:
+        load(a, AHEAD, 6)
+        a.nop(1)
+        a.cmp_eq_imm4(6, is_, pr=0)
+        a.nop(3)
+        a.br(label, cc="pr0")
+        a.nop(4)
+
+    def raw_row(r: int, more: int = 0) -> None:
+        """r<r> = where this symbol's row of this antenna is kept (RAW), `more` bytes on"""
+        load(a, SYM, 5)
+        load(a, LANE, 6)
+        a.nop(1)
+        a.sub_imm(5, 3, 5)
+        a.nop(5)
+        a.shift(5, 2, 5)
+        a.nop(5)
+        a.add(5, 6, 6)
+        a.nop(5)
+        pointer(a, r, RAW + more, 6, s.row)
+
+    assert RAW + RAW_MOST * 4 * s.row <= 0x7D000 and HEADS + 4 * HEAD_STEP <= RAW and 4 * RAW_MOST * s.row < 1 << 20
     a.label("cp_entry")
     const(a, 0, FIRST)                  # 1 once next symbol's lane 0 is already prefetched in WINDOW
     kept(2, "cp_kept_init")
@@ -3211,6 +3259,7 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, cp_stash, kept) -> None:
     a.sub_imm(2, 3, 3)
     a.nop(5)
     if_negative(a, 3, "cp_symbol_next", 4)
+    ahead(1, "cp_symbol_next")          # RAW: there are no weights yet
     # Reload W[0..3] (+ POWER when KEEP==0) whenever CP_W_GEN or KEEP mode has changed.
     load(a, CP_W_GEN, 2)
     load(a, KEEP, 5)
@@ -3275,6 +3324,7 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, cp_stash, kept) -> None:
     jump(a, "cp_symbol_next")
 
     a.label("cp_kept_init")
+    const(a, 0, CP_W_HAVE)              # symbols may be kept after this again, and the unpacking's work lies where weights 1 to 3 are
     load(a, CP_W_ADDR, 0)
     a.mov32_d(4 * CP_W_STRIDE, 3)
     a.mov32_d(POWER, 1)
@@ -3298,6 +3348,7 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, cp_stash, kept) -> None:
     a.label("cp_start_lanes")
     const(a, 0, LANE)
     const(a, WINDOW, TO)
+    ahead(2, "cp_after_fft")            # JOIN: the rows are there
     load(a, FIRST, 2)
     a.nop(1)
     if_zero(a, 2, "cp_fetch_lane0")
@@ -3307,6 +3358,7 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, cp_stash, kept) -> None:
     emit_fetch(a, 4 * s.fft + LATE, IN, LANE, None, wait=False)
 
     a.label("cp_lane")
+    ahead(2, "cp_after_fft")
     a.call_label("dma_wait")
     a.nop(2)
     load(a, LANE, 2)
@@ -3360,6 +3412,7 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, cp_stash, kept) -> None:
     a.sub_imm(2, 3, 3)
     a.nop(5)
     if_negative(a, 3, "cp_hdr_lane", 4)
+    ahead(1, "cp_raw_lane")
     # Data lane: optional pilot gather directly from BINS (on last sym of job), then fused shift+MRC into TONES.
     load(a, CP_PILOT, 2)
     load(a, LEFT, 3)
@@ -3370,7 +3423,15 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, cp_stash, kept) -> None:
     if_zero(a, 3, "cp_do_pil")
     jump(a, "cp_no_pil")
     a.label("cp_do_pil")
+    ahead(2, "cp_do_pil_row")
     a.call_label("sub_gather_pilots")
+    a.nop(2)
+    jump(a, "cp_no_pil")
+    a.label("cp_do_pil_row")
+    raw_row(0)                          # (leaves the address in a15)
+    a.mov_a_to_a(7, 15)
+    a.nop(5)
+    a.call_label("sub_gather_pilots_at")
     a.nop(2)
     a.label("cp_no_pil")
     load(a, LANE, 2)
@@ -3383,11 +3444,31 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, cp_stash, kept) -> None:
     a.label("cp_w_go")
     a.mov32_r(TONES, 2)
     a.mov32_r(TONES, 3)
+    ahead(2, "cp_mrc_rows")
     a.mov32_r(BINS + 4 * (s.fft - s.tones // 2), 0)
     a.call_label("sub_mrc_side")
     a.nop(2)
     a.mov32_r(BINS + 4, 0)
     a.call_label("sub_mrc_side")
+    a.nop(2)
+    jump(a, "cp_lane_next")
+    a.label("cp_mrc_rows")
+    raw_row(0)
+    a.call_label("sub_mrc_side")
+    a.nop(2)
+    raw_row(0, 2 * s.tones)
+    a.call_label("sub_mrc_side")
+    a.nop(2)
+    jump(a, "cp_lane_next")
+
+    a.label("cp_raw_lane")              # RAW: the row as it is, for later
+    raw_row(2)
+    a.mov32_r(BINS + 4 * (s.fft - s.tones // 2), 0)
+    a.call_label("copy_side")
+    a.nop(2)
+    raw_row(2, 2 * s.tones)
+    a.mov32_r(BINS + 4, 0)
+    a.call_label("copy_side")
     a.nop(2)
     jump(a, "cp_lane_next")
 
@@ -3418,6 +3499,7 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, cp_stash, kept) -> None:
     a.sub_imm(2, 3, 3)
     a.nop(5)
     if_negative(a, 3, "cp_hdr_done", 4)
+    ahead(1, "symbol_on")
     # Data symbol done: optionally shift+DDMA_OUT pilots (on last symbol of job), stash if KEEP==1, else data_eq.
     load(a, CP_PILOT, 1)
     load(a, LEFT, 3)
@@ -3611,11 +3693,17 @@ def build(m: int, lib: ctypes.CDLL, first: bytes) -> tuple[bytes, bytes, ca.Ceva
     a.band(3, 4)
     a.band(2, 3)
     a.shift(5, -16, 6)
+    a.shift(5, -18, 8)
+    a.mov32_d(3, 7)
+    a.nop(5)
+    a.band(7, 6)
+    a.band(7, 8)
     a.nop(5)
     store(a, 0, IN)
     store(a, 3, SYM)
     store(a, 4, LEFT)
     store(a, 6, KEEP)
+    store(a, 8, AHEAD)
     const(a, 1, FIRST)
     assert 4 * s.fft <= STASH_STEP and STASH + 12 * STASH_STEP <= RING
 
@@ -4204,6 +4292,8 @@ def verify(case: int) -> None:
         assert b"".join(struct.pack("<I", v) for v in read(out, 16 * vecs * pairs)) == bytes(packed)[:64 * vecs * pairs]
         print(f"MCS {mcs}, {snr} dB, half {half}: bits as in C, {wrong} words wrong after {passes - left} passes, {used} packets, {(used + busy) / 832:.0f} us with the DMA")
         k += 1
+    # (the squashed burst that is 60 times less loud: 261)
+    assert far <= (300 if case == 1 else 64), f"the transform is {far} from the C one"
     print(f"symbols: up to {far} from the C transform; packets: header {most['header']}, data {most['data']}" + (f", kept {most['kept']}" if "kept" in most else "") + (f"; of the pilots taken over: {dict(much)}" if st.follow else "") + f"; all 27 with the DMA {took / 832:.0f} us")
 
     # Back at 5 MHz, over what the wide program left in data memory; and there once more
@@ -4218,13 +4308,15 @@ def verify(case: int) -> None:
 
 # m, MCS, keep_mode, jammer in dB; so many times as loud, from this data symbol on
 CP_CASES = ((2, 8, 0, 0.0), (4, 8, 1, 12.0), (4, 8, 2, 12.0), (4, 10, 2, 0.0),
-            (4, 8, 1, 0.0, 2.0, 9.5), (4, 8, 1, 0.0, 2.0, 5.5), (4, 6, 2, 0.0, 2.0, 9.5), (2, 6, 0, 0.0, 2.0, 5.5))
+            (4, 8, 1, 0.0, 2.0, 9.5), (4, 8, 1, 0.0, 2.0, 5.5), (4, 6, 2, 0.0, 2.0, 9.5), (2, 6, 0, 0.0, 2.0, 5.5),
+            (4, 8, 3, 12.0), (4, 10, 3, 0.0), (4, 6, 3, 0.0))
 
 
 def verify_cp_mrc(m: int, mcs: int, keep_mode: int, jammer_db: float = 0.0, louder: float = 1.0, since: float = 0.0) -> None:
     """End-to-end CevaSim(strict_timing=True) check of per-subcarrier 4-ant CP-MRC / MMSE-IRC
     driving the actual C include/fpvos_cp_mrc.h engine across frequency-selective multipath + optional jammer.
-    keep_mode: 0 = inline both halves, 1 = inline half 0 + stash half 1 (20 MHz), 2 = stash all 24 syms 3..26 (40 MHz).
+    keep_mode: 0 = inline both halves, 1 = inline half 0 + stash half 1 (20 MHz), 2 = stash all 24 syms 3..26 (40 MHz),
+    3 = as 2, but symbols 3..12 transformed before there are weights (RAW, JOIN) and the first half unpacked before the second is kept.
     louder: everything is so many times as loud from data symbol `since` on (LOUDER); the bridge's part in that, fpvos_ease.h, is in here where it is on the goggles: not with keep_mode 2, which sees the pilots too late."""
     lib = c_code()
     boot5, first, a5, words5, _ = base.build()
@@ -4393,8 +4485,78 @@ def verify_cp_mrc(m: int, mcs: int, keep_mode: int, jammer_db: float = 0.0, loud
     out_shm, info_shm = K["dsp_burst_out_base"] + 64 + D["BITS_AT"], K["dsp_burst_out_base"] + 64
     sim.load_bytes(cells, source[:table * pairs])
 
-    data_pkts, kept_pkts = [], []
-    if keep_mode == 2:
+    data_pkts, kept_pkts, raw_pkts, join_pkts = [], [], [], []
+    if keep_mode == 3:
+        # 40 MHz, ahead of the weights: symbols 3..12 are only transformed (RAW), as they would be while the CP reads the header, and joined
+        # with the weights later; the first half is unpacked and its first pairs are corrected before the second is kept.
+        def symbols(k: int, n: int, how: int) -> float:
+            at = lead + 8 + s.fft // 32 + k * s.symbol
+            if how != 9:
+                put(at, (n - 1) * s.symbol + s.fft + 4)
+            return job(OP_SYMBOLS, 0 if how == 9 else ring(at), k | (n << 8) | (how << 16), ring_end, ring_bytes) / n
+
+        def follow(last: int) -> None:
+            nonlocal w_slot, w_gen
+            yp = sim.dump_bytes(PILOT_SHM, 4 * 4 * 24 * m)
+            if lib.cp_shim_follow(last - 3, yp, w_slots[w_slot], w_slots[w_slot ^ 1]):
+                w_slot, w_gen = w_slot ^ 1, w_gen + 1
+                sim.load_bytes(WBUF_SHM[w_slot], bytes(w_slots[w_slot]))
+                sim.write_u32(CP_W_ADDR, WBUF_SHM[w_slot])
+                sim.write_u32(CP_W_GEN, w_gen)
+
+        def wipe() -> None:
+            for lane in range(4):
+                sim.load_bytes(RING + lane * STRIDE, bytes(STRIDE))
+
+        # A joined symbol is the kept one, byte for byte, and so are its pilots: symbols 3..6 both ways with the same weights
+        symbols(3, 4, 1)
+        want = sim.dump_bytes(CP_STASH, 4 * STASH_STEP), sim.dump_bytes(PILOT_SHM, 4 * 4 * 24 * m)
+        sim.load_bytes(CP_STASH, bytes(4 * STASH_STEP))
+        sim.load_bytes(PILOT_SHM, bytes(4 * 4 * 24 * m))
+        raw_pkts += [symbols(3, 1, 4), symbols(4, 2, 4), symbols(6, 4, 4), symbols(10, 2, 4), symbols(12, 1, 4)]
+        wipe()
+        join_pkts.append(symbols(3, 4, 9))
+        assert sim.dump_bytes(CP_STASH, 4 * STASH_STEP) == want[0], "joined rows are not the kept ones"
+        assert sim.dump_bytes(PILOT_SHM, 4 * 4 * 24 * m) == want[1], "a joined symbol's pilots are not the kept one's"
+        # (the bridge's bench: shifted down by 15 nothing is left of a joined symbol, and the rows it was made of are as they were)
+        up = sim.read_u32(NUM + 4 * D["UP"])
+        sim.write_u32(NUM + 4 * D["UP"], -15 & 0xFFFFFFFF)
+        symbols(3, 4, 9)
+        gone = struct.unpack(f"<{4 * s.row // 2}h", b"".join(sim.dump_bytes(CP_STASH + i * STASH_STEP, s.row) for i in range(4)))
+        assert max(abs(v) for v in gone) <= 4, "a symbol shifted down by 15 is still there"
+        sim.write_u32(NUM + 4 * D["UP"], up)
+        symbols(3, 4, 9)
+        assert sim.dump_bytes(CP_STASH, 4 * STASH_STEP) == want[0], "joined a second time the rows are others"
+        follow(6)
+        join_pkts.append(symbols(7, 4, 9))
+        follow(10)
+        join_pkts.append(symbols(11, 2, 9))
+        follow(12)
+        kept_pkts.append(symbols(13, 2, 1))
+        follow(14)
+        for k in range(3, 15, 4):
+            job(OP_SYMBOLS, 0, k | (4 << 8) | (2 << 16), ring_end, ring_bytes)
+        # A look at the first pairs with the passes there is time for. What a pair has left is counted after its last pass (fpvos_early.h
+        # judges it by that), a pair can be done again, and a job can begin at any pair
+        looks = []
+        for budget in (0, 1):
+            job(OP_PAIRS, cells, 0 | 1 << 8, out_shm, budget, 0)
+            looks.append(sim.read_u32(HEAD + 4 * D["H_FAILS"]))
+        assert looks[0] >> 12 & 15 == 0 and looks[1] >> 12 & 15 <= 1, [hex(x) for x in looks]
+        if looks[0] & 0xFFFF0FFF and looks[1] >> 12 & 15:
+            assert (looks[1] & 0xFFF) < (looks[0] & 0xFFF) and looks[1] >> 16 < looks[0] >> 16, [hex(x) for x in looks]
+        job(OP_PAIRS, cells, 0 | 2 << 8, out_shm, 3, 0)
+        early = looks + [sim.read_u32(HEAD + 4 * (D["H_FAILS"] + p)) for p in range(2)]
+        job(OP_PAIRS, cells + table * 1, 1 | 2 << 8, out_shm + 64 * vecs * 1, 24, 0)
+        assert not any(sim.read_u32(HEAD + 4 * (D["H_FAILS"] + p)) & 0xFFFF0FFF for p in (1, 2)), "pairs 1 and 2 in a job of their own"
+        odd_bits = sim.dump_bytes(out_shm + 64 * vecs * 1, 2 * 64 * vecs)
+        kept_pkts.append(symbols(15, 4, 1))                 # (loads the weights again)
+        follow(18)
+        kept_pkts.append(symbols(19, 4, 1))
+        follow(22)
+        kept_pkts.append(symbols(23, 4, 1))
+        wipe()
+    elif keep_mode == 2:
         # 40 MHz mode: drain ALL 24 data symbols Z[3..26] into CP_STASH (0x731C0000) with CP pilot tracking,
         # then wipe the entire 4-ant ring to prove 100% ring-independence before Half 0 + Half 1 data_eq + LDPC!
         for k in range(3, 27, 4):
@@ -4445,6 +4607,8 @@ def verify_cp_mrc(m: int, mcs: int, keep_mode: int, jammer_db: float = 0.0, loud
         job(OP_PAIRS, cells + table * p, p | min(2, pairs - p) << 8, out_shm + 64 * vecs * p, passes, info_shm if p + 2 >= pairs else 0)
     fails0 = [sim.read_u32(HEAD + 4 * (D["H_FAILS"] + p)) & 0xFFFF0FFF for p in range(pairs)]
     assert all(f == 0 for f in fails0), f"half 0 LDPC fails: {fails0}"
+    if keep_mode == 3:
+        assert sim.dump_bytes(out_shm + 64 * vecs * 1, 2 * 64 * vecs) == odd_bits, "pairs 1 and 2 came out otherwise in a job of their own"
 
     # Half 1: either from CP_STASH (KEEP==2) or straight from ring!
     if keep_mode >= 1:
@@ -4475,7 +4639,8 @@ def verify_cp_mrc(m: int, mcs: int, keep_mode: int, jammer_db: float = 0.0, loud
     print(f"cp_mrc m={m} MCS={mcs} keep={keep_mode} jammer={jammer_db:+.0f}dB louder={louder:g}: 0 fails (irc={irc_act.value}), "
           f"hdr={hdr_pkts/3/832:.1f} us/sym"
           + (f", data={max(data_pkts)/832:.1f} us/sym" if data_pkts else "")
-          + (f", stash={max(kept_pkts)/832:.1f} us/sym" if kept_pkts else ""))
+          + (f", stash={max(kept_pkts)/832:.1f} us/sym" if kept_pkts else "")
+          + (f", raw={max(raw_pkts)/832:.1f} us/sym, joined={max(join_pkts)/832:.1f} us/sym (4: {join_pkts[1]/832:.1f}), pair 0 after 0 and 1 passes, pairs 0 and 1 with 3: {[hex(e) for e in early]}" if raw_pkts else ""))
 
 
 def main() -> int:

@@ -212,6 +212,9 @@ int s2_bridge_stream_fiq(uint32_t ant_select, uint32_t n_frames,
 #define S2_FIQ_KEYS_OFF      61576u /* 1 word: FPVOS_KEYS_REPORT */
 #define S2_FIQ_HURT_OFF      61588u /* 1 word, bench (FPVOS_RXGAIN_HURT0): first halves made unreadable and how many of their packets came again, second
                                      * halves and theirs, 8 bits each; the next word: blocks it took them, summed, 16 bits each */
+#define S2_FIQ_EARLY_OFF     61656u /* 2 words: the looks at a first half before its reply (ap_fpvos.c, burst_early()). Correction jobs of them (16 bits), first halves asked for
+                                     * before all their pairs were through (8), of those by what a pair had left (8); replies whose header was taken away (16), bursts
+                                     * with no time to unpack (8), us / 16 from the burst's begin to the last look's end (8) */
 #define S2_FIQ_PWR_OFF       61596u /* 1 word: FPVOS_PWR_REPORT */
 #define S2_FIQ_CORRECT_OFF   61580u /* 2 words: a wide link's correction jobs so far: their time in ticks of 122.88 MHz; their passes (20 bits) and how many (12) */
 #define S2_DUPLEX_MAX_FRAMES 65535u

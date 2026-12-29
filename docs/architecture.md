@@ -529,9 +529,20 @@ twice at 5 MHz, over both symbols, 4 times at 10 and 8 times at 20 and 40. `fpvo
   **What it repeats** (in flight, 2026-12-25): the second half of the burst before the one whose reply is missing, and that one's first half, in the next burst. So for a lost first half
   the reply to its own burst is spoilt, for a second half the reply to the next burst. The reply is spoilt 2,600 to 3,500 us after the burst's begin, just before its
   header goes out; at 40 MHz, where the reply follows the burst 1,311 us sooner, so much sooner too. Until 2026-12-25 it was not, and at 40 MHz nothing ever came again.
-  A first half that cannot be read takes long to fail, so the bridge asks at the first pair of code words that is wrong (`burst_ask_early()`), not after the last. Once the header is out
-  it blanks the rest of the reply instead, a symbol a step, up to 680 us after that window: 7 or more of the data's 12 symbols, which its code (rate 1/2) cannot make up for.
-  At 40 MHz that is the only way, because the first half's correction begins as the window ends. That the air unit takes such a reply for a missing one is not shown yet.
+  A first half that cannot be read takes long to fail, so the bridge asks at the first pair of code words that is wrong (`burst_judge()`), not after the last.
+  **Only the header counts.** Blanking the reply's data once its header was out (7 or more of its 12 symbols, flown 2026-12-29) brought back 0 of 11 first halves at 40 MHz,
+  also where two replies in a row were treated so: a reply with a good header is a reply received, whatever its data is. That was taken out again.
+  **So at 40 MHz the first half is looked at before its reply goes out** (`burst_early()`, `fpvos_early.h`). With four antennas the sample ring held 1.0 ms, less than a burst, so the
+  second half's samples had to be out of it before the first half's correction was through, and that used to begin as the header left (2,205 against 2,189 us after the burst's begin).
+  (Since 2026-12-29 the ring holds 1.6 ms at 44.8 MS/s, `FPVOS_L1C_FLAG_LONG`: more than a burst. The symbols are still kept out of it as below, which is what frees the DSP for the look.)
+  Now the DSP no longer idles while the CP reads the header (some 520 us): it transforms the first ten data symbols, an antenna's row each (`FPVOS_BURST_RAW`), and joins them with
+  the weights once there are any (`FPVOS_BURST_JOIN`, a third of the work of keeping a symbol from its samples). Their carrier is this burst's, not the one before's: the bridge
+  has it from the header's rows as each antenna has them, before the CP has combined them (`fpvos_sway_head_raw()`; host test: as near as from the combined rows). The first half is all kept some 1,070 us after the burst's begin, not
+  1,330, which leaves about 0.55 ms before the ring goes over symbol 15. In it the bridge unpacks the first half and gives its pairs the passes that fit; before each job it asks the
+  ring again, and when that has no more to give it keeps the second half. A pair that had all twelve passes, or that the DSP gave up at once, and is wrong: the half is asked for,
+  some 1,420 us after the burst's begin for a burst damaged whole. A pair the look cut short is done again later, and is asked for only if it has more failing checks left than any
+  half that was corrected in 34,000 replayed ones (15 % on top). What the look does not see: a half in which only a late pair is wrong, and one that is wrong only because the time
+  for passes ran out. Of first halves lost right at the level where the code begins to fail it finds 53 to 66 %, of those lost by half a dB more all.
 
 ### Higher layers
 

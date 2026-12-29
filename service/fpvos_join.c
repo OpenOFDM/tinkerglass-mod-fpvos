@@ -200,6 +200,7 @@ typedef struct {
     uint32_t         keys_report, keys_was; /* FPVOS_KEYS_REPORT, atomic; at the last look */
     uint32_t         correct[2];    /* S2_FIQ_CORRECT_OFF, for the log */
     uint32_t         hurt[2];       /* S2_FIQ_HURT_OFF */
+    uint32_t         early[2];      /* S2_FIQ_EARLY_OFF */
     int              say_key;       /* the modem's count of keyframes for which it has a packet to ask with, -1: none; s_mu */
     uint64_t         width_since, width_halves, width_passes; /* when it last wanted another one, and the receiver's counters then */
     int              width_narrow;  /* it is at 5 MHz and wants no other: the image can be written to; atomic */
@@ -1523,6 +1524,7 @@ static int join_fiq_cb(const uint8_t *slot, void *ctx) {
     __atomic_store_n(&c->pwr_report, say, __ATOMIC_RELAXED);
     memcpy(c->correct, slot + S2_FIQ_CORRECT_OFF, sizeof c->correct);
     memcpy(c->hurt, slot + S2_FIQ_HURT_OFF, sizeof c->hurt);
+    memcpy(c->early, slot + S2_FIQ_EARLY_OFF, sizeof c->early);
     memcpy(&say, slot + S2_FIQ_KEYS_OFF, sizeof say);
     __atomic_store_n(&c->keys_report, say, __ATOMIC_RELAXED);
     if (c->say_step == SAY_NEWS && c->say_done) c->packet = (uint8_t)(say >> 16);
@@ -2582,6 +2584,9 @@ static void *join_ctl_worker(void *arg) {
                 const uint32_t bend = c->burst_bend; /* fpvos_bend.h */
                 if ((h[6] & 0xffu) >= 20u) printf("join: wide: peaks squashed by %.2f%s, phase within a symbol %s\n", (int16_t)bend / 4096.0, bend >> 16 & 1u ? " (corrected)" : "",
                                                   bend >> 24 ? "corrected" : "left as it is");
+                const uint32_t e0 = c->early[0], e1 = c->early[1]; /* (they wrap: 16 and 8 bits) */
+                if (e0 | e1) printf("join: wide: looks at the first half before its reply: %u jobs, the last over %u us after the burst's begin; asked for before it was through %u (%u by what a pair had left); "
+                                    "headers taken away %u; no time to unpack %u\n", e0 & 0xffffu, (e1 >> 24) * 16u, e0 >> 16 & 0xffu, e0 >> 24, e1 & 0xffffu, e1 >> 16 & 0xffu);
                 const uint32_t hu = c->hurt[0], took = c->hurt[1];
                 if (hu) printf("join: bench: made unreadable and come again: first halves %u, %u (%.1f blocks later), second halves %u, %u (%.1f)\n", hu & 0xffu, hu >> 8 & 0xffu,
                                hu >> 8 & 0xffu ? (double)(took & 0xffffu) / (hu >> 8 & 0xffu) : 0.0, hu >> 16 & 0xffu, hu >> 24, hu >> 24 ? (double)(took >> 16) / (hu >> 24) : 0.0);

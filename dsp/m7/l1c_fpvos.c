@@ -176,6 +176,7 @@ static enum fpvos_l1c_status handle_tune(uint32_t freq_arg, uint32_t mode_arg, i
     if (ant_mask == 0u) ant_mask = 0x03u; /* default ANT0+ANT1 16-bit */
     uint32_t rate_mode  = (mode_arg >> 8) & 0x0fu;
     uint32_t want_door2 = (mode_arg & FPVOS_L1C_FLAG_DOOR2) ? 1u : 0u;
+    g_rx_door2_long = (mode_arg & FPVOS_L1C_FLAG_LONG) ? 1u : 0u;
     struct fpvos_l1c_rxdfe_cfg rcfg;
     if (fpvos_l1c_rate_params(rate_mode, &rcfg) != 0) return FPVOS_L1C_BAD_ARG;
 
@@ -219,6 +220,7 @@ static enum fpvos_l1c_status handle_tune(uint32_t freq_arg, uint32_t mode_arg, i
                        ant_mask == g_mbox.ant_mask &&
                        rate_mode == g_mbox.rate_mode &&
                        expect_d2 == g_mbox.door2_en &&
+                       (!expect_d2 || g_rx_door2_words == ((g_rx_door2_long && rate_mode == FPVOS_L1C_RATE_44M8) ? DOOR2_RING_LONG : DOOR2_RING_WORDS)) &&
                        rcfg.lpf_mult == g_cur_lpf_mult);
 
     /* Run live per-port MEASURE_RC once on first tune (after AP has booted, keeping cold boot <30 ms). */
@@ -264,7 +266,7 @@ static enum fpvos_l1c_status handle_tune(uint32_t freq_arg, uint32_t mode_arg, i
     g_mbox.ring_len          = g_rx_ring_len;
     g_mbox.door2_en          = g_rx_door2_en;
     g_mbox.door2_lane_stride = g_rx_door2_en ? DOOR2_LANE_STRIDE : 0u;
-    g_mbox.door2_ring_words  = g_rx_door2_en ? DOOR2_RING_WORDS : 0u;
+    g_mbox.door2_ring_words  = g_rx_door2_en ? g_rx_door2_words : 0u;
     g_mbox.door2_wr0         = g_rx_door2_en ? g_rx_door2_wr0 : 0u;
     g_mbox.state             = FPVOS_L1C_STATE_RUNNING;
     if (gain_arg != FPVOS_L1C_GAIN_STAY) agc_reset(auto_gain);
@@ -294,7 +296,7 @@ static void hop_poll(void)
     cm7_dmb();
     const uint32_t from = fpvos_sched_lin(bb_timer_read()), late = fpvos_sched_sub(from, g_hop.at);
     if (late >= FPVOS_SCHED_WRAP / 2u) return;
-    g_hop.status = handle_tune(g_hop.nf, g_mbox.ant_mask | g_mbox.rate_mode << 8 | (g_mbox.door2_en ? FPVOS_L1C_FLAG_DOOR2 : 0u), FPVOS_L1C_GAIN_STAY);
+    g_hop.status = handle_tune(g_hop.nf, g_mbox.ant_mask | g_mbox.rate_mode << 8 | (g_mbox.door2_en ? FPVOS_L1C_FLAG_DOOR2 : 0u) | (g_rx_door2_long ? FPVOS_L1C_FLAG_LONG : 0u), FPVOS_L1C_GAIN_STAY);
     g_hop.took = fpvos_sched_sub(fpvos_sched_lin(bb_timer_read()), from);
     g_hop.late = late;
     cm7_dmb();
@@ -349,9 +351,10 @@ static uint32_t dispatch_cmd(uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2)
         if (fpvos_l1c_rate_params(a0, &rcfg) != 0) return FPVOS_L1C_BAD_ARG;
         uint32_t new_mask   = (a1 & 0x0fu) ? (a1 & 0x0fu) : g_mbox.ant_mask;
         uint32_t want_door2 = (a1 & FPVOS_L1C_FLAG_DOOR2) ? 1u : 0u;
+        g_rx_door2_long = (a1 & FPVOS_L1C_FLAG_LONG) ? 1u : 0u;
         if (new_mask != g_mbox.ant_mask) {
             return handle_tune(g_mbox.center_khz,
-                               new_mask | (a0 << 8) | (want_door2 ? FPVOS_L1C_FLAG_DOOR2 : 0u),
+                               new_mask | (a0 << 8) | (a1 & (FPVOS_L1C_FLAG_DOOR2 | FPVOS_L1C_FLAG_LONG)),
                                FPVOS_L1C_GAIN_KEEP);
         }
         if (rcfg.lpf_mult != g_cur_lpf_mult) {
@@ -366,7 +369,7 @@ static uint32_t dispatch_cmd(uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2)
         g_mbox.ring_len          = g_rx_ring_len;
         g_mbox.door2_en          = g_rx_door2_en;
         g_mbox.door2_lane_stride = g_rx_door2_en ? DOOR2_LANE_STRIDE : 0u;
-        g_mbox.door2_ring_words  = g_rx_door2_en ? DOOR2_RING_WORDS : 0u;
+        g_mbox.door2_ring_words  = g_rx_door2_en ? g_rx_door2_words : 0u;
         g_mbox.door2_wr0         = g_rx_door2_en ? g_rx_door2_wr0 : 0u;
         volatile uint32_t *shm = (volatile uint32_t *)(uintptr_t)L1C_CTRL_SHM_ADDR;
         shm[30]++;
@@ -562,7 +565,7 @@ int main(void)
                 g_mbox.ring_len          = g_rx_ring_len;
                 g_mbox.door2_en          = g_rx_door2_en;
                 g_mbox.door2_lane_stride = g_rx_door2_en ? DOOR2_LANE_STRIDE : 0u;
-                g_mbox.door2_ring_words  = g_rx_door2_en ? DOOR2_RING_WORDS : 0u;
+                g_mbox.door2_ring_words  = g_rx_door2_en ? g_rx_door2_words : 0u;
                 g_mbox.door2_wr0         = g_rx_door2_en ? g_rx_door2_wr0 : 0u;
             } else if (!want_fast && g_mbox.rate_mode == FPVOS_L1C_RATE_11M2) {
                 rxdfe_switch_rate_live(FPVOS_L1C_RATE_15M36, 0u, 0u);
@@ -572,7 +575,7 @@ int main(void)
                 g_mbox.ring_len          = g_rx_ring_len;
                 g_mbox.door2_en          = g_rx_door2_en;
                 g_mbox.door2_lane_stride = g_rx_door2_en ? DOOR2_LANE_STRIDE : 0u;
-                g_mbox.door2_ring_words  = g_rx_door2_en ? DOOR2_RING_WORDS : 0u;
+                g_mbox.door2_ring_words  = g_rx_door2_en ? g_rx_door2_words : 0u;
                 g_mbox.door2_wr0         = g_rx_door2_en ? g_rx_door2_wr0 : 0u;
             }
 

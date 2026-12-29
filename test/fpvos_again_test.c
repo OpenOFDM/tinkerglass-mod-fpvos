@@ -48,20 +48,17 @@ int main(void) {
     fpvos_again_bad(&a, 0u, 77u, 99u);
     assert(a.at[0] == 77u && !fpvos_again_due(&a, 0u, 500, 1u) && !fpvos_again_due(&a, 0u, 2700, 0u));
     assert(fpvos_again_due(&a, 0u, 2800, 1u) && !fpvos_again_due(&a, 0u, 2810, 1u) && a.times == 1u);
-    /* its header is out: from the first symbol on that is as far off as the header is at the window's end */
-    for (int us = FPVOS_AGAIN_TO; us < 5000; us++) {
+    /* its header is out: nothing is done to the reply any more (blanking its data brought none back, flight of 2026-12-29) */
+    for (int us = FPVOS_AGAIN_TO + 1; us < 5000; us += 7) {
         fpvos_again_none(&a);
+        a.times = 0u;
         fpvos_again_bad(&a, 0u, 78u, 99u);
-        const uint32_t n = fpvos_again_due(&a, 0u, us, 1u);
-        assert(!a.bad[0]);
-        if (!n) {
-            assert(us > FPVOS_AGAIN_TO + 679);
-            continue;
-        }
-        const int begins = FPVOS_AGAIN_SYM0 + (int)((n - 1u) * FPVOS_AGAIN_SYM_NS / 1000u), ahead = begins - us;
-        assert(ahead >= FPVOS_AGAIN_SYM0 - FPVOS_AGAIN_TO - 1 && ahead < FPVOS_AGAIN_SYM0 - FPVOS_AGAIN_TO + 98);
-        assert(2u * (FPVOS_AGAIN_SYMS - (n - 1u)) > FPVOS_AGAIN_SYMS - 2u); /* more than half of the data, or the code gets it back */
+        assert(!fpvos_again_due(&a, 0u, us, 1u) && !a.bad[0] && a.times == 0u);
     }
+    fpvos_again_none(&a);
+    a.times = 0u;
+    fpvos_again_bad(&a, 0u, 77u, 99u);
+    assert(fpvos_again_due(&a, 0u, 2800, 1u) && a.times == 1u);
     /* too late, and no reply on the air */
     fpvos_again_none(&a);
     a.times = 1u;
@@ -98,13 +95,14 @@ int main(void) {
         hurt[20] = 2u; hurt[21] = 1u; /* side by side: one reply is enough */
         assert(link_run(hurt, 40, &spoilt) == 0);
     }
-    /* a first half that is known late, as at 40 MHz (corrected from 2,220 us on, 3,530 here): as well; past the end it is lost */
-    for (int known = 3500; known <= 4500; known += 50) {
+    /* a first half that is known late, as it was at 40 MHz (corrected from 2,220 us on, 3,530 here): once the header is out it is lost. So
+     * the bridge looks at it before (fpvos_early.h): known at 1,740 there, 3,050 here */
+    for (int known = 3000; known <= 4500; known += 50) {
         uint8_t hurt[40] = { 0 };
         int spoilt;
         hurt[10] = 3u;
         const int lost = link_run_at(hurt, 40, &spoilt, known);
-        assert(lost == (known > 4150));
+        assert(lost == (known > FPVOS_AGAIN_TO));
     }
     /* one half in ten, whichever */
     unsigned r = 1u;

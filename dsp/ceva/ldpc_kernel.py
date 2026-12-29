@@ -574,10 +574,32 @@ ca_name = lambda r: f"vi{r}" if r < 12 else f"vo{r - 12}"
 
 class Place:
     """Where the decoder's memory is. All in vectors but the tables.
-    `state_b` sits in the unused upper tail of `vals` (opposite 16K/32K/64K bank from `state`) and `state_b`/`state`/`mid` are
-    4x64B-bank-phased against `said` and each other to minimize simultaneous LS0||LS1 bank stalls."""
-    def __init__(self, llr: int, work: int) -> None:
+
+    The DSP's data memory is four blocks of 128 KiB (from 0, 0x20000, 0x40000, 0x60000), and a block takes one access a cycle: what a pass loads
+    from and what it stores to in the same stretch belong in different blocks (measured on Goggles 3, 2026-12-29, s2-docs chapter 11). With
+    `said`, `low`, `top` and `mid` given, the pass's arrays are spread so: the columns (`llr`) and state A with `first` (from `low`) in one
+    block, what the rows said and the edges' values (from `said`) in a second, state B (at `top`) and `mid` in a third. Timed on the goggles
+    with the burst image's addresses: a pass of 5,691 / 5,787 packets (r12 / r34) takes 6,892 / 7,000 packet times so, 7,252 / 7,412 with
+    `mid` beside state A, and 8,502 / 8,872 with all but the columns in one block, which is where `llr` and `work` alone put them (the
+    5 MHz program, which has no room elsewhere). The states and `mid` hold nothing from one row to the next."""
+    def __init__(self, llr: int, work: int, said: int | None = None, low: int | None = None, top: int | None = None, mid: int | None = None) -> None:
         self.llr = llr                          # 24 columns, each twice
+        if said is not None:
+            self.said = said                    # 88 edges
+            self.vals = said + 88 * VECS * 64   # 15 edges: size, value
+            self.vals_end = self.vals + 15 * 2 * VECS * 64 + SPILL * 64
+            self.first = low                    # least, next, sign to begin with (read-only!)
+            self.state = low + 3 * VECS * 64
+            self.sums = self.state + 3 * VECS * 64
+            self.mid = self.sums + 64 if mid is None else mid
+            self.end = self.sums + 64 + (3 * VECS * 64 if mid is None else 0)
+            self.state_b = top
+            assert all(x % 64 == 0 for x in (said, low, top, self.mid))
+            block = lambda lo, hi: {lo >> 17, (hi - 1) >> 17}
+            assert mid is None or block(mid, mid + 3 * VECS * 64).isdisjoint(block(low, self.end) | block(self.vals, self.vals_end))
+            assert block(self.state_b, self.state_b + 3 * VECS * 64).isdisjoint(block(low, self.end) | block(self.vals, self.vals_end))
+            assert block(self.vals, self.vals_end).isdisjoint(block(low, self.end) | block(llr, llr + 24 * COL))
+            return
         self.said = work                        # 88 edges
         self.vals = self.said + 88 * VECS * 64  # 15 edges: size, value (2 vecs/v); upper tail holds state_b
         self.first = self.vals + 15 * 3 * VECS * 64 + SPILL * 64     # least, next, sign to begin with (read-only!)

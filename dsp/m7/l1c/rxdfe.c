@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * rxdfe.c — Standalone 4-lane RXDFE descriptor ring, 122.88 MHz BB_TIMER_0,
- * circular IQ_RING_BASE (0x732f0000) DMA pump, and optional FIQ1 (0x73280000) publisher.
+ * circular IQ_RING_BASE (0x732e0000) DMA pump, and optional FIQ1 (0x73280000) publisher.
  *
  * Supports 15.36 MS/s, 11.2 MS/s (5 MHz fpvOS), 22.4 MS/s (10 MHz fpvOS), 27.0 MS/s,
  * and 17.0 MS/s in 2-ant 16-bit (0x03/0x0c) or 4-ant 8-bit (0x0f) modes, with hardware
@@ -20,6 +20,7 @@
 #define DOOR2_WR_CNT        ((uint32_t)TG_S2DSP_RXDFE_DOOR2_WR_CNT)
 #define DOOR2_LANE_STRIDE   ((uint32_t)TG_S2DSP_RXDFE_DOOR2_LANE_STRIDE)
 #define DOOR2_RING_WORDS    ((uint32_t)TG_S2DSP_RXDFE_DOOR2_RING_WORDS)
+#define DOOR2_RING_LONG     ((uint32_t)TG_S2DSP_RXDFE_DOOR2_RING_WORDS_LONG)
 
 #define MDM_TMR_BASE      0x52000000u
 #define BB_TIMER_0_REG    0x52000028u
@@ -46,7 +47,7 @@ static inline uint32_t bb_timer_read(void)
 #define RXDFE_STAT_WORDS  36u
 #define RXDFE_Q_TARGET    4u
 
-#define IQ_RING_DEFAULT   0x732f0000u /* matches ap_fpvos.c IQ_RING_BASE (below 0x733a8000) */
+#define IQ_RING_DEFAULT   ((uint32_t)TG_S2DSP_IQ_RING_BASE) /* as ap_fpvos.c's IQ_RING_BASE; four long rings end at 0x733f8000 */
 #define FIQ_RING_BASE     0x73280000u
 #define FIQ_RING_SLOTS    4u
 #define FIQ_SLOT_BYTES    0x10000u
@@ -73,6 +74,9 @@ static uint32_t g_rx_seq[RXDFE_NUM_LANES];
 static uint32_t g_rx_fiq_rd_blk;
 static uint32_t g_rx_door2_en;
 static uint32_t g_rx_door2_wr0;
+static uint32_t g_rx_door2_long;     /* asked for: FPVOS_L1C_FLAG_LONG */
+static uint32_t g_rx_door2_is_long;  /* the rings as they are armed (nothing here may start as other than 0) */
+#define g_rx_door2_words (g_rx_door2_is_long ? DOOR2_RING_LONG : DOOR2_RING_WORDS)
 static int      g_rx_timer_started;
 static void rxdfe_stop(void);
 
@@ -409,6 +413,7 @@ static enum fpvos_l1c_status rxdfe_start(uint32_t ant_mask, uint32_t rate_mode,
     g_rx_door2_en    = (want_door2 && mask == 0x0fu && fpvos_l1c_door2_rate(rate_mode)) ? 1u : 0u;
     g_rx_block_bytes = g_rx_door2_en ? 44800u : rc.block_bytes;
     g_rx_ring_len    = g_rx_door2_en ? (DOOR2_LANE_STRIDE * 4u) : (rc.block_bytes * rc.ring_blocks);
+    g_rx_door2_is_long = (g_rx_door2_en && g_rx_door2_long && rate_mode == FPVOS_L1C_RATE_44M8) ? 1u : 0u;
 
     rxdfe_start_modem_timer();
 
@@ -440,7 +445,7 @@ static enum fpvos_l1c_status rxdfe_start(uint32_t ant_mask, uint32_t rate_mode,
 
     if (g_rx_door2_en) {
         S2_REG32(DUMP_DMA_BASE + 0x38u) = 1u;
-        rxdfe_door2_arm(mask, g_rx_ring_base, DOOR2_LANE_STRIDE, DOOR2_RING_WORDS);
+        rxdfe_door2_arm(mask, g_rx_ring_base, DOOR2_LANE_STRIDE, g_rx_door2_words);
     } else {
         rxdfe_door2_stop();
         rxdfe_arm_dump_dma(g_rx_ring_base, g_rx_ring_len);
@@ -531,9 +536,9 @@ static void rxdfe_measure_power(volatile uint32_t pwr_out[4])
 
     if (g_rx_door2_en) {
         uint32_t wr = S2_REG32(DOOR2_WR_CNT) - g_rx_door2_wr0;
-        uint32_t pos = wr % DOOR2_RING_WORDS;
+        uint32_t pos = wr % g_rx_door2_words;
         uint32_t back = 11200u;
-        uint32_t idx = (pos >= back) ? (pos - back) : (DOOR2_RING_WORDS - (back - pos));
+        uint32_t idx = (pos >= back) ? (pos - back) : (g_rx_door2_words - (back - pos));
         const uint32_t step = 87u; /* 128 strided samples across the last 1 ms block */
         for (unsigned a = 0u; a < 4u; a++) {
             uint64_t s = 0u;
@@ -543,7 +548,7 @@ static void rxdfe_measure_power(volatile uint32_t pwr_out[4])
                 const volatile int16_t *p = (const volatile int16_t *)(uintptr_t)(base + cur_idx * 4u);
                 s += fpvos_l1c_iq16_pwr_sample(p[0], p[1]);
                 cur_idx += step;
-                if (cur_idx >= DOOR2_RING_WORDS) cur_idx -= DOOR2_RING_WORDS;
+                if (cur_idx >= g_rx_door2_words) cur_idx -= g_rx_door2_words;
             }
             pwr_out[a] = fpvos_l1c_mean_power_iq16(s);
         }
@@ -701,8 +706,8 @@ static int rxdfe_measure_dc(uint32_t ant_mask, int32_t mean_i[4], int32_t mean_q
         }
         if (!advanced) return 0;
         const uint32_t n_samps = 256u;
-        uint32_t pos = (wr1 - g_rx_door2_wr0) % DOOR2_RING_WORDS;
-        uint32_t idx = (pos >= n_samps) ? (pos - n_samps) : (DOOR2_RING_WORDS - (n_samps - pos));
+        uint32_t pos = (wr1 - g_rx_door2_wr0) % g_rx_door2_words;
+        uint32_t idx = (pos >= n_samps) ? (pos - n_samps) : (g_rx_door2_words - (n_samps - pos));
         for (unsigned a = 0u; a < 4u; a++) {
             int32_t si = 0, sq = 0;
             uint32_t cur_idx = idx;
@@ -710,7 +715,7 @@ static int rxdfe_measure_dc(uint32_t ant_mask, int32_t mean_i[4], int32_t mean_q
             for (uint32_t k = 0u; k < n_samps; k++) {
                 const volatile int16_t *p = (const volatile int16_t *)(uintptr_t)(base + cur_idx * 4u);
                 si += p[0]; sq += p[1];
-                if (++cur_idx >= DOOR2_RING_WORDS) cur_idx = 0u;
+                if (++cur_idx >= g_rx_door2_words) cur_idx = 0u;
             }
             mean_i[a] = si / 256;
             mean_q[a] = sq / 256;
