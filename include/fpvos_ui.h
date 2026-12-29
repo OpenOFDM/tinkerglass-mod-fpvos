@@ -67,6 +67,8 @@ void fpvos_ui_osd(fpvos_ui *ui, const ar8030_osd_screen *screen);
 void fpvos_ui_air_bytes(fpvos_ui *ui, const uint8_t *data, size_t len);
 /* A picture reached the screen: `one` as fpvos_lat_take() gave it, at `shown_us` on the air unit's clock */
 void fpvos_ui_picture(fpvos_ui *ui, const fpvos_lat_one *one, uint64_t shown_us, uint32_t lost);
+/* A picture as it came (Annex B): the camera IMU's message in it moves the Dynamic HUD */
+void fpvos_ui_motion_picture(fpvos_ui *ui, const uint8_t *annexb, size_t len);
 /* Before the video output is opened: Picture Size and the Stats screen's box, if this UI is going to be used */
 void fpvos_ui_video_prepare(const char *data_dir);
 /* 1: the menu has this tone (FPVOS_TONE_*) switched off */
