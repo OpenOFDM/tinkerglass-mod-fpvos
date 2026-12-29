@@ -28,6 +28,7 @@
 #include "fpvos_latency.h"
 #include "fpvos_link.h"
 #include "fpvos_air.h"
+#include "fpvos_capgap.h"
 #include "fpvos_air_set.h"
 #include "fpvos_channels.h"
 #include "fpvos_hop.h"
@@ -119,6 +120,8 @@ typedef struct {
     uint64_t         au_wait_key;   /* waiting for that keyframe since (0: not waiting) */
     int              au_new;        /* under au_mu: the next picture is the first of a new link, and the decoder knows the old one's */
     fpvos_latency    lat;           /* under au_mu */
+    fpvos_capgap     capgap;        /* under au_mu */
+    uint32_t         damaged;       /* __atomic: pictures the receiver found damaged or missing */
     uint32_t         auq_most;      /* under au_mu: pictures waiting for the decoder at most, since the last status line */
     uint32_t         rxq_most;      /* under q_mu: the same of slots (1 ms each) waiting for the receiver */
     int free_panel;                 /* --free-panel: with --video, do not lock the panel to the camera */
@@ -374,6 +377,19 @@ static void join_on_damage(void *ctx) {
     join_key(c, now);
 }
 
+/* au_mu held: a picture arrived, and what its capture time says about those before it */
+static void join_note_capture(join_ctx *c) {
+    const ar8030_air_times *t = fpvos_rx_air_times(c->rx);
+    if (t) fpvos_capgap_add(&c->capgap, t->capture_us, __atomic_load_n(&c->damaged, __ATOMIC_RELAXED));
+}
+
+/* The receiver's own report of a loss: join_on_damage() is also how a keyframe is asked for */
+static void join_on_lost(void *ctx) {
+    join_ctx *c = (join_ctx *)ctx;
+    __atomic_add_fetch(&c->damaged, 1u, __ATOMIC_RELAXED);
+    join_on_damage(c);
+}
+
 static void join_on_osd(const ar8030_osd_screen *s, void *ctx) {
     join_ctx *c = (join_ctx *)ctx;
     fpvos_osd_link_screen(&c->osd, s);
@@ -437,6 +453,7 @@ static void join_on_au(const uint8_t *annexb, size_t len, int is_keyframe, void 
     const ar8030_picture_mode mode = fpvos_rx_picture_mode(c->rx);
     pthread_mutex_lock(&c->au_mu);
     if (mode.width) c->mode_seen = mode;
+    join_note_capture(c);
     pthread_mutex_unlock(&c->au_mu);
     if (c->mode.width && (mode.width != c->mode.width || mode.height != c->mode.height)) return; /* the decoder is set up for the other */
     /* With strips chosen the decoder for whole pictures waits for them (fpvos_strips_gate.h) */
@@ -473,6 +490,7 @@ static void join_on_strip(const ar8030_strip *s, const uint8_t *annexb, size_t l
     const ar8030_picture_mode mode = fpvos_rx_picture_mode(c->rx);
     pthread_mutex_lock(&c->au_mu);
     if (mode.width) c->mode_seen = mode;
+    if (s->last) join_note_capture(c);
     pthread_mutex_unlock(&c->au_mu);
     if (!c->vout || __atomic_load_n(&c->again, __ATOMIC_ACQUIRE) || c->strips_use < 2 || s->index >= c->strips_use || mode.width != c->mode.width || mode.height != c->mode.height) return;
     if (was != c->strips_use) {
@@ -588,7 +606,9 @@ static void join_latency_status(join_ctx *c) {
     c->auq_most = 0u;
     s = c->lat.last;
     fpvos_lat_clear(&c->lat.last);
+    const fpvos_capgap_count gaps = fpvos_capgap_take(&c->capgap);
     pthread_mutex_unlock(&c->au_mu);
+    if (gaps.arrived) printf("join: capture: %u pictures arrived, %u never sent, %u lost on the way\n", gaps.arrived, gaps.unsent, gaps.lost);
     if (!s.n) return;
     join_print_latency("now", &s, 90u);
     printf(", queued at most: %u ms of radio, %u pictures\n", slots, pics);
@@ -2939,7 +2959,7 @@ int cmd_join(int argc, char **argv) {
         rcfg.on_beacon = join_on_beacon;
         rcfg.on_mac = join_on_mac;
         rcfg.on_osd = join_on_osd;
-        rcfg.on_damage = join_on_damage;
+        rcfg.on_damage = join_on_lost;
         rcfg.cb_ctx = c;
         c->vout = fpvos_video_open(FPVOS_CODEC_HEVC, c->mode.width ? (int)c->mode.width : 1920, c->mode.width ? (int)c->mode.height : 1080, 1, c->strips_use);
         if (!c->vout) fprintf(stderr, "join: warning: VC8000D video_out unavailable\n");
