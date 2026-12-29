@@ -14,6 +14,7 @@
     "channel_file": "channel",
     "told_file": "told",
     "conf_file": "fpvos.conf",
+    "version": "0.1.0",
     "settings_file": "fpvos.conf",
     "width_key": "max_bandwidth",
     "width_default_mhz": 20,
