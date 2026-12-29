@@ -458,6 +458,7 @@ static void join_on_au(const uint8_t *annexb, size_t len, int is_keyframe, void 
     __atomic_store_n(&c->last_video_us, now, __ATOMIC_RELAXED);
     __atomic_store_n(&c->strips_seen, 1, __ATOMIC_RELAXED);
     if (is_keyframe) join_whole_again(c, now);
+    fpvos_ui_motion_picture(c->ui, annexb, len);
     if (!c->vout || __atomic_load_n(&c->again, __ATOMIC_ACQUIRE)) return;
     const ar8030_picture_mode mode = fpvos_rx_picture_mode(c->rx);
     pthread_mutex_lock(&c->au_mu);

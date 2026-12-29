@@ -247,6 +247,7 @@ static int join(int channel, int pair) {
 }
 
 /* the fpvOS UI: off */
+void fpvos_ui_motion_picture(fpvos_ui *ui, const uint8_t *annexb, size_t len) { (void)ui; (void)annexb; (void)len; }
 void fpvos_ui_video_prepare(const char *data_dir) { (void)data_dir; }
 fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) { (void)cfg; return NULL; }
 void fpvos_ui_stop(fpvos_ui *ui) { (void)ui; }
