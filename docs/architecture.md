@@ -50,8 +50,12 @@ not leave our firmware on the radio. `join` has a child of its own, the video de
   runs. The bench commands that use the radio take it too. None of them starts while Analog, OpenOFDM or
   Raven (the mod, or the standalone one) holds its own lock, or while `run/fpvos/flying` says that an O4 aircraft is armed.
   None of the three looks at our lock.
-- **Air unit away.** `join` ends after 5 s without a burst, or 30 s without a first one, and is started again, which
-  loads the radio anew. After 4 failures of the radio in a row, or crashes, the session gives up.
+- **Air unit away.** After 5 s without a burst, or 30 s without a first one, `join` begins a new link by itself: DJI's firmware back, ours loaded
+  and set up to transmit again (its calibration and power are in the radio's RAM), a new receiver, and all that belongs to the last link as at the start
+  (`join_link_new()`: a new field in `join_ctx` that belongs to a link has to go there). The last picture stays on the screen; the decoders, the OSD's
+  connection and the HUD go on, and the first picture the decoder gets is a keyframe. If the radio fails then, or a setting was changed that is read at the
+  start only (video mode, strips, a bandwidth that takes another program), `join` ends and the supervisor starts it again. After 4 failures of
+  the radio in a row, or crashes, the session gives up.
 - **Start and stop.** The FPVOS row (`aircraft.c`) starts a session, or opens the channel list while one runs;
   it has the tick meanwhile.
   Choosing another aircraft writes `run/fpvos/leave`, on which the supervisor ends the session. Another mod's row is held back then, because that mod would take the radio before it is
@@ -62,7 +66,7 @@ not leave our firmware on the radio. `join` has a child of its own, the video de
   (0x29), a second later where to go (0x21). Armed or not. One channel: there, up to three tries. AUTO: once, to the quietest of the four, if that is
   6 dB quieter than the present one; they are measured before the link (`join_levels()`). The air unit is mostly sending on the present one by then, so it stays there if the link then shows its signal 25 dB over the noise between its bursts. AUTO HOP: the air unit measures and changes by itself.
   The radio goes along by itself ("Changing the channel" below); the receiver sees it in the telemetry, puts the new channel into what our replies report, and
-  notes it in `run/fpvos/channel`. A receiver that starts again listens there first, then on 5839, then on the others.
+  notes it in `run/fpvos/channel`. A new link listens there first, then on 5839, then on the others.
 - **Settings.** The receiver reads them once a second (`fpvos_setting_*()`), so they apply as it runs; another video mode, or a bandwidth that takes another
   program, starts it again. The air unit's go out as commands in our replies: its power (`fpvos_air.h`, the only code that sets it), the rest from
   `fpvos_air_set.h`, once per start of the air unit, in place of what it had. Its power, video mode, picture and focus belong to one air unit

@@ -2,7 +2,7 @@
  * fpvos_session.h — who has the radio, and the session the menu starts.
  *
  * `fpvos_view session` is a supervisor: it holds run/fpvos/view.lock and runs
- * `fpvos_view join --session` as a child, again and again while the air unit is away. The child has the lock too (inherited), so it is free only
+ * `fpvos_view join --session` as a child, again when that ends. The child has the lock too (inherited), so it is free only
  * when nothing of ours can be transmitting any more.
  *
  * run/fpvos/radio holds the boot id from before the radio is loaded until DJI's firmware is back on it. The file
@@ -38,6 +38,14 @@ enum {
     FPVOS_END_NO_MODE,      /* the air unit does not send the size of video asked for */
     FPVOS_END_DECODER       /* the video decoder does not work: counts as a failure */
 };
+
+/* The radio works and there is no air unit: the receiver begins a new link by itself, with the radio loaded anew. It ends only when that fails, or
+ * when a setting has changed that is read at the start only. */
+static inline int fpvos_session_relinks(int code) {
+    return code == FPVOS_END_NO_AIR_UNIT || code == FPVOS_END_PAIRING || code == FPVOS_END_LOST;
+}
+/* Whether pairing goes on: not once the air unit was heard and has had its replies */
+static inline int fpvos_session_pairs(int pair, int code) { return pair && code != FPVOS_END_LOST && code != FPVOS_END_NO_MODE; }
 
 #define FPVOS_SESSION_FAILS     4       /* failures in a row before it gives up */
 #define FPVOS_SESSION_STEADY_MS 60000   /* a child that ran this long does not count as one */

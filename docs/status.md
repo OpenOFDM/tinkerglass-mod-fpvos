@@ -213,6 +213,10 @@ running link and also while armed; how, in architecture.md, "Session" and "Chang
   half burst sent again at five of them. The first three had the picture running; then the air unit stopped sending pictures at 95 °C, see below.
 - **There is no time to give away in the header at 40 MHz.** Checking the signs of symbol 0 ahead of every estimate, 72 us, made a third of all bursts late (393 of 1,200). They are checked only after a burst that was not surely
   the air unit's (`fpvos_cp_pick_signs()`), it is always one estimate, and being late leaves the carrier alone. The header takes 509 to 519 us, 635 at the most.
+- **A lost air unit no longer restarts the receiver** (2026-12-29, host test only: `test/fpvos_relink_test.c`). The radio is loaded anew as before, but the
+  last picture stays, and the decoders, the OSD's connection and the HUD go on (architecture.md, "Air unit away"). To check on the bench: switch the air unit off and on
+  again. The log should say `join: the link begins anew`, `TX power solved` once more, `the radio is ready again after N ms`, then `took us`, and the picture should come back
+  whole. Also: leave it off for some minutes (every 30 s the same, with no growth of memory), and end the session while it waits.
 - **Steps up to 40 MHz lost bursts, now fewer; not proven clean.** In the first flight (2026-12-28, 170 s) 4 of 5 steps up lost some 4 bursts or more, a stutter each. The first burst after the step had more to do in its header
   (the noise's directions, the check for half a symbol) than the ring leaves time for. Now it does without the first, and the check comes once the samples are safe (`burst_first40()`). In a timing model: 1 to 4 late bursts
   before, none now. On the bench with a P1: none late at the two steps up that were seen, but one of them still broke the picture for 67 ms, and a step down for 107 ms, neither explained; the run ended after one of six rounds.

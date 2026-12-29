@@ -114,6 +114,7 @@ typedef struct {
     int              again_end;     /* how the session is to do it if that fails */
     fpvos_faults     faults;        /* of the decoder */
     uint64_t         au_wait_key;   /* waiting for that keyframe since (0: not waiting) */
+    int              au_new;        /* under au_mu: the next picture is the first of a new link, and the decoder knows the old one's */
     fpvos_latency    lat;           /* under au_mu */
     uint32_t         auq_most;      /* under au_mu: pictures waiting for the decoder at most, since the last status line */
     uint32_t         rxq_most;      /* under q_mu: the same of slots (1 ms each) waiting for the receiver */
@@ -142,6 +143,7 @@ typedef struct {
     int              rx_done;
     uint64_t         last_video_us; /* __atomic */
     uint32_t         video_aus, beacons, mac_pkts;
+    uint32_t         aus_before;    /* of video_aus: from links before this one */
     volatile uint32_t ap_peer;       /* first allowed peer id in the last idle beacon (0 = none seen) */
 
     /* what to say and how; the modem makes the replies */
@@ -300,6 +302,20 @@ static uint64_t join_now_us(void) {
     return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)(ts.tv_nsec / 1000);
 }
 
+/* The link ends, and in a session a new one begins (join_go_on()). Not if the program is to end already. */
+#define JOIN_STOP_LINK 2 /* g_stop; 1: the program ends */
+static void join_stop_link(join_ctx *c, int why) {
+    sig_atomic_t was = 0;
+    if (__atomic_compare_exchange_n(&g_stop, &was, JOIN_STOP_LINK, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) c->end = why;
+}
+
+/* 1: nothing asks the program to end, and nothing is stopped any more */
+static int join_go_on(void) {
+    sig_atomic_t was = JOIN_STOP_LINK;
+    (void)__atomic_compare_exchange_n(&g_stop, &was, 0, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return g_stop == 0;
+}
+
 /* ---- optional stream profiling (FPVOS_JOIN_PROF=1) ---- */
 static int      g_jp_on;
 static uint64_t g_jp_last_frame;
@@ -368,6 +384,7 @@ static int join_queue(join_ctx *c, const uint8_t *data, size_t len, uint64_t pts
         c->au_wait_key = now;
         full = 1;
     }
+    if (c->au_new) c->au_new = 0, c->au_wait_key = now;
     if ((keyframe && strip <= 1u) || now - c->au_wait_key > JOIN_KEY_WAIT_US) c->au_wait_key = 0u; /* (from its first strip on) */
     if (c->au_wait_key || c->auq_head - c->auq_tail >= most) {
         c->au_drops++;
@@ -2114,7 +2131,7 @@ static void *join_ctl_worker(void *arg) {
             }
         }
 
-        uint32_t aus = __atomic_load_n(&c->video_aus, __ATOMIC_RELAXED);
+        uint32_t aus = __atomic_load_n(&c->video_aus, __ATOMIC_RELAXED) - c->aus_before;
         pthread_mutex_lock(&c->s_mu);
         const int login = c->link.login || !c->link.have_air;
         const uint32_t logins = c->link.logins;
@@ -2310,8 +2327,7 @@ static void *join_ctl_worker(void *arg) {
             } else if (c->live_tx && !c->free_run && now - c->heard_us > JOIN_LOST_US) {
                 printf("join: air unit lost for %u s, stopping TX\n", (unsigned)(JOIN_LOST_US / 1000000u));
                 fflush(stdout);
-                c->end = unpaired ? FPVOS_END_NO_AIR_UNIT : FPVOS_END_LOST; /* the session goes on pairing until it was taken */
-                g_stop = 1;
+                join_stop_link(c, unpaired ? FPVOS_END_NO_AIR_UNIT : FPVOS_END_LOST); /* the session goes on pairing until it was taken */
                 break;
             }
             /* FPVOS_JOIN_DUMP=FILE: bursts on rhythm but nothing decoded for ~2 s -> record 80 ms, up to 3 times.
@@ -2519,6 +2535,157 @@ static int join_elsewhere(join_ctx *c, uint32_t sel, int *err, uint32_t *slots) 
     return 0;
 }
 
+/* What the radio is started with, at first and for every new link */
+typedef struct {
+    s2_load_plan plan;
+    int          live, reg_auto, do_tx_cal, tx_pwr_auto;
+    uint32_t     reg_blk;
+    char         reg_cc[4];
+    double       tx_pwr_dbm, tx_min_dbm, tx_cap_dbm;
+    uint8_t      tx_ant;
+} join_radio;
+
+/* Our power, by the goggles' own calibration. It is in the radio's RAM: without it a radio just loaded does not transmit. */
+static int join_tx_setup(join_ctx *c, const join_radio *r) {
+    const uint32_t freq_mhz = open8030_channel_freq_khz(c->channel) / 1000u;
+    s2_rx_stats rst;
+    if (!r->reg_auto && s2_bridge_tx_pwr_stage_region(r->reg_blk, 3000) != 0) {
+        fprintf(stderr, "join: refusing --live-tx: failed to stage pwr.bin region=%u\n", r->reg_blk);
+        return 0;
+    }
+    int32_t cap_hdb = (int32_t)llround(r->tx_cap_dbm * 2.0);
+    if (cap_hdb < FPVOS_TX_MIN_PWR_HDB) cap_hdb = FPVOS_TX_MIN_PWR_HDB; /* no lower gain in the table */
+    if (cap_hdb > TG_S2DSP_TX_PWR_MAX_CAP_HDB) cap_hdb = TG_S2DSP_TX_PWR_MAX_CAP_HDB;
+    struct fpvos_l1c_tx_tlm tx_tlm;
+    memset(&tx_tlm, 0, sizeof tx_tlm);
+    if (s2_bridge_tx_pwr_init(r->reg_blk, cap_hdb, &tx_tlm, 3000) != 0) {
+        fprintf(stderr, "join: refusing --live-tx: stock calibration/thermal gate failed (valid=0x%x temp_flags=0x%x)\n",
+                tx_tlm.valid_mask, tx_tlm.temp_flags);
+        return 0;
+    }
+    if (r->do_tx_cal) {
+        fpvos_tx_cal_result cres;
+        if (fpvos_tx_cal_run(2u, 0, 1, &cres) != 0) {
+            fprintf(stderr, "join: warning: PA-OFF internal loopback TX IQMC/LO cal failed; using unity trims\n");
+        }
+        /* Restore normal RXDFE 15.36 MS/s RX mode after loopback capture. */
+        if (s2_bridge_tune_5g(freq_mhz, 0x104u, &rst, 5000) != 0) {
+            fprintf(stderr, "join: post-cal re-tune %u MHz failed\n", freq_mhz);
+            return 0;
+        }
+    }
+    c->tx_ant   = r->tx_ant;
+    c->tpc_auto = r->tx_pwr_auto;
+    int32_t start_hdb = fpvos_tpc_clamp((int32_t)llround(r->tx_pwr_dbm * 2.0), FPVOS_TX_MIN_PWR_HDB, cap_hdb);
+    int32_t min_hdb   = fpvos_tpc_clamp((int32_t)llround(r->tx_min_dbm * 2.0), FPVOS_TX_MIN_PWR_HDB, cap_hdb);
+    c->tpc_min_hdb   = (int8_t)min_hdb;
+    c->tpc_cap_hdb   = (int8_t)cap_hdb;
+    c->tpc_start_hdb = (int8_t)start_hdb;
+    if (s2_bridge_tx_pwr_set(open8030_channel_freq_khz(c->channel), r->tx_ant, 2u, 0u, 0u,
+                             c->tpc_start_hdb, 0u, 0, &tx_tlm, 2000) != 0 ||
+        tx_tlm.reject_mask != 0u) {
+        char rbuf[128];
+        fpvos_tx_fmt_reject(tx_tlm.reject_mask, rbuf, sizeof rbuf);
+        fprintf(stderr, "join: refusing --live-tx: stock TX power solver rejected (%s)\n", rbuf);
+        return 0;
+    }
+    int32_t reg_cap = (int8_t)(tx_tlm.solved_word1 & 0xffu);
+    if (reg_cap > FPVOS_TX_MIN_PWR_HDB && reg_cap < c->tpc_start_hdb) {
+        c->tpc_start_hdb = (int8_t)reg_cap;
+    }
+    printf("join: TX power solved (%s) region=%u(%s) ant=%u req=%+.1fdBm cap=%+.1fdBm -> "
+           "regcap=%+.1fdBm eff=%+.1fdBm idx=%u rfic=0x%02x dig=0x%02x PA=%d/%dC Die=%.1fC\n",
+           c->tpc_auto ? "AP TPC auto" : "fixed",
+           r->reg_blk, r->reg_cc, r->tx_ant, 0.5 * c->tpc_start_hdb, 0.5 * cap_hdb,
+           0.5 * reg_cap,
+           0.5 * (int8_t)((tx_tlm.solved_word1 >> 8) & 0xffu),
+           tx_tlm.solved_word0 & 0xffu, (tx_tlm.solved_word0 >> 8) & 0xffu,
+           (tx_tlm.solved_word0 >> 16) & 0xffu,
+           (int8_t)(tx_tlm.temps_word & 0xffu), (int8_t)((tx_tlm.temps_word >> 8) & 0xffu),
+           0.1 * (int16_t)((tx_tlm.temps_word >> 16) & 0xffffu));
+    return 1;
+}
+
+/* Our firmware on the radio, on c->channel, ready to transmit if it is to. levels: measure the channels too, if AUTO is chosen. 1: it is */
+static int join_radio_up(join_ctx *c, const join_radio *r, int *loaded, int levels) {
+    s2_rx_stats rst;
+    *loaded = r->plan.ap && r->plan.l1c && fpvos_radio_load(&r->plan, &g_stop) == 0;
+    if (!*loaded || s2_bridge_tune_5g(open8030_channel_freq_khz(c->channel) / 1000u, 0x104u, &rst, 5000) != 0) return 0;
+    if (r->live && !join_tx_setup(c, r)) return 0;
+    if (levels && r->live && !c->pairing && (c->session || getenv("FPVOS_AIR")) && fpvos_ch_row(c->channel) >= 0 && fpvos_ch_load(c->data) == FPVOS_CH_AUTO) join_levels(c);
+    return 1;
+}
+
+/* The DSP's programs and the receiver. width: of the links the second program is for, 0: none.
+ * An air unit in bind mode sends 2.5 MHz half-clock bursts (11,267.8 us cycle, docs/architecture.md), which the 5 MHz receiver never locks to.
+ * Probe for them on the same slots so a missing lock is reported as bind mode instead of "no air unit". */
+static int join_receivers(join_ctx *c, const fpvos_rx_config *cfg, int width) {
+    static uint32_t maps[FPVOS_MAPS_WORDS];
+    const fpvos_rx_config probe = { .mode_2m5 = 1 };
+    const int own_dsp = fpvos_dsp_image_load() == 0;
+    c->rx = fpvos_rx_create(cfg);
+    if (!c->rx) return 0;
+    if (c->link.have_air) join_use_air(c, c->link.air);
+    if (own_dsp) {
+        fpvos_rx_maps(c->rx, maps);
+        fpvos_rx_use_maps(c->rx, s2_bridge_dsp_maps(maps, FPVOS_MAPS_WORDS));
+    }
+    c->width = width && own_dsp && fpvos_burst_image_load(width >= 20 ? 4 : width / 5) == 0 ? width : 0;
+    c->rx_bind = fpvos_rx_create(&probe);
+    return 1;
+}
+
+/* A new link on c->channel: all that is of the last one is as when the program started (`fresh`). The picture, the decoders, the OSD and the
+ * settings stay. Nothing streams and the control thread has ended; the receiver's has nothing queued, and the decode thread may run. */
+static void join_link_new(join_ctx *c, const join_ctx *fresh, const uint8_t ground[4], const uint8_t *air) {
+#define AS_NEW(f) memcpy(&c->f, &fresh->f, sizeof c->f)
+    pthread_mutex_lock(&c->s_mu);
+    AS_NEW(refused); AS_NEW(key); AS_NEW(rate); AS_NEW(probe_rate); AS_NEW(tlm); AS_NEW(tlm_valid); AS_NEW(track); AS_NEW(next_seq);
+    AS_NEW(slot_for); AS_NEW(air_id); AS_NEW(burst_for); AS_NEW(burst_row); AS_NEW(gain_tlm); AS_NEW(comb_tlm); AS_NEW(comb_tlm2); AS_NEW(comb_excl);
+    AS_NEW(say_step); AS_NEW(say_at); AS_NEW(say_no); AS_NEW(say_done); AS_NEW(say_again); AS_NEW(say_kind); AS_NEW(say_count); AS_NEW(say_msg);
+    AS_NEW(say_one); AS_NEW(say_us); AS_NEW(say_t0); AS_NEW(say_login); AS_NEW(say_rates); AS_NEW(say_pwrs); AS_NEW(say_asks); AS_NEW(say_tx_step);
+    AS_NEW(policy_want); AS_NEW(say_policy); AS_NEW(widths_want); AS_NEW(say_widths); AS_NEW(air_most); AS_NEW(say_most); AS_NEW(say_fixed);
+    AS_NEW(air_said); AS_NEW(say_said); AS_NEW(say_key); AS_NEW(rate_report); AS_NEW(tpc_report); AS_NEW(tpc_was); AS_NEW(tx_tlm_w);
+    AS_NEW(pwr_report); AS_NEW(pwr_was); AS_NEW(pwr_halves); AS_NEW(pwr_passes); AS_NEW(keys_report); AS_NEW(keys_was);
+    AS_NEW(width_report); AS_NEW(width_was); AS_NEW(width_since); AS_NEW(width_halves); AS_NEW(width_passes); AS_NEW(width_narrow); AS_NEW(width_seek);
+    AS_NEW(correct); AS_NEW(hurt); AS_NEW(shifts); AS_NEW(falls); AS_NEW(packet); AS_NEW(last_pkt_us); AS_NEW(ul_meas_us);
+    AS_NEW(burst_head); AS_NEW(burst_bend); AS_NEW(burst_us); AS_NEW(gap); AS_NEW(falls_kept); AS_NEW(falls_due); AS_NEW(heard_n); AS_NEW(heard_us);
+    AS_NEW(on_air); AS_NEW(hops); AS_NEW(place); AS_NEW(beacons); AS_NEW(mac_pkts); AS_NEW(aus_seen); AS_NEW(aus_us);
+    AS_NEW(air); AS_NEW(armed); AS_NEW(turn); AS_NEW(mode_step); AS_NEW(mode_anew); AS_NEW(level); AS_NEW(level_us);
+    AS_NEW(strips_most); AS_NEW(strips_seen); AS_NEW(strips_asked_us); AS_NEW(strips_step); AS_NEW(gate_anew); AS_NEW(lead_sent); AS_NEW(lead_holds);
+    c->set.known = 0; /* what it was told stays, as over a new start (join_told()) */
+    c->set.infos = 0u;
+    c->gate.since_us = 0u; /* the decoders that are open stay */
+    c->aus_before = c->video_aus;
+    c->ap_peer = 0u;
+    __atomic_store_n(&c->last_video_us, 0u, __ATOMIC_RELAXED); /* the HUD's thread reads these */
+    __atomic_store_n(&c->ant_levels, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&c->hud_quality, 100, __ATOMIC_RELAXED);
+    fpvos_link_init(&c->link, ground, c->channel, c->pairing, (uint8_t)(join_now_us() >> 16));
+    if (air) {
+        memcpy(c->link.air, air, 4u);
+        c->link.have_air = 1;
+    }
+    pthread_mutex_unlock(&c->s_mu);
+    pthread_mutex_lock(&c->a_mu);
+    AS_NEW(anchor_req); AS_NEW(wide_req); AS_NEW(gain_req);
+    c->order_tail = c->order_head;
+    pthread_mutex_unlock(&c->a_mu);
+#undef AS_NEW
+    pthread_mutex_lock(&c->au_mu);
+    memset(&c->mode_seen, 0, sizeof c->mode_seen);
+    c->au_wait_key = 0u;
+    c->au_new = 1;
+    pthread_mutex_unlock(&c->au_mu);
+}
+
+/* The settings that are read only at the start are as they were then: the video's, and which program for wide links the DSP has */
+static int join_as_set(const join_ctx *c, int width) {
+    ar8030_picture_mode m;
+    (void)fpvos_setting_video(&m);
+    return memcmp(&m, &c->mode_set, sizeof m) == 0 && fpvos_setting_strips() == c->strips && (!width || (fpvos_setting_width() == 10) == (width == 10));
+}
+
 /* join: as the menu starts it, but at 5 MHz unless --width= says so, and without transmitting unless --live-tx does. The options
  * are in the usage text below.
  * Without --live-tx (DRYRUN) the scheduler splices a benign no-op RFC program and never enables
@@ -2704,6 +2871,9 @@ int cmd_join(int argc, char **argv) {
         c->link.have_air = 1;
     }
 
+    join_ctx *fresh = c->session ? malloc(sizeof *fresh) : NULL; /* for join_link_new() */
+    if (fresh) memcpy(fresh, c, sizeof *fresh);
+
     int rc = 1;
     (void)fpvos_osd_link_open(&c->osd, fpvos_run_root());
     c->hud_quality = 100;
@@ -2725,86 +2895,18 @@ int cmd_join(int argc, char **argv) {
     int loaded = 0;
     pthread_t rx_thr, au_thr;
     int rx_thr_ok = 0, au_thr_ok = 0;
-
-    if (ap && l1c) {
-        const s2_load_plan plan = {
-            .ap = ap, .ap_len = ap_len,
-            .l1c = l1c, .l1c_len = l1c_len,
-            .cp = cp, .cp_len = cp_len,
-        };
-        loaded = (fpvos_radio_load(&plan, &g_stop) == 0);
-    }
-    int tuned = 0;
-    uint32_t freq_mhz = open8030_channel_freq_khz(ch) / 1000u;
-    s2_rx_stats rst;
-    memset(&rst, 0, sizeof rst);
-    if ((tuned = loaded && s2_bridge_tune_5g(freq_mhz, 0x104u, &rst, 5000) == 0)) {
-        if (live) {
-            if (!reg_auto && s2_bridge_tx_pwr_stage_region(reg_blk, 3000) != 0) {
-                fprintf(stderr, "join: refusing --live-tx: failed to stage pwr.bin region=%u\n", reg_blk);
-                tuned = 0;
-            }
-            int32_t cap_hdb = (int32_t)llround(tx_cap_dbm * 2.0);
-            if (cap_hdb < FPVOS_TX_MIN_PWR_HDB) cap_hdb = FPVOS_TX_MIN_PWR_HDB; /* no lower gain in the table */
-            if (cap_hdb > TG_S2DSP_TX_PWR_MAX_CAP_HDB) cap_hdb = TG_S2DSP_TX_PWR_MAX_CAP_HDB;
-            struct fpvos_l1c_tx_tlm tx_tlm;
-            memset(&tx_tlm, 0, sizeof tx_tlm);
-            if (tuned && s2_bridge_tx_pwr_init(reg_blk, cap_hdb, &tx_tlm, 3000) != 0) {
-                fprintf(stderr, "join: refusing --live-tx: stock calibration/thermal gate failed (valid=0x%x temp_flags=0x%x)\n",
-                        tx_tlm.valid_mask, tx_tlm.temp_flags);
-                tuned = 0;
-            }
-            if (tuned && do_tx_cal) {
-                fpvos_tx_cal_result cres;
-                if (fpvos_tx_cal_run(2u, 0, 1, &cres) != 0) {
-                    fprintf(stderr, "join: warning: PA-OFF internal loopback TX IQMC/LO cal failed; using unity trims\n");
-                }
-                /* Restore normal RXDFE 15.36 MS/s RX mode after loopback capture. */
-                if (s2_bridge_tune_5g(freq_mhz, 0x104u, &rst, 5000) != 0) {
-                    fprintf(stderr, "join: post-cal re-tune %u MHz failed\n", freq_mhz);
-                    tuned = 0;
-                }
-            }
-            if (tuned) {
-                uint8_t tx_ant = (fe.fem_bank2_en && fe.fem_bank2_tx == 0x01u) ? 2u : 0u;
-                c->tx_ant   = tx_ant;
-                c->tpc_auto = tx_pwr_auto;
-                int32_t start_hdb = fpvos_tpc_clamp((int32_t)llround(tx_pwr_dbm * 2.0), FPVOS_TX_MIN_PWR_HDB, cap_hdb);
-                int32_t min_hdb   = fpvos_tpc_clamp((int32_t)llround(tx_min_dbm * 2.0), FPVOS_TX_MIN_PWR_HDB, cap_hdb);
-                c->tpc_min_hdb   = (int8_t)min_hdb;
-                c->tpc_cap_hdb   = (int8_t)cap_hdb;
-                c->tpc_start_hdb = (int8_t)start_hdb;
-                if (s2_bridge_tx_pwr_set(open8030_channel_freq_khz(ch), tx_ant, 2u, 0u, 0u,
-                                         c->tpc_start_hdb, 0u, 0, &tx_tlm, 2000) != 0 ||
-                    tx_tlm.reject_mask != 0u) {
-                    char rbuf[128];
-                    fpvos_tx_fmt_reject(tx_tlm.reject_mask, rbuf, sizeof rbuf);
-                    fprintf(stderr, "join: refusing --live-tx: stock TX power solver rejected (%s)\n", rbuf);
-                    tuned = 0;
-                } else {
-                    int32_t reg_cap = (int8_t)(tx_tlm.solved_word1 & 0xffu);
-                    if (reg_cap > FPVOS_TX_MIN_PWR_HDB && reg_cap < c->tpc_start_hdb) {
-                        c->tpc_start_hdb = (int8_t)reg_cap;
-                    }
-                    printf("join: TX power solved (%s) region=%u(%s) ant=%u req=%+.1fdBm cap=%+.1fdBm -> "
-                           "regcap=%+.1fdBm eff=%+.1fdBm idx=%u rfic=0x%02x dig=0x%02x PA=%d/%dC Die=%.1fC\n",
-                           c->tpc_auto ? "AP TPC auto" : "fixed",
-                           reg_blk, reg_cc, tx_ant, 0.5 * c->tpc_start_hdb, 0.5 * cap_hdb,
-                           0.5 * reg_cap,
-                           0.5 * (int8_t)((tx_tlm.solved_word1 >> 8) & 0xffu),
-                           tx_tlm.solved_word0 & 0xffu, (tx_tlm.solved_word0 >> 8) & 0xffu,
-                           (tx_tlm.solved_word0 >> 16) & 0xffu,
-                           (int8_t)(tx_tlm.temps_word & 0xffu), (int8_t)((tx_tlm.temps_word >> 8) & 0xffu),
-                           0.1 * (int16_t)((tx_tlm.temps_word >> 16) & 0xffffu));
-                }
-            }
-        }
-    }
-    if (tuned && live && !bind && (c->session || getenv("FPVOS_AIR")) && fpvos_ch_row(ch) >= 0 && fpvos_ch_load(assets) == FPVOS_CH_AUTO) join_levels(c);
+    join_radio radio = {
+        .plan = { .ap = ap, .ap_len = ap_len, .l1c = l1c, .l1c_len = l1c_len, .cp = cp, .cp_len = cp_len },
+        .live = live, .reg_auto = reg_auto, .do_tx_cal = do_tx_cal, .tx_pwr_auto = tx_pwr_auto, .reg_blk = reg_blk,
+        .tx_pwr_dbm = tx_pwr_dbm, .tx_min_dbm = tx_min_dbm, .tx_cap_dbm = tx_cap_dbm,
+        .tx_ant = (fe.fem_bank2_en && fe.fem_bank2_tx == 0x01u) ? 2u : 0u,
+    };
+    memcpy(radio.reg_cc, reg_cc, sizeof reg_cc);
+    const int width = c->width;
+    int tuned = join_radio_up(c, &radio, &loaded, 1);
+    fpvos_rx_config rcfg;
+    memset(&rcfg, 0, sizeof rcfg);
     if (tuned) {
-        fpvos_rx_config rcfg;
-        memset(&rcfg, 0, sizeof rcfg);
-        const int own_dsp = fpvos_dsp_image_load() == 0;
         rcfg.workers = JOIN_RX_WORKERS;
         rcfg.worker_nice = JOIN_RX_NICE;
         rcfg.on_au = join_on_au;
@@ -2820,25 +2922,12 @@ int cmd_join(int argc, char **argv) {
         else c->au_run = au_thr_ok = pthread_create(&au_thr, NULL, join_au_worker, c) == 0;
         if (c->vout && c->mode.width && !c->free_panel && fpvos_video_follow(c->vout, fpvos_video_fps(&c->mode)) != 0) printf("join: the panel cannot be locked to %u pictures a second\n", fpvos_video_fps(&c->mode));
         if (c->session && !c->vout) c->end = fpvos_video_open_failed_decoder() ? FPVOS_END_DECODER : FPVOS_END_SCREEN;
-        c->rx = c->end == FPVOS_END_STOPPED ? fpvos_rx_create(&rcfg) : NULL;
-        if (c->rx && c->link.have_air) join_use_air(c, c->link.air);
-        static uint32_t maps[FPVOS_MAPS_WORDS];
-        if (c->rx && own_dsp) {
-            fpvos_rx_maps(c->rx, maps);
-            fpvos_rx_use_maps(c->rx, s2_bridge_dsp_maps(maps, FPVOS_MAPS_WORDS));
-        }
-        if (c->width && (!own_dsp || fpvos_burst_image_load(c->width >= 20 ? 4 : c->width / 5) != 0)) c->width = 0;
-        /* An air unit in bind mode sends 2.5 MHz half-clock bursts (11,267.8 us cycle,
-         * docs/architecture.md), which the 5 MHz receiver never locks to. Probe for them
-         * on the same slots so a missing lock is reported as bind mode instead of "no air unit". */
-        fpvos_rx_config bcfg;
-        memset(&bcfg, 0, sizeof bcfg);
-        bcfg.mode_2m5 = 1;
-        c->rx_bind = c->rx ? fpvos_rx_create(&bcfg) : NULL;
-        rx_thr_ok = c->rx && pthread_create(&rx_thr, NULL, join_rx_worker, c) == 0;
+        rx_thr_ok = c->end == FPVOS_END_STOPPED && join_receivers(c, &rcfg, width) && pthread_create(&rx_thr, NULL, join_rx_worker, c) == 0;
     }
 
+again: /* here for every link of a session */
     /* 1. Lock the TDD rhythm on the VTX downlink. */
+    ;
     int locked = 0, bind_mode = 0;
     fpvos_rx_stats bst;
     memset(&bst, 0, sizeof bst);
@@ -3120,6 +3209,43 @@ int cmd_join(int argc, char **argv) {
         c->end = !tuned ? FPVOS_END_RADIO : bind_mode ? FPVOS_END_PAIRING : lock_err || !rx_thr_ok ? FPVOS_END_STREAM
                : !locked ? FPVOS_END_NO_AIR_UNIT : FPVOS_END_STREAM;
 
+    /* Only the link begins anew, with the radio: the last picture stays, and the decoders and the HUD go on. What fails here, and a setting that is read
+     * at the start only, is for the session: it starts the program again. */
+    if (fresh && rx_thr_ok && fpvos_session_relinks(c->end) && join_as_set(c, width) && join_go_on()) {
+        const uint64_t t0 = join_now_us();
+        int was = c->end;
+        (void)__atomic_compare_exchange_n(&c->end, &was, FPVOS_END_STOPPED, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); /* (the decode thread may have its own reason) */
+        c->pairing = bind = fpvos_session_pairs(bind, was);
+        ch = (uint8_t)fpvos_ch_next(c->channel_path, bind);
+        __atomic_store_n(&c->channel, ch, __ATOMIC_RELAXED);
+        c->seek = !bind;
+        fpvos_session_log_cap();
+        printf("join: the link begins anew: %s, CH %u%s\n", was == FPVOS_END_LOST ? "the air unit was lost" : was == FPVOS_END_PAIRING ? "the air unit is in pairing mode" : "no air unit heard",
+               ch, bind ? ", pairing" : "");
+        join_status(c, "amber", was == FPVOS_END_LOST ? "Air unit lost" : "No air unit heard", "Waiting", -1);
+        for (int empty = 0; !empty;) { /* what is queued is of the last link */
+            pthread_mutex_lock(&c->q_mu);
+            empty = c->rxq_head == c->rxq_tail;
+            if (empty) c->rxq_live = c->rxq_skip = 0;
+            pthread_mutex_unlock(&c->q_mu);
+            if (!empty) usleep(1000);
+        }
+        join_pair_load(c, bind, ground, air, &have_ground, &have_air);
+        join_link_new(c, fresh, ground, have_air && !bind ? air : NULL);
+        /* (its place among the channels was measured before this link; without an air unit there is time to do it again) */
+        tuned = fpvos_radio_stock() == 0 && join_radio_up(c, &radio, &loaded, was != FPVOS_END_LOST || !c->levels.known);
+        if (tuned) {
+            pthread_mutex_lock(&c->rx_mu);
+            fpvos_rx_destroy(c->rx); /* first: there is not the memory for two */
+            c->rx = NULL;
+            const int ready = join_receivers(c, &rcfg, width);
+            pthread_mutex_unlock(&c->rx_mu);
+            printf("join: the radio is ready again after %u ms\n", (unsigned)((join_now_us() - t0) / 1000u));
+            if (ready && !g_stop) goto again;
+        }
+        if (!g_stop) c->end = tuned ? FPVOS_END_STREAM : FPVOS_END_RADIO;
+    }
+
     if (rx_thr_ok) {
         pthread_mutex_lock(&c->q_mu);
         c->rx_done = 1;
@@ -3195,6 +3321,7 @@ int cmd_join(int argc, char **argv) {
     pthread_mutex_destroy(&c->s_mu);
     pthread_mutex_destroy(&c->a_mu);
     if (c->session) rc = c->end;
+    free(fresh);
     free(c);
     return rc;
 }

@@ -486,9 +486,7 @@ int cmd_session(int argc, char **argv) {
     ar8030_picture_mode mode, missing = { 0 }; /* missing: the air unit does not have it */
     while (again && !g_stop) {
         fpvos_session_status("amber", "Starting", detail, "Starting", -1);
-        /* Where the link was, for the receiver to look there first; an air unit that begins anew is on the first channel */
-        const int last = fpvos_ch_file(channel_file), from = pair ? TG_FPVOS_PAIRING_CHANNEL : last > 0 ? last : TG_FPVOS_OPEN8030_DEFAULT_CHANNEL;
-        fpvos_ch_note(channel_file, from);
+        const int from = fpvos_ch_next(channel_file, pair);
         const int64_t t0 = mono_ms();
         (void)fpvos_setting_video(&mode);
         const pid_t pid = child_start(assets, from, pair, memcmp(&mode, &missing, sizeof mode) ? &mode : NULL);
@@ -507,7 +505,7 @@ int cmd_session(int argc, char **argv) {
         if (code == FPVOS_END_DECODER) (void)setenv(VIDEO_DEC_ENV, "here", 1); /* from now on within the receiver, as before it had a program of its own */
         again = fpvos_session_again(&policy, code, mono_ms() - t0);
         detail = end_text(code);
-        if (code == FPVOS_END_LOST || code == FPVOS_END_NO_MODE) pair = 0; /* it was heard and has had its replies */
+        pair = fpvos_session_pairs(pair, code);
         if (code == FPVOS_END_NO_MODE) missing = mode; /* rather another picture than none */
         if (code == FPVOS_END_SETTING) memset(&missing, 0, sizeof missing); /* chosen anew: worth another try */
         printf("session: the receiver ended with %d: %s%s\n", code, code ? detail : "stopped", again ? ", again" : "");

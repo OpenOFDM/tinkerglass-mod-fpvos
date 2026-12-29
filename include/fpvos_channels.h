@@ -72,6 +72,13 @@ static inline void fpvos_ch_note(const char *path, int index) {
     (void)fclose(f);
 }
 
+/* Where a new link begins, noted there: on the channel of the last one, an air unit that begins anew is on the first; pairing has its own */
+static inline int fpvos_ch_next(const char *path, int pair) {
+    const int last = fpvos_ch_file(path), next = pair ? TG_FPVOS_PAIRING_CHANNEL : last > 0 ? last : TG_FPVOS_OPEN8030_DEFAULT_CHANNEL;
+    fpvos_ch_note(path, next);
+    return next;
+}
+
 /* AUTO: how loud each channel was before the link, dB: on average, and in its quieter moments. */
 typedef struct { int known; float mean[FPVOS_NCH], low[FPVOS_NCH]; } fpvos_ch_levels;
 #define FPVOS_CH_QUIETER 6.0f /* dB: for less it does not move */
