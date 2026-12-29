@@ -107,36 +107,48 @@ int main(void) {
 
     assert(heard("+-"));
 
-    /* ended by hand in flight: it stays ended; started by hand before: that one goes on, and ends with the flight */
+    /* disarmed for less than 3 s: the same file goes on */
+    told(FPVOS_ARMED_YES, 1000);
+    told(FPVOS_ARMED_NO, 2000);
+    told(FPVOS_ARMED_YES, 5000);
+    assert(counts(1, 0));
+    told(FPVOS_ARMED_NO, 4000);
+    assert(counts(0, 1));
+
+    /* ended by hand in flight: it stays ended; started by hand before: that one goes on after the flight too */
     told(FPVOS_ARMED_YES, 1000);
     key(BY_QUICK_BAR, 0);
     told(FPVOS_ARMED_YES, 5000);
-    told(FPVOS_ARMED_NO, 1000);
+    told(FPVOS_ARMED_NO, 4000);
     assert(counts(1, 1));
     key(4, 0);                                  /* the RC's is a press like any other */
     told(FPVOS_ARMED_YES, 1000);
-    told(FPVOS_ARMED_NO, 1000);
-    assert(counts(1, 1));
+    told(FPVOS_ARMED_NO, 60000);
+    assert(counts(1, 0));
+    key(4, 0);
+    assert(counts(0, 1));
 
-    /* a short loss does nothing, a long one ends the file, and there is a new one after it */
+    /* the link is lost in flight, for however long: the file goes on, and ends with the flight */
     told(FPVOS_ARMED_YES, 1000);
     rounds(5000);
     told(FPVOS_ARMED_YES, 1000);
     assert(counts(1, 0));
-    rounds(7000);
-    assert(counts(0, 1));
+    rounds(60000);
+    told(FPVOS_ARMED_LOST, 1000);
     told(FPVOS_ARMED_UNTOLD, 1000);
     told(FPVOS_ARMED_YES, 1000);
-    assert(counts(1, 0));
-    told(FPVOS_ARMED_NO, 1000);
+    assert(counts(0, 0));
+    told(FPVOS_ARMED_NO, 4000);
     assert(counts(0, 1));
 
-    /* not known for a while: nothing changes. By hand without a flight: only the loss of the link ends it */
+    /* not known for a while: nothing changes. By hand without a flight: only by hand does it end */
     key(BY_QUICK_BAR, 0);
     told(FPVOS_ARMED_UNTOLD, 1000);
     told(FPVOS_ARMED_NO, 1000);
     assert(counts(1, 0));
     rounds(7000);
+    assert(counts(0, 0));
+    key(BY_QUICK_BAR, 0);
     assert(counts(0, 1));
 
     /* DJI's setting is off, or there is none for this aircraft */
@@ -146,7 +158,7 @@ int main(void) {
         told(FPVOS_ARMED_NO, 1000);
         told(FPVOS_ARMED_YES, 1000);
         key(BY_QUICK_BAR, 0);
-        told(FPVOS_ARMED_NO, 1000);
+        told(FPVOS_ARMED_NO, 4000);
         assert(counts(1, 0));                   /* that was by hand */
         key(BY_QUICK_BAR, 0);
         assert(counts(0, 1));
@@ -158,13 +170,13 @@ int main(void) {
     told(FPVOS_ARMED_YES, 1000);
     assert(counts(0, 0));
     g_state = IDLE;
-    told(FPVOS_ARMED_YES, 1000);
+    told(FPVOS_ARMED_YES, 2000);
     assert(counts(1, 0));
-    told(FPVOS_ARMED_NO, 1000);
+    told(FPVOS_ARMED_NO, 4000);
     assert(counts(0, 1));
     g_fail = 1;
     told(FPVOS_ARMED_YES, 60000);
-    assert(g_starts == TRIES && g_state == IDLE);
+    assert(g_starts == FPVOS_REC_ARM_STARTS && g_state == IDLE);
     g_heard[0] = 0;
     told(FPVOS_ARMED_NO, 1000);
     told(FPVOS_ARMED_YES, 60000);
