@@ -5,7 +5,8 @@
  * aircraft: the shortcut bar's Record and the handler of the buttons. During a session both lead here. The recording ends
  * with the session. From OpenOFDM (record.c), which has the way to the recorder from the Analog mod.
  *
- * DJI's setting to record from motors on to motors off counts here too: fpvos_view says whether the aircraft is armed.
+ * DJI's setting to record from motors on to motors off counts here too: fpvos_view says whether the aircraft is armed. When
+ * it starts and stops: fpvos_rec_arm.h.
  * The frame times in its files are put right afterwards (rec_times.c).
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -16,19 +17,20 @@
 #include <stdint.h>
 #include <unistd.h>
 #include <stdio.h>
+#include <string.h>
 #include <fcntl.h>
 #include <time.h>
 
 #include "fpvos_beep.h"
 #include "fpvos_rec.h"
+#include "fpvos_rec_arm.h"
 #include "fpvos_sym.h"
 #include "osd.h"
 #include "rec_times.h"
 
-enum { BY_QUICK_BAR = 1, BY_MOTOR_UP = 5, BY_MOTOR_OFF = 6, BY_SESSION_END = 100, BY_LINK_LOST }; /* DJI's: TRIGGER_BY_*, 4 is the RC */
+enum { BY_QUICK_BAR = 1, BY_MOTOR_UP = 5, BY_MOTOR_OFF = 6, BY_SESSION_END = 100 }; /* DJI's: TRIGGER_BY_*, 4 is the RC */
 enum { SET_MOTOR_UP = 5 };              /* enum_us_type_kv_t: wm169_record_on_motor_up and the like, one for each kind of aircraft */
 #define START_MS 5000                   /* one that was started and does not run by then has failed */
-#define TRIES 20                        /* rounds, 5 s: one that is still being closed comes first */
 enum { IDLE = 1, STARTING, RECORDING, STOPPING };       /* media_rec_record_status_e */
 
 static const tg_host *H;
@@ -36,8 +38,8 @@ static struct { void *(*get)(void); int (*start)(void *), (*stop)(void *), (*sta
 static int (*g_setting)(int item, int *value); /* bit 0: there is one */
 static int (*g_source)(int *type);             /* what the recorder takes: 0 the O4 video, 1 what the panel shows */
 static volatile int g_ours;     /* started during the session */
-static int g_armed = FPVOS_ARMED_LOST;  /* atomic, and */
-static int64_t g_armed_ms;              /* when that came */
+static int g_armed = FPVOS_ARMED_LOST;  /* atomic */
+static fpvos_rec_arm g_arm;             /* the guard thread's; a press only takes its claim away */
 static int g_ending;                    /* atomic: we asked for its end */
 static int64_t g_due_ms;                /* atomic: it has to run by then, 0: it does, or none was started */
 
@@ -88,7 +90,10 @@ static int go(int want, int by)
 static int record_press(int trigger, int long_press)
 {
     if (!R.get || !stock_osd_in_session()) return 0;
-    if (!long_press && trigger != BY_MOTOR_UP && trigger != BY_MOTOR_OFF && go(!record_runs(), trigger) != 0) beep_play(FPVOS_TONE_REC_FAIL);
+    if (!long_press && trigger != BY_MOTOR_UP && trigger != BY_MOTOR_OFF) {
+        fpvos_rec_arm_by_hand(&g_arm);
+        if (go(!record_runs(), trigger) != 0) beep_play(FPVOS_TONE_REC_FAIL);
+    }
     return 1;
 }
 
@@ -126,7 +131,6 @@ __attribute__((visibility("default"))) void DuQuickBarRecordCaptureItem_onTap(vo
 
 void record_armed(int armed)
 {
-    __atomic_store_n(&g_armed_ms, mono_ms(), __ATOMIC_RELAXED);
     __atomic_store_n(&g_armed, armed, __ATOMIC_RELEASE);
 }
 
@@ -136,26 +140,26 @@ static int by_itself(void)
     return g_setting && (g_setting(SET_MOTOR_UP, &v) & 1) && v == 1;
 }
 
+/* A link that is lost, or that says nothing of it, changes nothing: a dropout in flight does not end the file */
 static void armed_step(int on)
 {
-    static int was = FPVOS_ARMED_LOST, want = -1, by, tries;
-    int is = __atomic_load_n(&g_armed, __ATOMIC_ACQUIRE);
-    if (!on || mono_ms() - __atomic_load_n(&g_armed_ms, __ATOMIC_RELAXED) > FPVOS_ARMED_QUIET_MS) is = FPVOS_ARMED_LOST;
+    static int was, set;
+    if (!on) {
+        __atomic_store_n(&g_armed, FPVOS_ARMED_LOST, __ATOMIC_RELEASE); /* the next session's is told anew */
+        memset(&g_arm, 0, sizeof g_arm);
+        was = set = 0;
+        return;
+    }
+    const int said = __atomic_load_n(&g_armed, __ATOMIC_ACQUIRE);
+    const int is = said == FPVOS_ARMED_YES ? 1 : said == FPVOS_ARMED_NO ? 0 : was;
     if (is != was) {
-        const int set = is == FPVOS_ARMED_LOST || by_itself() || access(g_path_arming, F_OK) == 0;
-        const int what = on ? fpvos_rec_change(was, is, set) : -1;     /* the end of the session: below */
-        TG_LOG(H, TG_INFO, "recording: armed %d, was %d, by itself %s", is, was, is == FPVOS_ARMED_LOST ? "-" : set ? "on" : "off");
+        if (is) set = by_itself(); /* DJI's setting, as it is at that moment */
+        TG_LOG(H, TG_INFO, "recording: armed %d, by itself %s", is, set || access(g_path_arming, F_OK) == 0 ? "on" : "off");
         was = is;
-        want = what;
-        by = is == FPVOS_ARMED_YES ? BY_MOTOR_UP : is == FPVOS_ARMED_NO ? BY_MOTOR_OFF : BY_LINK_LOST;
-        tries = 0;
     }
-    if (want < 0) return;
-    if (want == record_runs() || (!want && state() == STOPPING) || go(want, by) == 0) want = -1;
-    else if (++tries >= TRIES) {
-        want = -1;
-        beep_play(FPVOS_TONE_REC_FAIL);
-    }
+    const int act = fpvos_rec_arm_step(&g_arm, is && (set || access(g_path_arming, F_OK) == 0), record_runs(), (uint32_t)mono_ms());
+    if (act == FPVOS_REC_STOP) go(0, BY_MOTOR_OFF);
+    else if (act == FPVOS_REC_START && go(1, BY_MOTOR_UP) != 0 && g_arm.starts >= FPVOS_REC_ARM_STARTS) beep_play(FPVOS_TONE_REC_FAIL);
 }
 
 /* By what the recorder does, not by what it was asked: the pilot hears that it runs, that it ended, and if that was not our doing */
@@ -192,7 +196,10 @@ static void source_step(void)
 /* fpvos_view removes the request when it cannot record */
 static void stream_step(void)
 {
-    if (g_asked && access(g_path_stream_file, F_OK) != 0) g_stream = g_asked = 0; /* tone_step() says it failed */
+    if (g_asked && access(g_path_stream_file, F_OK) != 0) { /* tone_step() says it failed */
+        if (g_stream) fpvos_rec_arm_failed(&g_arm, (uint32_t)mono_ms());
+        g_stream = g_asked = 0;
+    }
     else if (g_stream && !g_asked) touch(g_path_stream_file), g_asked = 1;
     else if (!g_stream && g_asked) (void)unlink(g_path_stream_file), g_asked = 0;
 }
@@ -200,7 +207,10 @@ static void stream_step(void)
 void record_step(int on)
 {
     static int said;
-    if (unlink(g_path_ask) == 0 && on && R.get) go(!record_runs(), BY_QUICK_BAR); /* "Record" in the menu */
+    if (unlink(g_path_ask) == 0 && on && R.get) { /* "Record" in the menu */
+        fpvos_rec_arm_by_hand(&g_arm);
+        go(!record_runs(), BY_QUICK_BAR);
+    }
     stream_step();
     const int runs = on && record_runs(); /* for the HUD */
     if (runs != said) {

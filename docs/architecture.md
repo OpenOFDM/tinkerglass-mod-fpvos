@@ -80,8 +80,8 @@ not leave our firmware on the radio. `join` has a child of its own, the video de
   buttons are DJI's, BACK too, as with Analog: a session ends from Select Aircraft only.
 - **Recording.** The Record button leads to the goggles' own recorder (`record.c`), which ends with the session.
   With DJI's setting to record from motors on (item 5 of its user settings, one for each kind of aircraft) it also runs by itself, as with an O4
-  aircraft (`fpvos_rec.h`): arming starts it, disarming ends it, also when it was started by hand, and so does the loss of the link; a link that
-  comes back armed starts a new file. The air unit does not say that it is armed. We take it from low power being over, so with "Low power while
+  aircraft (`fpvos_rec_arm.h`): arming starts it, and it ends 3 s after disarming, so a quick re-arm stays in one file. One that was started by hand is
+  ended by hand. A lost link changes nothing: the file goes on until the aircraft is back and disarmed, somebody ends it, or the session ends. The air unit does not say that it is armed. We take it from low power being over, so with "Low power while
   disarmed" off nothing starts or ends by itself. DJI's other setting, which of the two records, is not looked at: here only the goggles can.
   DJI's "Camera View Recording" has to be on: only then does the recorder take the panel's picture instead of the O4 video, of which there is none
   (it is written to the log if not; we do not change it).

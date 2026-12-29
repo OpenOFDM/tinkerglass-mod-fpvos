@@ -39,7 +39,7 @@ Not tried yet:
 4. Another aircraft than the one DJI's UI has: DJI asks and switches after the session ended.
 5. Pair from its row on the mod's page. The same pairing from the bench works and goes on into the video (2026-12-24, "Pairing" below).
 6. Record: the REC sign, a file on the card, and that it is closed when the session ends. And by itself (`recording: armed` in tinkerglass's log):
-   from arming to disarming, two files with a loss of the link of more than 6 s in between, none with DJI's setting off.
+   from arming to 3 s after disarming, one file through a loss of the link, none with DJI's setting off, and one started by hand goes on after disarming.
    And that it lasts as long as it took ("A recording's times" below).
    The tones (2026-12-29, host tests only): one as it starts, two as it ends, three without a card. **Listen whether DJI's UI beeps for a recording too**: it has a
    sound for it, and we do not know if it plays it during a session.
