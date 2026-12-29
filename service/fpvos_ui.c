@@ -348,7 +348,10 @@ static void ui_act(fpvos_ui *ui) {
             break;
         }
         case FPVOS_ACT_RECORD: ui_flag(ui, TG_FPVOS_REC_REQUEST_FILE, 1); break; /* the preload has the recorder */
-        default: break; /* the search is not the menu's here */
+        case FPVOS_ACT_SEARCH:
+            if (!ui->link.linked && !ui->link.pairing) ui_ask(ui, FPVOS_UI_DO_SEARCH);
+            break;
+        default: break;
         }
         ui->have_act = 0;
     }
@@ -489,6 +492,7 @@ static fpvos_ui_menu_world ui_world(const fpvos_ui *ui, uint64_t now) {
         /* a link lost in flight is when a press would cost the most; a craft that stays away stops refusing after 30 s,
          * as fpvOS has it (kestrel-gnd ui/bind_guard.hpp) */
         .bind_armed = !l->linked && ui->armed_last && now - ui->armed_at < 30000000u,
+        .searching = l->searching ? fpvos_ui_ch_number(l->channel) : 0,
         .channel = l->channel, .channel_mode = chosen > 0 ? FPVOS_UI_CH_FIXED : chosen, .width_mhz = l->width_mhz,
         .recording = ui->rec_us != 0u, .folder = TG_FPVOS_CARD_MEDIA_DIR, .free_mb = ui->room, .channels = ch, .mhz = mhz, .channel_count = FPVOS_NCH,
         .air = &ui->air,
