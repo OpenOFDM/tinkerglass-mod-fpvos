@@ -215,6 +215,16 @@ static void test_cold_boot(void)
     CHECK(tx_dac_touched);
     CHECK(*slot(0x400050d0u) == 0x00010060u && *slot(0x400050d4u) == 0x00010060u);
 #endif
+
+    /* The reset pulse: the Goggles 3 clears this pin register first, the N3 leaves it as it has run. */
+    reset();
+    *slot(0x5200c810u) = 0xa5u;
+    rfic_hw_power_reset();
+#ifdef S2_BOARD_N3
+    CHECK(*slot(0x5200c810u) == 0xa5u);
+#else
+    CHECK(*slot(0x5200c810u) == 0u);
+#endif
 }
 
 static void test_spi_ports_and_registers(void)
@@ -375,7 +385,12 @@ static void test_goggles3_pins(void)
 static void test_n3_tx(void)
 {
     reset();
+    /* The N3 starts its transmit lane as it has been run: these latches set, the two tables not written. */
+    *slot(TXDFE2_MMIO + 0x0500u) = 0xa5u;
+    *slot(TXDFE2_MMIO + 0x2900u) = 0xa5u;
     (void)txdfe2_init();
+    for (uint32_t off = 0x10u; off <= 0x38u; off += 0x14u) CHECK(*slot(TXDFETOP_MMIO + off) == 0x0fffffffu);
+    CHECK(*slot(TXDFE2_MMIO + 0x0500u) == 0xa5u && *slot(TXDFE2_MMIO + 0x2900u) == 0xa5u);
     CHECK(!tx_other_lane);
     CHECK(*slot(0x500130d8u) == 3u && *slot(0x500130dcu) == 3u);
     CHECK(*slot(0x52081050u) == 1u && *slot(0x52083f00u + 63u * 4u) == fpvos_l1c_tx_ramp_tap(63u));
