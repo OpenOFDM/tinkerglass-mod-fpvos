@@ -36,7 +36,7 @@ A [tinkerglass](https://github.com/tinkerglass-org/tinkerglass) mod that receive
 - **Recording:** To the SD card, also by itself from arming to disarming
 - **Settings:** Channel, video mode, air unit power, camera, bitrate and more, all from the goggles
 
-**Goggles N3:** not in the releases. There is an experimental port, which this build has never run on: [docs/n3.md](docs/n3.md).
+**Goggles N3:** not in the releases. There is an experimental port, tried on one pair of goggles: [docs/n3.md](docs/n3.md).
 
 ## Install
 
