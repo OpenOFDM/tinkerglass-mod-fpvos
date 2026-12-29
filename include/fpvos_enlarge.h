@@ -35,6 +35,8 @@ typedef struct {
 int fpvos_enlarge_open(fpvos_enlarge *e, void *hal, int width);
 /* `to`, `from`: DJI's duss_frame_buffer. Waits until it is done; not 0: an error of the engine. */
 int fpvos_enlarge_picture(fpvos_enlarge *e, void *to, void *from);
+/* The same to another size: the whole of `from` scaled into `to`, which is w x h */
+int fpvos_enlarge_scaled(fpvos_enlarge *e, void *to, void *from, int w, int h);
 /* Rows from_y on of `from`, as they are, to rows to_y on of `to`: `rows` of them, w wide, all even. The same thread and errors */
 int fpvos_enlarge_rows(fpvos_enlarge *e, void *to, void *from, int w, int from_y, int rows, int to_y);
 

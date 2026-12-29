@@ -201,13 +201,18 @@ int duss_hal_display_close(void *dev, void **disp) {
 int duss_hal_display_aquire_plane(void *disp, uint8_t mode, int8_t *plane) { (void)disp; (void)mode; (void)plane; return 0; }
 int duss_hal_display_release_plane(void *disp, int8_t plane) { (void)disp; (void)plane; return 0; }
 int duss_hal_display_register_frame_cycle_callback(void *disp, int8_t plane, int (*cb)(void *, int8_t, void *, void *), void *user) {
-    (void)disp; (void)plane;
+    (void)disp;
+    if (plane == 6) return 0;
     D.pop = cb;
     D.user = user;
     return 0;
 }
+static unsigned g_over; /* pictures on the layer over the video (plane 6) */
+unsigned stub_over(void) { return g_over; }
+
 int duss_hal_display_push_frame(void *disp, int8_t plane, void *fb) {
-    (void)disp; (void)plane;
+    (void)disp;
+    if (plane == 6) { g_over++; return 0; }
     pthread_mutex_lock(&D.mu);
     const int full = D.n == 8u;
     if (!full) D.next[D.n++] = fb;
@@ -215,7 +220,8 @@ int duss_hal_display_push_frame(void *disp, int8_t plane, void *fb) {
     return full;
 }
 int duss_hal_display_plane_blending_set(void *disp, int8_t plane, void *cfg) {
-    (void)disp; (void)plane;
+    (void)disp;
+    if (plane == 6) return 0;
     pthread_mutex_lock(&D.mu);
     memcpy(&D.x, (uint8_t *)cfg + 16, 4);
     memcpy(&D.y, (uint8_t *)cfg + 20, 4);

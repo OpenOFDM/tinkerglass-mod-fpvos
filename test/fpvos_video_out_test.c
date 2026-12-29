@@ -154,6 +154,41 @@ static void *again(void *arg) { /* as the receiver does it: from a thread that s
     return NULL;
 }
 
+/* The picture somewhere else than the middle, or of another size */
+static void on_panel_at(int w, int h, int x, int y, int colour) {
+    int is[7] = { 0 };
+    for (int i = 0; i < 100; i++) {
+        (void)shown(&is[0], &is[1], &is[2], &is[3], &is[4], &is[5], &is[6]);
+        if (is[0] == w && is[1] == h && is[2] == x && is[3] == y && is[4] == colour) break;
+        usleep(10000);
+    }
+    assert(is[0] == w && is[1] == h && is[2] == x && is[3] == y && is[4] == colour && !is[6]);
+}
+
+/* What a HUD of our own uses: the layer over the video, Picture Size and the picture in a box */
+static void *layers(void *arg) {
+    fpvos_video_out *v = arg;
+    static uint32_t argb[1920 * 1080];
+    unsigned (*over)(void);
+    void *s = dlsym(dlopen("libduml_hal.so", RTLD_NOW), "stub_over");
+    assert(s);
+    memcpy(&over, &s, sizeof s);
+    assert(fpvos_video_overlay_show(v, argb) != 0); /* no layer yet */
+    assert(fpvos_video_overlay_open(v) == 0 && fpvos_video_overlay_show(v, argb) == 0 && over() == 1u);
+    whole(v, 1920, 1080, 10, 10);
+    on_panel_at(1536, 864, 192, 108, 10); /* 80 percent */
+    assert(fpvos_video_slot(v, 1, 100, 200));
+    whole(v, 1920, 1080, 10, 11);
+    on_panel_at(FPVOS_SLOT_W, FPVOS_SLOT_H, 100, 200, 11);
+    assert(fpvos_video_slot(v, 0, 0, 0));
+    whole(v, 1920, 1080, 10, 12);
+    on_panel_at(1536, 864, 192, 108, 12);
+    double camera_hz = 0, camera_s = 0, screen_hz = 0, screen_s = 0;
+    fpvos_video_rates(v, &camera_hz, &camera_s, &screen_hz, &screen_s);
+    fpvos_video_claim_keys(v, FPVOS_KEYS_MENU); /* with no lease: nothing */
+    return NULL;
+}
+
 int main(int argc, char **argv) {
     if (argc > 4 && !strcmp(argv[1], "decoder")) return video_dec_main(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
     char dir[] = "/tmp/fpvos_video_out_XXXXXX", path[64];
@@ -182,6 +217,12 @@ int main(int argc, char **argv) {
         assert(pthread_create(&t, NULL, again, v) == 0 && pthread_join(t, NULL) == 0);
         fpvos_video_close(v);
         assert(waitpid(-1, NULL, 0) < 0); /* nothing is left behind */
+        fpvos_video_with_box(1);
+        fpvos_video_picture_size(80);
+        v = fpvos_video_open(FPVOS_CODEC_HEVC, 1920, 1080, 0, 0);
+        assert(v);
+        assert(pthread_create(&t, NULL, layers, v) == 0 && pthread_join(t, NULL) == 0);
+        fpvos_video_close(v);
     }
     assert(access(path, F_OK) != 0);
     snprintf(path, sizeof path, "%s/lock", dir);
