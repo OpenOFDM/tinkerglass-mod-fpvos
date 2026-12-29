@@ -14,6 +14,9 @@
 #define _GNU_SOURCE
 #endif
 #include <stdint.h>
+#include <unistd.h>
+#include <stdio.h>
+#include <fcntl.h>
 #include <time.h>
 
 #include "fpvos_beep.h"
@@ -38,7 +41,18 @@ static int64_t g_armed_ms;              /* when that came */
 static int g_ending;                    /* atomic: we asked for its end */
 static int64_t g_due_ms;                /* atomic: it has to run by then, 0: it does, or none was started */
 
-static int state(void) { return R.get ? R.state(R.get()) : IDLE; }
+/* What fpvos_view's menu says, and hears, by files in the run folder. Without the fpvOS UI none of them is there.
+ * The camera stream recorder is in fpvos_view and records while the request made here is there. */
+static char g_path_now[260], g_path_ask[260], g_path_from[260], g_path_arming[260], g_path_stream_file[260];
+static int g_stream, g_asked; /* the guard thread's: a recording of the stream is wanted; its file was made */
+
+static void touch(const char *path)
+{
+    const int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+    if (fd >= 0) close(fd);
+}
+
+static int state(void) { return g_stream ? RECORDING : R.get ? R.state(R.get()) : IDLE; }
 int record_runs(void) { const int s = state(); return s == STARTING || s == RECORDING; }
 
 static int64_t mono_ms(void)
@@ -50,6 +64,12 @@ static int64_t mono_ms(void)
 
 static int go(int want, int by)
 {
+    if (want ? access(g_path_from, F_OK) == 0 : g_stream) {
+        __atomic_store_n(&g_ending, !want, __ATOMIC_RELEASE);
+        g_stream = g_ours = want;
+        TG_LOG(H, TG_INFO, "recording: camera stream %s (by %d)", want ? "start" : "stop", by);
+        return 0;
+    }
     const int s = state();
     if (s == STOPPING) return -1;
     struct timespec t;
@@ -122,7 +142,7 @@ static void armed_step(int on)
     int is = __atomic_load_n(&g_armed, __ATOMIC_ACQUIRE);
     if (!on || mono_ms() - __atomic_load_n(&g_armed_ms, __ATOMIC_RELAXED) > FPVOS_ARMED_QUIET_MS) is = FPVOS_ARMED_LOST;
     if (is != was) {
-        const int set = is == FPVOS_ARMED_LOST || by_itself();
+        const int set = is == FPVOS_ARMED_LOST || by_itself() || access(g_path_arming, F_OK) == 0;
         const int what = on ? fpvos_rec_change(was, is, set) : -1;     /* the end of the session: below */
         TG_LOG(H, TG_INFO, "recording: armed %d, was %d, by itself %s", is, was, is == FPVOS_ARMED_LOST ? "-" : set ? "on" : "off");
         was = is;
@@ -169,8 +189,25 @@ static void source_step(void)
     if (g_source(&type) == 0 && type != 1) TG_LOG(H, TG_WARN, "recording: takes source %d, not the panel: is Camera View Recording on?", type);
 }
 
+/* fpvos_view removes the request when it cannot record */
+static void stream_step(void)
+{
+    if (g_asked && access(g_path_stream_file, F_OK) != 0) g_stream = g_asked = 0; /* tone_step() says it failed */
+    else if (g_stream && !g_asked) touch(g_path_stream_file), g_asked = 1;
+    else if (!g_stream && g_asked) (void)unlink(g_path_stream_file), g_asked = 0;
+}
+
 void record_step(int on)
 {
+    static int said;
+    if (unlink(g_path_ask) == 0 && on && R.get) go(!record_runs(), BY_QUICK_BAR); /* "Record" in the menu */
+    stream_step();
+    const int runs = on && record_runs(); /* for the HUD */
+    if (runs != said) {
+        said = runs;
+        if (runs) touch(g_path_now);
+        else (void)unlink(g_path_now);
+    }
     source_step();
     if (R.get) {
         armed_step(on);
@@ -183,6 +220,16 @@ void record_step(int on)
 void record_start(const tg_host *host)
 {
     H = host;
+    char run[200];
+    if (host->path && host->path(TG_PATH_KIND_RUN, NULL, run, sizeof run) > 0) {
+        static const struct { char *to; const char *name; } files[] = {
+            { g_path_now, TG_FPVOS_RECORDING_FILE }, { g_path_ask, TG_FPVOS_REC_REQUEST_FILE }, { g_path_from, TG_FPVOS_REC_SOURCE_FILE },
+            { g_path_arming, TG_FPVOS_REC_ON_ARM_FILE }, { g_path_stream_file, TG_FPVOS_STREAM_REC_FILE } };
+        for (unsigned i = 0; i < sizeof files / sizeof *files; i++) {
+            snprintf(files[i].to, sizeof g_path_now, "%s/%s", run, files[i].name);
+            (void)unlink(files[i].to);
+        }
+    }
     void *get = tg_sym("_ZN13RecordManager11getInstanceEv");
     *(void **)&R.start = tg_sym("_ZN13RecordManager11startRecordEv");
     *(void **)&R.stop = tg_sym("_ZN13RecordManager10stopRecordEv");

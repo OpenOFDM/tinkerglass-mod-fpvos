@@ -52,6 +52,12 @@
 #define TG_FPVOS_TONES_KEY "tones"
 #define TG_FPVOS_UI_KEY "hud_menu"
 #define TG_FPVOS_PAIR_FILE "pair"
+#define TG_FPVOS_RECORDING_FILE "recording"
+#define TG_FPVOS_REC_REQUEST_FILE "rec_request"
+#define TG_FPVOS_REC_SOURCE_FILE "rec_source"
+#define TG_FPVOS_REC_ON_ARM_FILE "rec_on_arm"
+#define TG_FPVOS_STREAM_REC_FILE "stream_rec"
+#define TG_FPVOS_RECORD_MAX_BYTES 3758096384
 #define TG_FPVOS_CARD_MOUNT "/mnt/media_rw/sdcard0"
 #define TG_FPVOS_CARD_MEDIA_DIR "/mnt/media_rw/sdcard0/DCIM/100MEDIA"
 #define TG_FPVOS_HUD_LAYOUT_FILE "/mnt/media_rw/sdcard0/fpvos_hud.conf"
