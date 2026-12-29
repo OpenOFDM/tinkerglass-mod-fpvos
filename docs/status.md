@@ -261,6 +261,7 @@ correction passes a half burst at each step. `passes=` in the status line is the
 - **Damaged pictures** keep the hardware decoder busy for ~50 ms each, and it leaves their plane sizes at zero. A
   picture dropped because of that damages the next ones: one run showed only every third picture for 13 s. So when the
   decoder falls behind, `join` empties its queue, asks for a keyframe and goes on with that (1.5 s at most).
+  A picture whose end is lost to damage is let go at 1 MB, what the decoder takes at once, and a keyframe is asked for (`AR8030_STREAM_MAX_AU`, host test only).
 
 ## Measurements
 
