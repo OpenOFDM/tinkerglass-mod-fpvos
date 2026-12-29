@@ -192,6 +192,12 @@ jobs:
           /tmp/fpvos_motion_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen test/fpvos_streamrec_test.c service/ar8030_osd.c service/fpvos_ui_air.c -lpthread -o /tmp/fpvos_streamrec_test
           /tmp/fpvos_streamrec_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen service/fpvos_ui_region.c service/fpvos_ui_region_data.c test/fpvos_ui_region_test.c -o /tmp/fpvos_ui_region_test
+          /tmp/fpvos_ui_region_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen service/fpvos_ui_stats.c test/fpvos_ui_stats_test.c -lm -o /tmp/fpvos_ui_stats_test
+          /tmp/fpvos_ui_stats_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen service/fpvos_ui_menu.c service/ar8030_osd.c service/fpvos_ui_air.c service/fpvos_ui_region.c service/fpvos_ui_region_data.c test/fpvos_ui_menu_test.c -o /tmp/fpvos_ui_menu_test
+          /tmp/fpvos_ui_menu_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen service/ar8030_osd.c service/fpvos_ui_air.c test/fpvos_ui_air_test.c -o /tmp/fpvos_ui_air_test
           /tmp/fpvos_ui_air_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude service/fpvos_ui_region.c service/fpvos_ui_region_data.c test/fpvos_ui_region_test.c -o /tmp/fpvos_ui_region_test

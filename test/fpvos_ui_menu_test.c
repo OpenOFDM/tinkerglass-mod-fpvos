@@ -25,7 +25,7 @@ static void message(uint8_t type, const uint8_t *payload, size_t n) {
     b[4] = (uint8_t)((n + 1u) << 4), b[5] = (uint8_t)((n + 1u) >> 4);
     b[6] = type;
     memcpy(b + 7, payload, n);
-    (void)fpvos_ui_air_push(&p, b, 7u + n + 5u);
+    fpvos_ui_air_push(&p, b, 7u + n + 5u);
 }
 
 static void p1(void) {
