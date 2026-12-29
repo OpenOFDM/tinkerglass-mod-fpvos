@@ -145,7 +145,7 @@ static void settings_more(int fd) {
     unlink(own);
     assert(rmdir(dir) == 0);
     unsetenv("TG_DATA_DIR");
-    assert(fpvos_setting_max_mcs() == -1 && fpvos_setting_strips() == 2 && fpvos_setting_sync() == 1 && fpvos_setting_profile() == 0);
+    assert(fpvos_setting_max_mcs() == -1 && fpvos_setting_strips() == 1 && fpvos_setting_sync() == 1 && fpvos_setting_profile() == 0);
     fpvos_setting_air_set(want);
     for (int i = 0; i < FPVOS_SETS; i++) assert(want[i] == k_fpvos_set[i].usual);
     assert(pwrite(fd, text, sizeof text - 1u, 0) == (ssize_t)(sizeof text - 1u));
@@ -153,6 +153,11 @@ static void settings_more(int fd) {
     fpvos_setting_air_set(want);
     for (int i = 0; i < FPVOS_SETS; i++)
         assert(want[i] == (i == FPVOS_SET_EV ? -7 : i == FPVOS_SET_WB ? 4300 : i == FPVOS_SET_KBPS ? 25000 : k_fpvos_set[i].usual));
+    static const struct { const char *text; int strips; } s[] = { { "strips=2\n", 2 }, { "strips=4\n", 4 }, { "strips=Off\n", 1 } };
+    for (size_t i = 0; i < sizeof s / sizeof s[0]; i++) {
+        assert(ftruncate(fd, 0) == 0 && pwrite(fd, s[i].text, strlen(s[i].text), 0) == (ssize_t)strlen(s[i].text));
+        assert(fpvos_setting_strips() == s[i].strips);
+    }
 }
 
 static void setting(void) {

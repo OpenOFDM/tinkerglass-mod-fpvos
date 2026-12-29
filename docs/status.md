@@ -170,7 +170,7 @@ in `run/fpvos/told`. After Rotate the video mode is sent again, because the pict
 go to the modem with the policy (`FPVOS_POLICY_PROFILE`). As in fpvOS, MCS 10 at 40 MHz is for "Quality" only, and "Low latency" waits 10 to 80 s before a rate that failed is tried again. Power is a list of its own (`channels --power`, kept in the data directory's `power`) with what the last air unit linked has, by its model as in fpvOS's own receiver
 (`fpvos_air_offer()`, the session's note in `run/fpvos/vtx`); before one has said it, 25, 100 and 200 mW. An air unit gets the next lower one of a level it does not have (`fpvos_air_fit()`), since it would take an unknown one for "up to 500 mW".
 
-The defaults are fpvOS's too: 25 mW, up to 40 MHz, Balanced, 2 strips. Power, video mode and the camera's settings are kept for each air unit (`fpvos_unit.h`), the others count for all, as there.
+The defaults are fpvOS's too: 25 mW, up to 40 MHz, Balanced; only strips are off here and 2 there. Power, video mode and the camera's settings are kept for each air unit (`fpvos_unit.h`), the others count for all, as there.
 Host tests only, neither the exchange with a second air unit nor these defaults have run on the goggles. An air unit without a `power` file gets 25 mW, **so choose more in "Air unit power" before a flight**.
 Left out: fixed levels of power (at the user's word), "Auto" as a bandwidth (it is the same as 40 MHz with kestrel-air), MCS 1, 2, 4, 7, 9 and 11 (the radio has no such rates; it takes the next lower one) and 10 (the same as no limit).
 
@@ -180,9 +180,11 @@ starts anew gets all of them again, also if it is back before the link counts as
 
 **Strips and Refresh Sync** (2026-12-28, from the n3 branch; [architecture.md](architecture.md)). **Tried on the bench only, not in flight**, with a P1 that kept overheating,
 so in runs of 20 to 45 s. Against a stand-in for DJI's library on a computer, 2, 3 and 4 strips come together right, also enlarged and with strips missing, and no decoder opens beside one that decodes.
-- "Strips" is 2, as in fpvOS. Live with 2 at 1080p 60, 720p 60 and 1408x1056 50, and with 3 at 1080p 60: no decoder errors, no tearing seen, no restart of the goggles. Delay at 1080p 60, median: 39.6 ms
+- **"Strips" is off by default and marked experimental**; fpvOS has 2. Live with 2 at 1080p 60, 720p 60 and 1408x1056 50, and with 3 at 1080p 60: no decoder errors, no tearing seen. Delay at 1080p 60, median: 39.6 ms
   whole, 34.1 with 2 (41 s), some 33 with 3 (62 s). 4 has not run. Some strips are dropped as a link starts, while the decoders open.
-- DJI's decoder driver has restarted the N3 when a decoder began beside one that already decoded. The order of things here avoids that, but the fault itself was not found.
+- DJI's decoder driver has restarted the N3 when a decoder began beside one that already decoded. The order of things here is meant to avoid that, but
+  **the Goggles 3 restarted too**, on 2026-12-28 with 2 strips on the bench: a kernel panic in that driver as the second strip's decoder opened, after 7 good starts. The cause was not found, and
+  it can also happen when the receiver starts again in flight, which would mean no picture until the goggles are back.
 - If a try does not end well (`strips_try` in the data directory outlasts it), the next start takes whole pictures until another number is chosen.
 - "Refresh Sync" is on, as in fpvOS, whose AUTO is LEAD for a screen like ours. It does something at 50 and 100 pictures a second only: the log says `lead: the camera is in step`.
   Live on 2026-12-28 with a P1 at 1408x1056 50: it locked, twice. It makes the delay steady rather than shorter: 42 to 44 ms from second to second, against 33 to 48

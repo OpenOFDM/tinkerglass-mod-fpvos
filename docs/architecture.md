@@ -242,7 +242,9 @@ the rows that neighbours share. From there on it is a picture like any other, en
 
 DJI's `vc_decoder` has panicked the kernel when a decoder began its first picture while another had already been decoding. So a run of the receiver feeds one kind of
 decoder only (`fpvos_strips_gate.h`): with strips chosen, whole pictures are held back for up to 5 s until strips come, all strip decoders open before the first of them
-decodes, and each decodes its first picture alone. Another number, or strips that stop coming, takes a new receiver. Before the first one opens, a note goes to
+decodes, and each decodes its first picture alone. That does not prevent every crash: on 2026-12-28 the driver panicked 2.8 ms after the second strip's decoder had opened, in
+`ReserveDecoder`, on a semaphore that was all zeros although the driver sets it up when it loads. What wiped it is not known, and the mod cannot mend it. So strips are off by default and
+marked experimental. Another number, or strips that stop coming, takes a new receiver. Before the first one opens, a note goes to
 flash (`strips_try`), and it is taken away after 300 pictures: should the goggles restart, the next session takes whole pictures. With strips off, no other decoder is even registered
 with DJI's library, and the air unit is asked for whole pictures if another receiver has left it at strips.
 
