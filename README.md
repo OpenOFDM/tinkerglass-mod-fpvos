@@ -28,15 +28,13 @@ A [tinkerglass](https://github.com/tinkerglass-org/tinkerglass) mod that receive
 
 ## What works
 
-| | |
-|---|---|
-| **Goggles** | DJI Goggles 3 (`zv902`), firmware `01.00.1600` |
-| **Air unit** | BETAFPV P1 with fpvOS. Others, such as the Caddx Ascent, are untested |
-| **Video** | Flown at up to 100 pictures a second (4:3 720p). The menu offers the modes your air unit has |
-| **Link** | 5 to 40 MHz wide (up to 20 unless you allow more), rate and width chosen by the signal, all four antennas |
-| **On screen** | The flight controller's OSD, and a reception HUD: antennas, channel, signal, goggles battery |
-| **Recording** | To the SD card, also by itself from arming to disarming |
-| **Settings** | Channel, video mode, air unit power, camera, bitrate and more, all from the goggles |
+- **Goggles:** DJI Goggles 3 (`zv902`), firmware `01.00.1600`
+- **Air unit:** BETAFPV P1 with fpvOS. Others, such as the Caddx Ascent, are untested
+- **Video:** Flown at up to 100 pictures a second (4:3 720p). The menu offers the modes your air unit has
+- **Link:** 5 to 40 MHz wide (up to 20 unless you allow more), rate and width chosen by the signal, all four antennas
+- **On screen:** The flight controller's OSD, and a reception HUD: antennas, channel, signal, goggles battery
+- **Recording:** To the SD card, also by itself from arming to disarming
+- **Settings:** Channel, video mode, air unit power, camera, bitrate and more, all from the goggles
 
 **Goggles N3:** not in the releases. There is an experimental port, which this build has never run on: [docs/n3.md](docs/n3.md).
 
@@ -78,7 +76,7 @@ kept for each air unit. What an air unit cannot do is left out.
 
 ### Pages
 
-| Page | |
+| Page | What it does |
 |---|---|
 | **Channels** | A fixed channel, **AUTO** (the quietest, chosen once) or **AUTO HOP** (the air unit changes channel as it needs) |
 | **Pair** | Choose this, then press the air unit's pairing button |
@@ -87,7 +85,7 @@ kept for each air unit. What an air unit cannot do is left out.
 
 ### Link
 
-| Option | Default | |
+| Option | Default | What it does |
 |---|---|---|
 | **Max bandwidth** | 20 MHz | The link starts at 5 MHz and widens up to this while the signal allows. Wider carries more video but reaches less far. 40 MHz needs a strong signal and still has short breaks |
 | **Max MCS** | No limit | The fastest rate the link may use. Lower reaches further with less video |
@@ -100,7 +98,7 @@ kept for each air unit. What an air unit cannot do is left out.
 
 ### Camera
 
-| Option | Default | |
+| Option | Default | What it does |
 |---|---|---|
 | **Max exposure** | No limit | Shorter is sharper in motion, and darker at dusk |
 | **Anti-flicker** | Off | Against stripes under lamps: 50 or 60 Hz, as your mains |
@@ -114,7 +112,7 @@ kept for each air unit. What an air unit cannot do is left out.
 
 ### Goggles
 
-| Option | Default | |
+| Option | Default | What it does |
 |---|---|---|
 | **Reception HUD** | Center | Center, Right, Left or Off. Green, amber and red say how much gets lost. It is in recordings too |
 | **HUD position, HUD size** | Top, Medium | Move it if it covers part of your flight controller's OSD |
