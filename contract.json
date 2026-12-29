@@ -52,6 +52,8 @@
     "hud_size_key": "hud_size",
     "tones_key": "tones",
     "ui_key": "hud_menu",
+    "arhome_prop": "dji.arhome_service",
+    "arhome_svc": "init.svc.dji_arhome",
     "pair_file": "pair",
     "recording_file": "recording",
     "rec_request_file": "rec_request",

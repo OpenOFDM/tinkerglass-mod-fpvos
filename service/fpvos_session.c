@@ -7,6 +7,7 @@
 #define _GNU_SOURCE
 #endif
 #include "fpvos_session.h"
+#include "fpvos_ui_settings.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -18,6 +19,9 @@
 #include <time.h>
 #ifdef __linux__
 #include <sys/prctl.h>
+#if defined(__ANDROID__)
+#include <sys/system_properties.h>
+#endif
 #endif
 
 #include "fpvos_view_internal.h"
@@ -488,6 +492,38 @@ static void pair_asked(int *pair) {
     if (c == '0' || c == '1') *pair = c == '1';
 }
 
+/* DJI's arhome service holds gfx1, the layer the fpvOS HUD draws on: with that HUD it is stopped for the session
+ * and started again after it. A supervisor that is killed leaves it stopped until a restart. */
+#if defined(__ANDROID__)
+static int g_arhome_stopped;
+
+static void arhome_pause(void) {
+    char line[64], v[PROP_VALUE_MAX] = "";
+    if (!fpvos_ui_wanted(fpvos_setting_text(TG_FPVOS_UI_KEY, line, sizeof line), TG_S2DSP_BOARD_N3)) return;
+    if (__system_property_get(TG_FPVOS_ARHOME_PROP, v) <= 0 || strcmp(v, "1")) return; /* not ours to start again */
+    if (__system_property_get(TG_FPVOS_ARHOME_SVC, v) <= 0 || strcmp(v, "running")) return;
+    if (__system_property_set(TG_FPVOS_ARHOME_PROP, "0") != 0) {
+        printf("session: cannot stop dji_arhome: no HUD\n");
+        return;
+    }
+    g_arhome_stopped = 1;
+    for (int i = 0; i < 50; i++) {
+        if (__system_property_get(TG_FPVOS_ARHOME_SVC, v) > 0 && !strcmp(v, "stopped")) return;
+        usleep(100000);
+    }
+    printf("session: dji_arhome did not stop: the HUD may be missing\n");
+}
+
+static void arhome_resume(void) {
+    if (!g_arhome_stopped) return;
+    if (__system_property_set(TG_FPVOS_ARHOME_PROP, "1") != 0) printf("session: cannot start dji_arhome: restart the goggles\n");
+    else g_arhome_stopped = 0;
+}
+#else
+static void arhome_pause(void) {}
+static void arhome_resume(void) {}
+#endif
+
 int cmd_session(int argc, char **argv) {
     int pair = argc > 2 && !strcmp(argv[2], "--pair");
     const char *why = NULL, *assets = getenv("TG_DATA_DIR");
@@ -514,6 +550,7 @@ int cmd_session(int argc, char **argv) {
     fpvos_session_policy policy = { 0 };
     const char *detail = name;
     int code = FPVOS_END_STOPPED, again = 1;
+    arhome_pause();
     ar8030_picture_mode mode, missing = { 0 }; /* missing: the air unit does not have it */
     while (again && !g_stop) {
         fpvos_session_status("amber", "Starting", detail, "Starting", -1);
@@ -545,6 +582,7 @@ int cmd_session(int argc, char **argv) {
         fpvos_session_log_cap();
     }
 
+    arhome_resume();
     (void)unlink(channel_file);
 
     /* A child that crashed or was killed left our firmware on the radio */

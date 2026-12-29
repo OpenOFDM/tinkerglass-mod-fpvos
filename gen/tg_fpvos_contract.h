@@ -51,6 +51,8 @@
 #define TG_FPVOS_HUD_SIZE_KEY "hud_size"
 #define TG_FPVOS_TONES_KEY "tones"
 #define TG_FPVOS_UI_KEY "hud_menu"
+#define TG_FPVOS_ARHOME_PROP "dji.arhome_service"
+#define TG_FPVOS_ARHOME_SVC "init.svc.dji_arhome"
 #define TG_FPVOS_PAIR_FILE "pair"
 #define TG_FPVOS_RECORDING_FILE "recording"
 #define TG_FPVOS_REC_REQUEST_FILE "rec_request"
