@@ -10,6 +10,8 @@
 #include "fpvos_early.h"
 #include "fpvos_wide.h"
 
+#define PI_D 3.14159265358979323846 /* (M_PI is not C11's) */
+
 #define WORD(a, took, b) ((uint32_t)(a) | (uint32_t)(took) << 12 | (uint32_t)(b) << 16)
 
 /* The header of a 40 MHz burst as four antennas have it: a channel each, one bit a tone, the carrier `off` (as a step) away from the one it was
@@ -28,8 +30,8 @@ static int head_carrier(int32_t off, double noise, int32_t *raw, int32_t *said_i
     for (int k = 0; k < 3; k++) for (int i = 0; i < N; i++) bit[k][i] = rnd() > 0 ? 1 : -1;
     for (int k = 0; k < 3; k++) {
         /* on the air the symbols turn by the true carrier; LEAD is that of the carrier the bridge had, and the combined rows have it taken off */
-        const double turn = 2.0 * M_PI * (double)((uint32_t)(step + off) * (uint32_t)k * s.symbol) / 4294967296.0;
-        const double lead = 2.0 * M_PI * (double)((uint32_t)step * (uint32_t)k * s.symbol) / 4294967296.0;
+        const double turn = 2.0 * PI_D * (double)((uint32_t)(step + off) * (uint32_t)k * s.symbol) / 4294967296.0;
+        const double lead = 2.0 * PI_D * (double)((uint32_t)step * (uint32_t)k * s.symbol) / 4294967296.0;
         for (int i = 0; i < N; i++) {
             double zr = 0, zi = 0;
             for (int a = 0; a < ANTS; a++) {
