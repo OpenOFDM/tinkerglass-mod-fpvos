@@ -191,10 +191,12 @@ static void rfic_hw_power_reset(void)
     S2_REG32(0x520000f8u) = 0u;
     S2_REG32(0x5200cc18u) = 0u;
     S2_REG32(0x5200cc38u) = 0u;
+#if !defined(S2_BOARD_N3) /* the N3's pads are set by rf_pins_apply() above: its start is left as it has run */
     /* Guarantee all 2.4/5.8 GHz FEM PAs & LNAs are strictly 0 BEFORE enabling RF GPIO pads! */
     S2_REG32(0x5200c810u) = 0u;
     S2_REG32(RF_GPIO_BANK1) = 0u;
     S2_REG32(RF_GPIO_BANK2) = 0u;
+#endif
     S2_REG32(0x5200c868u) = 0u;
     S2_REG32(0x5200c86cu) = 0u;
     S2_REG32(0x5200c870u) = 0u;

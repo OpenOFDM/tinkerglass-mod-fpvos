@@ -366,18 +366,26 @@ static uint32_t txdfe2_init(void)
     S2_REG32(TXDFETOP_MMIO + 0x14u) = 0x0fffffffu;
     S2_REG32(TXDFETOP_MMIO + 0x28u) = 0x0fffffffu;
     S2_REG32(TXDFETOP_MMIO + 0x3cu) = 0x0fffffffu;
+#if defined(S2_BOARD_N3) /* as it has run on the N3 */
+    S2_REG32(TXDFETOP_MMIO + 0x10u) = 0x0fffffffu;
+    S2_REG32(TXDFETOP_MMIO + 0x24u) = 0x0fffffffu;
+    S2_REG32(TXDFETOP_MMIO + 0x38u) = 0x0fffffffu;
+#else
     S2_REG32(TXDFETOP_MMIO + 0x10u) = 0u;
     S2_REG32(TXDFETOP_MMIO + 0x24u) = 0u;
     S2_REG32(TXDFETOP_MMIO + 0x38u) = 0u;
+#endif
 
     for (uint32_t s = 0u; s < TXDFE_RING_SLOTS; s++) {
         for (uint32_t i = 0u; i < TXDFE_DESC_WORDS; i++) g_txdfe_cfg_ring[s][i] = 0u;
         for (uint32_t i = 0u; i < TXDFE_STS_WORDS; i++)  g_txdfe_sts_ring[s][i] = 0u;
     }
 
+#if !defined(S2_BOARD_N3)
     /* Zero DPD (+0x0500) and TX FIR (+0x2900) tables cleanly */
     for (uint32_t off = 0x0500u; off < 0x0700u; off += 4u) S2_REG32(TXDFE2_MMIO + off) = 0u;
     for (uint32_t off = 0x2900u; off < 0x2a00u; off += 4u) S2_REG32(TXDFE2_MMIO + off) = 0u;
+#endif
 
     uint32_t cfg_global = (uint32_t)(uintptr_t)g_txdfe_cfg_ring + DTCM_TO_GLOBAL;
     uint32_t sts_global = (uint32_t)(uintptr_t)g_txdfe_sts_ring + DTCM_TO_GLOBAL;
