@@ -139,15 +139,39 @@ void fpvos_session_status(const char *tone, const char *value, const char *detai
     status_write(1, tone, value, detail, shortv, level);
 }
 
+/* fpvos.log to fpvos.log.1 */
+static void log_copy(void) {
+    char path[320], old[324], buf[4096];
+    if (fpvos_run_file(path, sizeof path, TG_FPVOS_LOG_FILE) != 0) return;
+    snprintf(old, sizeof old, "%s.1", path);
+    const int in = open(path, O_RDONLY | O_CLOEXEC);
+    const int out = in < 0 ? -1 : open(old, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    ssize_t n;
+    while (out >= 0 && (n = read(in, buf, sizeof buf)) > 0)
+        if (write(out, buf, (size_t)n) != n) break;
+    if (out >= 0) close(out);
+    if (in >= 0) close(in);
+}
+
 void fpvos_session_log_cap(void) {
     struct stat st;
-    if (g_status_on && fstat(STDOUT_FILENO, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > TG_FPVOS_LOG_MAX_BYTES)
+    if (g_status_on && fstat(STDOUT_FILENO, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > TG_FPVOS_LOG_MAX_BYTES) {
+        log_copy(); /* a copy, not a rename: the other processes of the session keep this file open */
         if (ftruncate(STDOUT_FILENO, 0) != 0) return; /* it goes on growing; the next round tries again */
+    }
 }
 
 static void log_open(void) {
     char path[320];
     if (fpvos_run_file(path, sizeof path, TG_FPVOS_LOG_FILE) != 0) return;
+    /* The last session's log is kept, with its own older part: a fault is often looked at after a restart. With the
+     * two of this session that is four files of TG_FPVOS_LOG_MAX_BYTES at most. */
+    char old[336], prev[336];
+    snprintf(prev, sizeof prev, "%s.prev", path);
+    (void)rename(path, prev);
+    snprintf(old, sizeof old, "%s.1", path);
+    snprintf(prev, sizeof prev, "%s.prev.1", path);
+    if (rename(old, prev) != 0) (void)unlink(prev);
     const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, 0644);
     if (fd < 0) return;
     (void)dup2(fd, STDOUT_FILENO);
