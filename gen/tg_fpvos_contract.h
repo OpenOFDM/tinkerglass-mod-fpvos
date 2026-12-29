@@ -48,6 +48,7 @@
 #define TG_FPVOS_HUD_SIDE_KEY "hud_side"
 #define TG_FPVOS_HUD_VPOS_KEY "hud_vpos"
 #define TG_FPVOS_HUD_SIZE_KEY "hud_size"
+#define TG_FPVOS_TONES_KEY "tones"
 #define TG_FPVOS_HUD_BATTERY_LINE "hud_battery=1"
 #define TG_FPVOS_ANALOG_LOCK "service.lock"
 #define TG_FPVOS_OPEN_OFDM_LOCK "open_ofdm/view.lock"

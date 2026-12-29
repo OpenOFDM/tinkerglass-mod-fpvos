@@ -15,6 +15,7 @@ TG_MOD("fpvos");
 
 __attribute__((visibility("default"))) int tg_mod_init(const tg_host *host) {
     if (TG_OSD_UI_ENABLED) { /* by contract.json, for each goggles */
+        beep_start(host);
         osd_feed_start(host);
         clip_poll_start(host);
     }

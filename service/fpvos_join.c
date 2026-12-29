@@ -32,6 +32,7 @@
 #include "fpvos_channels.h"
 #include "fpvos_hop.h"
 #include "fpvos_l1c_lite.h"
+#include "fpvos_beep.h"
 #include "fpvos_rec.h"
 #include "fpvos_reply_loop.h"
 #include "fpvos_rate.h"
@@ -104,6 +105,7 @@ typedef struct {
     fpvos_rx        *rx_bind;       /* lock phase only: 2.5 MHz bind-mode probe on the same slots */
     fpvos_video_out *vout;
     fpvos_osd_link   osd;
+    fpvos_batt_tone  batt;          /* join_on_osd()'s */
     /* Pictures go to the hardware decoder from their own thread: it blocks for as long as the decoder is
      * busy, about 50 ms for each damaged picture. A dropped picture damages those after it, so one drop can
      * go on for many seconds: when the queue is full it is emptied, and pictures go on with a new keyframe. */
@@ -372,7 +374,12 @@ static void join_on_damage(void *ctx) {
     join_key(c, now);
 }
 
-static void join_on_osd(const ar8030_osd_screen *s, void *ctx) { fpvos_osd_link_screen(&((join_ctx *)ctx)->osd, s); }
+static void join_on_osd(const ar8030_osd_screen *s, void *ctx) {
+    join_ctx *c = (join_ctx *)ctx;
+    fpvos_osd_link_screen(&c->osd, s);
+    const int tone = c->session ? fpvos_batt_step(&c->batt, fpvos_osd_batt(s), join_now_us()) : FPVOS_TONE_NONE;
+    if (tone) (void)fpvos_osd_link_tone(&c->osd, tone);
+}
 
 /* au_mu held. `strip`: 1 on, 0 for a whole picture; `parts`: how many make a picture. 1: queued, 0: not, -1: the queue was full: all but the one
  * being decoded are gone, until a keyframe */
@@ -667,6 +674,7 @@ static void join_on_mac(const open8030_mac_packet *pkt, void *ctx) {
     }
     if (what) join_use_air(c, l.air);
     if (what == 2) join_pair_save(c, &l);
+    if (what == 2 && c->session && c->pairing && l.links == 1u) (void)fpvos_osd_link_tone(&c->osd, FPVOS_TONE_PAIRED);
     if (l.foreign && !c->refused) {
         c->refused = 1;
         printf("join: the air unit is paired to another ground than %02x%02x%02x%02x\n",

@@ -49,6 +49,7 @@
     "hud_side_key": "hud_side",
     "hud_vpos_key": "hud_vpos",
     "hud_size_key": "hud_size",
+    "tones_key": "tones",
     "hud_battery_line": "hud_battery=1",
     "analog_lock": "service.lock",
     "open_ofdm_lock": "open_ofdm/view.lock",

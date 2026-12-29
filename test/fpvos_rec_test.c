@@ -26,11 +26,25 @@ static int64_t g_now = 1000000;
 
 static void *m_get(void) { return &g_state; }
 static int m_state(void *m) { (void)m; return g_state; }
-static int m_start(void *m) { (void)m; g_starts++; if (g_fail) return -1; g_state = RECORDING; return 0; }
+static int g_dead;                              /* it says yes to a start, and does nothing */
+static int m_start(void *m) { (void)m; g_starts++; if (g_fail) return -1; if (!g_dead) g_state = RECORDING; return 0; }
 static int m_stop(void *m) { (void)m; g_stops++; g_state = IDLE; return 0; }
 static int m_setting(int item, int *v) { g_item = item; if (g_there) *v = g_value; return 0x100 | g_there; } /* a bool: only bit 0 counts */
 static void m_key(void *self, _Bool l, unsigned char by) { (void)self; (void)l; (void)by; g_stock++; }
 int stock_osd_in_session(void) { return g_on; }
+static char g_heard[64];                        /* the tones: + begins, - ends, ! failed */
+void beep_play(int tone) {
+    const size_t n = strlen(g_heard);
+    assert(tone >= FPVOS_TONE_REC_START && tone <= FPVOS_TONE_REC_FAIL && n + 1 < sizeof g_heard);
+    g_heard[n] = "+-!"[tone - FPVOS_TONE_REC_START];
+    g_heard[n + 1] = 0;
+}
+static int heard(const char *want) {
+    const int ok = !strcmp(g_heard, want);
+    if (!ok) printf("tones: %s, wanted %s\n", g_heard, want);
+    g_heard[0] = 0;
+    return ok;
+}
 static int g_source_is = 1, g_warned, g_running, g_times;       /* g_times: starts and stops told to rec_times.c */
 static int m_source(int *type) { *type = g_source_is; return 0; }
 void rec_times_start(const tg_host *host, int (*s)(void)) { (void)host; assert(s); }
@@ -91,6 +105,8 @@ int main(void) {
     told(FPVOS_ARMED_NO, 5000);
     assert(counts(0, 1) && g_state == IDLE);
 
+    assert(heard("+-"));
+
     /* ended by hand in flight: it stays ended; started by hand before: that one goes on, and ends with the flight */
     told(FPVOS_ARMED_YES, 1000);
     key(BY_QUICK_BAR, 0);
@@ -149,6 +165,10 @@ int main(void) {
     g_fail = 1;
     told(FPVOS_ARMED_YES, 60000);
     assert(g_starts == TRIES && g_state == IDLE);
+    g_heard[0] = 0;
+    told(FPVOS_ARMED_NO, 1000);
+    told(FPVOS_ARMED_YES, 60000);
+    assert(heard("!"));                         /* once, not for every try */
     g_fail = 0;
     (void)counts(0, 0);
     told(FPVOS_ARMED_NO, 1000);
@@ -181,6 +201,41 @@ int main(void) {
         rounds(500);
     }
     assert(g_times == 4 && g_warned == 2 && !g_running);
+
+    /* tones: by what the recorder does */
+    g_heard[0] = 0;
+    g_fail = 1;
+    key(BY_QUICK_BAR, 0);
+    rounds(10000);
+    assert(heard("!"));                         /* refused: said at once, and once */
+    g_fail = 0;
+    g_dead = 1;
+    key(BY_QUICK_BAR, 0);
+    rounds(4000);
+    assert(heard(""));
+    rounds(10000);
+    assert(heard("!"));                         /* it never ran */
+    g_dead = 0;
+    g_running = 0;                              /* rec_times.c copes with one that nobody stopped */
+    key(BY_QUICK_BAR, 0);
+    rounds(20000);
+    assert(heard("+"));
+    g_state = IDLE;                             /* the card is full */
+    rounds(1000);
+    assert(heard("!"));
+    g_running = 0;
+    key(BY_QUICK_BAR, 0);
+    rounds(1000);
+    g_on = 0;                                   /* the session's end stops it */
+    rounds(1000);
+    assert(heard("+-") && g_state == IDLE);
+    g_state = RECORDING;                        /* DJI's own afterwards: not ours to tell */
+    rounds(1000);
+    g_on = 1;                                   /* even if a session begins now */
+    rounds(1000);
+    g_state = IDLE;
+    rounds(1000);
+    assert(heard(""));
     printf("fpvos_rec_test: ok\n");
     return 0;
 }

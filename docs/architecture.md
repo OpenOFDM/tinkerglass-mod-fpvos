@@ -85,6 +85,10 @@ not leave our firmware on the radio. `join` has a child of its own, the video de
   disarmed" off nothing starts or ends by itself. DJI's other setting, which of the two records, is not looked at: here only the goggles can.
   DJI's "Camera View Recording" has to be on: only then does the recorder take the panel's picture instead of the O4 video, of which there is none
   (it is written to the log if not; we do not change it).
+- **Tones** (`beep.c`, `fpvos_beep.h`), from the n3 branch, on DJI's buzzer through its own `BuzzerManager`. One as the recorder really begins to record, two
+  as it ends, three if it does not come within 5 s or ends without our asking (`record.c`). A long one when an air unit was paired, and one or three when the
+  flight controller's OSD says that the battery is low or critical: "LOW BATTERY" and "LAND NOW" are Betaflight's words, the blinking voltage does for others. A
+  blinking warning counts as one until it has been gone for 10 s. The goggles' battery is left to DJI's UI. "Tones" turns all off.
 - **A recording's times** (`rec_times.c`, `movtime.c`). The recorder takes every second refresh of the panel: 50 pictures a second at 100 Hz, 45 when
   the panel follows a camera of 90. Its muxer puts each on a grid of 48, 50 or 60 a second (the last O4 stream's), by its gap to the one before, at least
   one slot on. A late one counts a slot more and nothing makes up for it, so a file plays too slow, or too fast on a grid finer than the frames, and

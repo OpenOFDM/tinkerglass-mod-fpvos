@@ -37,6 +37,10 @@ void record_armed(int armed);
 int  record_runs(void);
 void record_step(int on);
 
+/* beep.c: DJI's buzzer. play(): an FPVOS_TONE_* (fpvos_beep.h), from any thread; does not wait */
+void beep_start(const tg_host *host);
+void beep_play(int tone);
+
 /* clip_poll.c: DJI's question for the last background clip, answered from memory during a session */
 void clip_poll_start(const tg_host *host);
 

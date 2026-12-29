@@ -41,6 +41,8 @@ Not tried yet:
 6. Record: the REC sign, a file on the card, and that it is closed when the session ends. And by itself (`recording: armed` in tinkerglass's log):
    from arming to disarming, two files with a loss of the link of more than 6 s in between, none with DJI's setting off.
    And that it lasts as long as it took ("A recording's times" below).
+   The tones (2026-12-29, host tests only): one as it starts, two as it ends, three without a card. **Listen whether DJI's UI beeps for a recording too**: it has a
+   sound for it, and we do not know if it plays it during a session.
 7. The row next to OPENOFDM.
 8. Air unit power and Low power while disarmed: that the air unit takes them, the message, and arming, when its signal gets up to
    9 dB stronger at once. The P1 cannot pretend to be armed: it takes its flight controller, props off.

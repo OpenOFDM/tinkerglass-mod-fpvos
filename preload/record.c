@@ -16,6 +16,7 @@
 #include <stdint.h>
 #include <time.h>
 
+#include "fpvos_beep.h"
 #include "fpvos_rec.h"
 #include "fpvos_sym.h"
 #include "osd.h"
@@ -23,6 +24,7 @@
 
 enum { BY_QUICK_BAR = 1, BY_MOTOR_UP = 5, BY_MOTOR_OFF = 6, BY_SESSION_END = 100, BY_LINK_LOST }; /* DJI's: TRIGGER_BY_*, 4 is the RC */
 enum { SET_MOTOR_UP = 5 };              /* enum_us_type_kv_t: wm169_record_on_motor_up and the like, one for each kind of aircraft */
+#define START_MS 5000                   /* one that was started and does not run by then has failed */
 #define TRIES 20                        /* rounds, 5 s: one that is still being closed comes first */
 enum { IDLE = 1, STARTING, RECORDING, STOPPING };       /* media_rec_record_status_e */
 
@@ -33,9 +35,18 @@ static int (*g_source)(int *type);             /* what the recorder takes: 0 the
 static volatile int g_ours;     /* started during the session */
 static int g_armed = FPVOS_ARMED_LOST;  /* atomic, and */
 static int64_t g_armed_ms;              /* when that came */
+static int g_ending;                    /* atomic: we asked for its end */
+static int64_t g_due_ms;                /* atomic: it has to run by then, 0: it does, or none was started */
 
 static int state(void) { return R.get ? R.state(R.get()) : IDLE; }
 int record_runs(void) { const int s = state(); return s == STARTING || s == RECORDING; }
+
+static int64_t mono_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
 
 static int go(int want, int by)
 {
@@ -43,7 +54,10 @@ static int go(int want, int by)
     if (s == STOPPING) return -1;
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
+    __atomic_store_n(&g_ending, !want, __ATOMIC_RELEASE);  /* before the stop: tone_step() may see its end at once */
     const int r = want ? R.start(R.get()) : R.stop(R.get());
+    if (r) __atomic_store_n(&g_ending, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_due_ms, r == 0 && want ? mono_ms() + START_MS : 0, __ATOMIC_RELEASE);
     if (r == 0) g_ours = want;
     if (r == 0 && want) rec_times_began((int64_t)t.tv_sec * 1000000000 + t.tv_nsec);
     else if (r == 0) rec_times_stopped();
@@ -54,7 +68,7 @@ static int go(int want, int by)
 static int record_press(int trigger, int long_press)
 {
     if (!R.get || !stock_osd_in_session()) return 0;
-    if (!long_press && trigger != BY_MOTOR_UP && trigger != BY_MOTOR_OFF) go(!record_runs(), trigger);
+    if (!long_press && trigger != BY_MOTOR_UP && trigger != BY_MOTOR_OFF && go(!record_runs(), trigger) != 0) beep_play(FPVOS_TONE_REC_FAIL);
     return 1;
 }
 
@@ -90,13 +104,6 @@ __attribute__((visibility("default"))) void DuQuickBarRecordCaptureItem_onTap(vo
     else if (real) real(self, sender);
 }
 
-static int64_t mono_ms(void)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-
 void record_armed(int armed)
 {
     __atomic_store_n(&g_armed_ms, mono_ms(), __ATOMIC_RELAXED);
@@ -124,7 +131,30 @@ static void armed_step(int on)
         tries = 0;
     }
     if (want < 0) return;
-    if (want == record_runs() || (!want && state() == STOPPING) || go(want, by) == 0 || ++tries >= TRIES) want = -1;
+    if (want == record_runs() || (!want && state() == STOPPING) || go(want, by) == 0) want = -1;
+    else if (++tries >= TRIES) {
+        want = -1;
+        beep_play(FPVOS_TONE_REC_FAIL);
+    }
+}
+
+/* By what the recorder does, not by what it was asked: the pilot hears that it runs, that it ended, and if that was not our doing */
+static void tone_step(int on)
+{
+    static int was, told;
+    const int s = state(), is = s == RECORDING;
+    const int64_t due = __atomic_load_n(&g_due_ms, __ATOMIC_ACQUIRE);
+    if (is && !was && on) {
+        told = 1;
+        beep_play(FPVOS_TONE_REC_START);
+    } else if (!is && told) {
+        told = 0;
+        beep_play(__atomic_load_n(&g_ending, __ATOMIC_ACQUIRE) ? FPVOS_TONE_REC_STOP : FPVOS_TONE_REC_FAIL);
+    } else if (!is && due && mono_ms() > due) {
+        beep_play(FPVOS_TONE_REC_FAIL);
+    }
+    if (due && (is || mono_ms() > due)) __atomic_store_n(&g_due_ms, 0, __ATOMIC_RELEASE);
+    was = is;
 }
 
 /* DJI's "Camera View Recording" decides it. Off, there is no O4 video to record during a session, and no file (seen with the
@@ -142,7 +172,10 @@ static void source_step(void)
 void record_step(int on)
 {
     source_step();
-    if (R.get) armed_step(on);
+    if (R.get) {
+        armed_step(on);
+        tone_step(on);
+    }
     if (on || !R.get || !g_ours) return;
     if (!record_runs() || go(0, BY_SESSION_END) == 0) g_ours = 0;     /* else again next round */
 }

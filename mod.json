@@ -40,6 +40,7 @@
     "has the air unit take its pictures in step with the goggles' screen, without changing the screen's timing; it stops when the link ends",
     "moves a linked air unit to the channel that is chosen, or has it change channels by itself",
     "keeps the goggles awake during a session",
+    "beeps on the goggles' buzzer, through DJI's own player, for recordings, pairing and the aircraft's battery during a session",
     "decodes Open8030 MAC/link traffic and displays fpvOS video on the goggles' video plane",
     "keeps the power, the video mode and the camera's settings for each air unit, and puts them on the settings page when that one links",
     "adds an fpvOS page with a channel list, pairing and settings to the tinkerglass console and a live status row on Home"
@@ -59,6 +60,7 @@
       "src": [
         "preload/fpvos_preload.c",
         "preload/aircraft.c",
+        "preload/beep.c",
         "preload/clip_poll.c",
         "preload/guard.c",
         "preload/osd_feed.c",
@@ -325,6 +327,13 @@
       "options": ["Small", "Medium", "Large", "Extra large"],
       "live": true,
       "help": "The reception HUD's size."
+    },
+    "tones": {
+      "type": "bool",
+      "label": "Tones",
+      "default": true,
+      "live": true,
+      "help": "The goggles beep during a session: once when a recording starts, twice when it ends, three times when it fails or stops by itself, a long one when an air unit was paired, and when the flight controller's OSD says that the aircraft's battery is low (once) or critical (three times). The goggles' own battery warning is DJI's and stays."
     }
   },
   "menu": [
