@@ -178,6 +178,12 @@ Seen in the log of 2026-12-28: a P1 names itself and gets its list of power (25,
 and not again after two restarts of the receiver. Reported to work, without a log of it: Saturation at 10, 720p 60, Rotate, the channel move as it was then. An air unit that
 starts anew gets all of them again, also if it is back before the link counts as gone (that case in the host test only). Open: Max MCS and the profiles in flight; any other air unit, so also the GT Pro's 1 to 4 W.
 
+**The video starts anew without the receiver** (2026-12-29, from the n3 branch; [architecture.md](architecture.md), "Video decoder"). **Not run on the goggles.** Another video mode or number of strips, and a decoder
+that fails, no longer take the radio and the link down. Host test (`fpvos_video_out_test.c`, with `duml_stub.c` in place of DJI's library): other sizes, 2 to 4 strips, a decoder that crashes, 12 times in
+a row; the last picture stays, and there are never decoders in two processes. The n3 branch's author measured 92 to 105 ms for a new decoder on the N3 with a test program. DJI's library on the Goggles 3 (01.00.1600) has the calls for passing buffers, with the same arguments.
+To check on the bench: change the video mode, then strips off to 2 and back only if a restart of the goggles does not matter; the log should say `join: video: ...: starting anew` and `video_out: the decoder's program anew`, with
+no new start of the radio. Compare `decoder` in the latency line with before: every picture now passes through one more process.
+
 **OSD frozen or missing** (2026-12-29, from the n3 branch, host test only). The length of the air unit's MSP messages counts the type byte, so the parser took one byte too many of each. That put a 0 into every screen
 cut over two messages (more than 172 bytes), whose checksum then failed: the last good screen stayed, or none came.
 
@@ -187,8 +193,8 @@ so in runs of 20 to 45 s. Against a stand-in for DJI's library on a computer, 2,
   whole, 34.1 with 2 (41 s), some 33 with 3 (62 s). 4 has not run. Some strips are dropped as a link starts, while the decoders open.
 - DJI's decoder driver has restarted the N3 when a decoder began beside one that already decoded. The order of things here is meant to avoid that, but
   **the Goggles 3 restarted too**, on 2026-12-28 with 2 strips on the bench: a kernel panic in that driver as the second strip's decoder opened, after 7 good starts. The cause was not found, and
-  it can also happen when the receiver starts again in flight, which would mean no picture until the goggles are back.
-- If a try does not end well (`strips_try` in the data directory outlasts it), the next start takes whole pictures until another number is chosen.
+  it can also happen when the video starts anew in flight, which would mean no picture until the goggles are back.
+- If a try does not end well (`strips_try` in the data directory outlasts it), the next one takes whole pictures until another number is chosen.
 - "Refresh Sync" is on, as in fpvOS, whose AUTO is LEAD for a screen like ours. It does something at 50 and 100 pictures a second only: the log says `lead: the camera is in step`.
   Live on 2026-12-28 with a P1 at 1408x1056 50: it locked, twice. It makes the delay steady rather than shorter: 42 to 44 ms from second to second, against 33 to 48
   while the camera drifted past the refreshes. `panel` stays at some 6 ms, because the radio's delay varies by nearly a refresh from picture to picture; 5 to 8 % of the pictures still came one refresh late.

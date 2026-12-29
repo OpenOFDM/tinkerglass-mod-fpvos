@@ -106,7 +106,11 @@ typedef struct {
      * go on for many seconds: when the queue is full it is emptied, and pictures go on with a new keyframe. */
     struct { uint8_t *data; size_t len, cap; uint64_t pts; uint8_t strip, overlap; } auq[JOIN_AUQ * FPVOS_STRIPS_MAX]; /* strip: 1 on, 0: a whole picture */
     uint32_t         auq_head, auq_tail, au_drops, au_errs;
-    int              au_done;
+    int              au_run, au_busy; /* its thread is there; under au_mu: that has one in hand */
+    int              au_done;       /* under au_mu. 1: no more, 2: the thread may end */
+    int              again;         /* __atomic, set under au_mu: the video starts anew (join_video_again()), nothing is fed. 2: the decode thread's turn */
+    int              again_end;     /* how the session is to do it if that fails */
+    fpvos_faults     faults;        /* of the decoder */
     uint64_t         au_wait_key;   /* waiting for that keyframe since (0: not waiting) */
     fpvos_latency    lat;           /* under au_mu */
     uint32_t         auq_most;      /* under au_mu: pictures waiting for the decoder at most, since the last status line */
@@ -250,6 +254,8 @@ typedef struct {
     uint8_t          unit_air[4];   /* this one's */
     pid_t            unit_writer;   /* the settings page is being changed to that, 0: it is not */
     int              mode_other;    /* its video mode is another than the one it was started with */
+    int              no_mode;       /* the air unit does not have the one that is set: whatever comes */
+    int              mode_anew;     /* the video has started anew since join_mode() ran; 2: and the air unit was told its mode */
     fpvos_air_set    set;
     /* pictures in strips, and the camera held to the screen */
     int              strips;        /* chosen for this run, 1: whole pictures */
@@ -392,7 +398,7 @@ static void join_on_au(const uint8_t *annexb, size_t len, int is_keyframe, void 
     __atomic_store_n(&c->last_video_us, now, __ATOMIC_RELAXED);
     __atomic_store_n(&c->strips_seen, 1, __ATOMIC_RELAXED);
     if (is_keyframe) join_whole_again(c, now);
-    if (!c->vout) return;
+    if (!c->vout || __atomic_load_n(&c->again, __ATOMIC_ACQUIRE)) return;
     const ar8030_picture_mode mode = fpvos_rx_picture_mode(c->rx);
     pthread_mutex_lock(&c->au_mu);
     if (mode.width) c->mode_seen = mode;
@@ -405,7 +411,7 @@ static void join_on_au(const uint8_t *annexb, size_t len, int is_keyframe, void 
     if (gate == FPVOS_GATE_ANEW) __atomic_store_n(&c->gate_anew, 1, __ATOMIC_RELAXED);
     if (gate != FPVOS_GATE_FEED) return;
     if (before == FPVOS_GATE_NONE && c->strips_use > 1) {
-        printf("join: strips: %s: whole pictures until the next start\n", wanted ? "none came" : "the air unit does not have them");
+        printf("join: strips: %s: whole pictures until the video starts anew\n", wanted ? "none came" : "the air unit does not have them");
         if (!is_keyframe) join_on_damage(c); /* a keyframe, please */
     }
     pthread_mutex_lock(&c->au_mu);
@@ -433,7 +439,7 @@ static void join_on_strip(const ar8030_strip *s, const uint8_t *annexb, size_t l
     pthread_mutex_lock(&c->au_mu);
     if (mode.width) c->mode_seen = mode;
     pthread_mutex_unlock(&c->au_mu);
-    if (!c->vout || c->strips_use < 2 || s->index >= c->strips_use || mode.width != c->mode.width || mode.height != c->mode.height) return;
+    if (!c->vout || __atomic_load_n(&c->again, __ATOMIC_ACQUIRE) || c->strips_use < 2 || s->index >= c->strips_use || mode.width != c->mode.width || mode.height != c->mode.height) return;
     if (was != c->strips_use) {
         if (s->last && s->index + 1 == c->strips_use) join_on_damage(c); /* a keyframe, please: the decoders start with the next pictures */
         return;
@@ -456,12 +462,43 @@ static void join_on_strip(const ar8030_strip *s, const uint8_t *annexb, size_t l
     if (queued < 0 || (s->last && !fpvos_video_strips_joined(c->vout))) join_on_damage(c); /* the decoders start at one, and need one after a drop */
 }
 
+/* The decode thread's part of join_video_again(): nothing is being decoded by us any more. If it cannot be done here, the session starts the receiver
+ * again. */
+static void join_video_apply(join_ctx *c) {
+    const ar8030_picture_mode m = c->mode; /* not written while `again` is set */
+    if (fpvos_video_again(c->vout, FPVOS_CODEC_HEVC, m.width ? (int)m.width : 1920, m.width ? (int)m.height : 1080, c->strips_use) != 0) {
+        printf("join: video: it cannot start anew by itself: the receiver does\n");
+        c->end = c->again_end;
+        g_stop = 1;
+        return; /* `again` stays: nothing more is fed */
+    }
+    if (!c->free_panel && fpvos_video_follow(c->vout, m.width ? fpvos_video_fps(&m) : 0u) != 0 && m.width)
+        printf("join: the panel cannot be locked to %u pictures a second\n", fpvos_video_fps(&m));
+    pthread_mutex_lock(&c->au_mu);
+    c->auq_tail = c->auq_head;
+    c->au_wait_key = join_now_us(); /* the decoder begins with a keyframe */
+    __atomic_store_n(&c->again, 0, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&c->au_mu);
+    join_on_damage(c);
+}
+
+/* It stays until the video is closed: the decoders' program ends with the thread that started it (video_dec.h) */
 static void *join_au_worker(void *arg) {
     join_ctx *c = (join_ctx *)arg;
     pthread_mutex_lock(&c->au_mu);
     for (;;) {
-        while (c->auq_head == c->auq_tail && !c->au_done) pthread_cond_wait(&c->au_cv, &c->au_mu);
+        while ((c->again || c->auq_head == c->auq_tail) && c->again != 2 && !c->au_done) pthread_cond_wait(&c->au_cv, &c->au_mu);
         if (c->au_done) break;
+        c->au_busy = 1;
+        if (c->again == 2) {
+            __atomic_store_n(&c->again, 1, __ATOMIC_RELAXED);
+            pthread_mutex_unlock(&c->au_mu);
+            join_video_apply(c);
+            pthread_mutex_lock(&c->au_mu);
+            c->au_busy = 0;
+            pthread_cond_broadcast(&c->au_cv);
+            continue;
+        }
         uint32_t i = c->auq_tail % (sizeof c->auq / sizeof c->auq[0]); /* stays ours until auq_tail moves */
         pthread_mutex_unlock(&c->au_mu);
         if (c->auq[i].strip && !c->strips_try) { /* before any decoder opens */
@@ -477,7 +514,10 @@ static void *join_au_worker(void *arg) {
         pthread_mutex_lock(&c->au_mu);
         if (r != 0) c->au_errs++;
         c->auq_tail++;
+        c->au_busy = 0;
+        pthread_cond_broadcast(&c->au_cv);
     }
+    while (c->au_done < 2) pthread_cond_wait(&c->au_cv, &c->au_mu);
     pthread_mutex_unlock(&c->au_mu);
     return NULL;
 }
@@ -947,8 +987,74 @@ static void join_air_set(join_ctx *c, int linked) {
     printf("join: air unit: setting %s to %d\n", k_fpvos_set[id].key, (int)want[id]);
 }
 
+/* The video starts anew with the settings as they are now: the decoders end and others open, and the last picture stays meanwhile. The radio, the link
+ * and the screen go on. The control thread's. end: for the session, if only a new receiver can do it. */
+static void join_video_again(join_ctx *c, const char *why, int end, int told) {
+    if (__atomic_load_n(&c->again, __ATOMIC_ACQUIRE) || g_stop) return;
+    printf("join: video: %s: starting anew\n", why);
+    int idle = 0;
+    if (c->au_run) {
+        struct timespec dl;
+        clock_gettime(CLOCK_REALTIME, &dl);
+        dl.tv_sec++;
+        pthread_mutex_lock(&c->au_mu);
+        __atomic_store_n(&c->again, 1, __ATOMIC_RELEASE); /* it takes no other picture from now on */
+        while (c->au_busy && pthread_cond_timedwait(&c->au_cv, &c->au_mu, &dl) == 0) { }
+        idle = !c->au_busy;
+        pthread_mutex_unlock(&c->au_mu);
+    }
+    if (!idle) { /* as it was before the decoders had a program of their own */
+        c->end = end;
+        g_stop = 1;
+        return;
+    }
+    if (c->strips_bad) fpvos_strips_try(c->strips); /* the note stays, for this start too */
+    else if (c->strips_try == 1) fpvos_strips_try(0);
+    ar8030_picture_mode set = c->mode_set;
+    if (c->session) c->mode_rate = fpvos_setting_video(&set);
+    if (memcmp(&set, &c->mode_set, sizeof set) != 0) c->no_mode = 0;
+    const int strips = c->session ? fpvos_setting_strips() : c->strips;
+    const int tried = c->session && fpvos_strips_tried(strips);
+    pthread_mutex_lock(&c->rx_mu); /* no callback runs */
+    c->strips_try = c->strips_bad = 0;
+    c->mode_set = set;
+    c->mode_other = c->mode_step = 0;
+    if (c->no_mode) memset(&c->mode, 0, sizeof c->mode);
+    else if (c->session) c->mode = set;
+    c->strips = strips;
+    c->strips_use = c->mode.width && !tried ? strips : 1;
+    c->strips_step = 0;
+    c->strips_asked_us = 0u;
+    memset(&c->gate, 0, sizeof c->gate);
+    __atomic_store_n(&c->gate_anew, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&c->strips_seen, 0, __ATOMIC_RELAXED);
+    c->mode_anew = told ? 2 : 1;
+    c->again_end = end;
+    pthread_mutex_lock(&c->au_mu);
+    memset(&c->mode_seen, 0, sizeof c->mode_seen);
+    __atomic_store_n(&c->again, 2, __ATOMIC_RELEASE);
+    pthread_cond_broadcast(&c->au_cv);
+    pthread_mutex_unlock(&c->au_mu);
+    pthread_mutex_unlock(&c->rx_mu);
+    printf("join: video: now %ux%u at %u (0: as it comes), strips %d%s\n", c->mode.width, c->mode.height, c->mode.fps, c->strips_use,
+           tried ? " (more did not end well before)" : "");
+}
+
+/* Once a second, in flight too: the decoders' program has ended, or the decoder did not start. Once more, but not for ever. */
+static void join_video_fault(join_ctx *c) {
+    if (!c->vout || g_stop || __atomic_load_n(&c->again, __ATOMIC_ACQUIRE) || !fpvos_video_decoder_failed(c->vout)) return;
+    if (c->strips_use > 1 && c->strips_try != 2) c->strips_bad = 1; /* whole pictures then */
+    if (fpvos_fault_again(&c->faults, join_now_us())) {
+        join_video_again(c, "the decoder has failed", FPVOS_END_DECODER, 0);
+        return;
+    }
+    printf("join: video: the decoder has failed %d times\n", c->faults.n);
+    c->end = FPVOS_END_DECODER;
+    g_stop = 1;
+}
+
 /* Once a second, linked: the air unit is told in how many strips to send a picture until it does, whole ones too: another receiver may have asked
- * for strips. The decoders are set up for one number of them, so another one takes a new receiver, not in flight. */
+ * for strips. The decoders are set up for one number of them, so for another one the video starts anew, not in flight. */
 static void join_strips(join_ctx *c, int linked, uint64_t now) {
     pthread_mutex_lock(&c->rx_mu);
     const uint32_t infos = fpvos_rx_osd(c->rx)->air.infos;
@@ -956,12 +1062,10 @@ static void join_strips(join_ctx *c, int linked, uint64_t now) {
     pthread_mutex_unlock(&c->rx_mu);
     if (infos) __atomic_store_n(&c->strips_most, most, __ATOMIC_RELAXED);
     const int failed = fpvos_video_strips_failed(c->vout), next = c->session ? fpvos_setting_strips() : c->strips;
-    if (g_stop) return;
+    if (g_stop || __atomic_load_n(&c->again, __ATOMIC_ACQUIRE)) return;
     if (failed || __atomic_load_n(&c->gate_anew, __ATOMIC_RELAXED)) { /* in flight too: nothing else would bring the picture back */
-        c->strips_bad = failed; /* the next receiver takes whole pictures then */
-        printf("join: strips: %s: starting again\n", failed ? "the decoders failed" : "the air unit no longer sends them");
-        c->end = FPVOS_END_SETTING;
-        g_stop = 1;
+        c->strips_bad = failed; /* whole pictures then */
+        join_video_again(c, failed ? "the strips' decoders failed" : "the air unit no longer sends strips", FPVOS_END_SETTING, 0);
         return;
     }
     if (next == c->strips || c->armed || c->place.step > 1) {
@@ -970,9 +1074,7 @@ static void join_strips(join_ctx *c, int linked, uint64_t now) {
         c->strips_next = next;
         c->strips_step = 1;
     } else {
-        printf("join: strips: starting again for %d\n", next);
-        c->end = FPVOS_END_SETTING;
-        g_stop = 1;
+        join_video_again(c, "another number of strips", FPVOS_END_SETTING, 0);
         return;
     }
     const int seen = __atomic_load_n(&c->strips_seen, __ATOMIC_RELAXED);
@@ -1019,9 +1121,10 @@ static void join_rate_setting(join_ctx *c) {
     c->profile = profile;
 }
 
-/* "Video mode": the decoder is set up for one size, so for another it takes a new receiver. Not in flight, and only for one that stays for a
- * second: in the menu others are passed on the way. The air unit is told before the end, so its camera starts while the receiver does. */
+/* "Video mode": the decoder is set up for one size, so for another the video starts anew. Not in flight, and only for one that stays for a second: in
+ * the menu others are passed on the way. The air unit is told before, so its camera starts meanwhile. */
 static void join_video_setting(join_ctx *c, int linked) {
+    if (__atomic_load_n(&c->again, __ATOMIC_ACQUIRE)) return;
     ar8030_picture_mode m;
     c->mode_rate = fpvos_setting_video(&m);
     if (!memcmp(&m, &c->mode_set, sizeof m)) c->mode_other = 0;
@@ -1041,9 +1144,7 @@ static void join_video_setting(join_ctx *c, int linked) {
         printf("join: video: %ux%u at %u is set now, telling the air unit\n", m.width, m.height, m.fps);
         return;
     }
-    printf("join: video: starting again for %ux%u at %u\n", m.width, m.height, m.fps);
-    c->end = FPVOS_END_SETTING;
-    g_stop = 1;
+    join_video_again(c, "another video mode", FPVOS_END_SETTING, c->mode_step > 1);
 }
 
 /* Once a second: the link goes to the channel that is chosen (fpvos_channels.h), armed or not. The modem goes along by itself: for that it has to
@@ -1809,6 +1910,11 @@ static void join_armed(join_ctx *c, join_ctl *k, uint64_t now) {
 /* --video: ask for that size as long as pictures of another come, in a session also for its rate if the setting was chosen. A session that does not
  * get the size ends, to start again without: nothing would be shown. */
 static void join_mode(join_ctx *c, join_ctl *k, uint64_t now) {
+    if (c->mode_anew) {
+        k->mode_asks = c->mode_anew == 2; /* its camera may be about to start already */
+        k->mode_t = now;
+        c->mode_anew = 0;
+    }
     pthread_mutex_lock(&c->au_mu);
     const ar8030_picture_mode is = c->mode_seen;
     pthread_mutex_unlock(&c->au_mu);
@@ -2215,6 +2321,7 @@ static void *join_ctl_worker(void *arg) {
                 join_place(c, !login && !unpaired);
             }
             if (!c->session && c->vout) join_strips(c, !login && !unpaired, now);
+            join_video_fault(c);
             join_power(c, &st);
             uint32_t shown = 0u, verr = 0u;
             if (c->vout) fpvos_video_stats(c->vout, NULL, &shown, NULL, &verr);
@@ -2433,6 +2540,7 @@ int cmd_join(int argc, char **argv) {
     c->strips = c->session ? fpvos_setting_strips() : 1;
     c->strips_use = c->mode.width ? c->strips : 1; /* the size has to be known */
     c->strips_most = -1;
+    c->no_mode = c->session && !c->mode.width;
     if (c->session && fpvos_strips_tried(c->strips)) {
         c->strips_use = 1;
         printf("join: strips: %d did not end well before: whole pictures until another number is chosen\n", c->strips);
@@ -2626,9 +2734,9 @@ int cmd_join(int argc, char **argv) {
         rcfg.cb_ctx = c;
         c->vout = fpvos_video_open(FPVOS_CODEC_HEVC, c->mode.width ? (int)c->mode.width : 1920, c->mode.width ? (int)c->mode.height : 1080, 1, c->strips_use);
         if (!c->vout) fprintf(stderr, "join: warning: VC8000D video_out unavailable\n");
-        else au_thr_ok = pthread_create(&au_thr, NULL, join_au_worker, c) == 0;
+        else c->au_run = au_thr_ok = pthread_create(&au_thr, NULL, join_au_worker, c) == 0;
         if (c->vout && c->mode.width && !c->free_panel && fpvos_video_follow(c->vout, fpvos_video_fps(&c->mode)) != 0) printf("join: the panel cannot be locked to %u pictures a second\n", fpvos_video_fps(&c->mode));
-        if (c->session && !c->vout) c->end = FPVOS_END_SCREEN;
+        if (c->session && !c->vout) c->end = fpvos_video_open_failed_decoder() ? FPVOS_END_DECODER : FPVOS_END_SCREEN;
         c->rx = c->end == FPVOS_END_STOPPED ? fpvos_rx_create(&rcfg) : NULL;
         if (c->rx && c->link.have_air) join_use_air(c, c->link.air);
         static uint32_t maps[FPVOS_MAPS_WORDS];
@@ -2953,9 +3061,9 @@ int cmd_join(int argc, char **argv) {
     if (au_thr_ok) {
         pthread_mutex_lock(&c->au_mu);
         c->au_done = 1;
-        pthread_cond_signal(&c->au_cv);
+        pthread_cond_broadcast(&c->au_cv);
+        while (c->au_busy) pthread_cond_wait(&c->au_cv, &c->au_mu);
         pthread_mutex_unlock(&c->au_mu);
-        pthread_join(au_thr, NULL);
     }
     if (c->strips_bad) fpvos_strips_try(c->strips);
     else if (c->strips_try == 1) fpvos_strips_try(0); /* it ended as it should */
@@ -2970,6 +3078,13 @@ int cmd_join(int argc, char **argv) {
             printf("\n");
         }
         fpvos_video_close(c->vout);
+    }
+    if (au_thr_ok) {
+        pthread_mutex_lock(&c->au_mu);
+        c->au_done = 2;
+        pthread_cond_broadcast(&c->au_cv);
+        pthread_mutex_unlock(&c->au_mu);
+        pthread_join(au_thr, NULL);
     }
     fpvos_osd_link_close(&c->osd);
     for (uint32_t i = 0; i < sizeof c->auq / sizeof c->auq[0]; i++) free(c->auq[i].data);

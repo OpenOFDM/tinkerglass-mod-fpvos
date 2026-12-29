@@ -2,8 +2,7 @@
  * fpvos_session.h — who has the radio, and the session the menu starts.
  *
  * `fpvos_view session` is a supervisor: it holds run/fpvos/view.lock and runs
- * `fpvos_view join --session` as a child, again and again while the air unit is away. It is a process of its own because
- * the hardware decoder cannot be closed within one. The child has the lock too (inherited), so it is free only
+ * `fpvos_view join --session` as a child, again and again while the air unit is away. The child has the lock too (inherited), so it is free only
  * when nothing of ours can be transmitting any more.
  *
  * run/fpvos/radio holds the boot id from before the radio is loaded until DJI's firmware is back on it. The file
@@ -35,7 +34,8 @@ enum {
     FPVOS_END_LOST,
     FPVOS_END_SCREEN,       /* no picture possible, so nothing to transmit for */
     FPVOS_END_SETTING,      /* a setting has changed that it cannot change to */
-    FPVOS_END_NO_MODE       /* the air unit does not send the size of video asked for */
+    FPVOS_END_NO_MODE,      /* the air unit does not send the size of video asked for */
+    FPVOS_END_DECODER       /* the video decoder does not work: counts as a failure */
 };
 
 #define FPVOS_SESSION_FAILS     4       /* failures in a row before it gives up */
@@ -60,6 +60,20 @@ static inline int fpvos_session_again(fpvos_session_policy *p, int code, int64_t
         if (ran_ms >= FPVOS_SESSION_STEADY_MS) p->fails = 0;
         return ++p->fails < FPVOS_SESSION_FAILS;
     }
+}
+
+/* The video decoder has failed at now_us. 1: start it once more, 0: that was too often within a short time */
+#define FPVOS_FAULTS   3
+#define FPVOS_FAULT_US 60000000u
+typedef struct {
+    int      n;
+    uint64_t last_us; /* 0: none yet */
+} fpvos_faults;
+
+static inline int fpvos_fault_again(fpvos_faults *f, uint64_t now_us) {
+    f->n = f->last_us && now_us - f->last_us < FPVOS_FAULT_US ? f->n + 1 : 1;
+    f->last_us = now_us;
+    return f->n <= FPVOS_FAULTS;
 }
 
 /* Whether a process holds a lock on the file. */

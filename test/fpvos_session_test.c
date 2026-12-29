@@ -60,6 +60,15 @@ static void policy(void) {
     for (int i = 1; i < FPVOS_SESSION_FAILS; i++) assert(fpvos_session_again(&p, i & 1 ? FPVOS_END_RADIO : -SIGSEGV, 5000));
     assert(!fpvos_session_again(&p, FPVOS_END_STREAM, 5000));
     for (int i = 0; i < 100; i++) assert(fpvos_session_again(&p, -SIGSEGV, FPVOS_SESSION_STEADY_MS));
+    p.fails = 0;
+    for (int i = 1; i < FPVOS_SESSION_FAILS; i++) assert(fpvos_session_again(&p, FPVOS_END_DECODER, 5000));
+    assert(!fpvos_session_again(&p, FPVOS_END_DECODER, 5000));
+
+    /* The decoder on its own: a few times shortly after one another, for ever if there is time between */
+    fpvos_faults f = { 0 };
+    for (int i = 1; i <= FPVOS_FAULTS; i++) assert(fpvos_fault_again(&f, 1000000u * (uint64_t)i));
+    assert(!fpvos_fault_again(&f, 5000000u));
+    for (uint64_t t = 100000000u, i = 0; i < 20; i++, t += FPVOS_FAULT_US) assert(fpvos_fault_again(&f, t));
 }
 
 static void put(const char *path, const char *text) {

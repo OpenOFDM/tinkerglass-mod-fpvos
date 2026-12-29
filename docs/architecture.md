@@ -30,7 +30,8 @@ Goggles Linux SoC, fpvos_view
   fpvos_join.c        links, says what the replies are to say, keyframe requests for the decoder
   fpvos_reply.c       a reply's coding; fpvos_link.h: what it says
   ar8030_stream.c     H.265 records -> access units
-  video_out.c         VC8000D hardware decoder -> video plane
+  video_out.c         decoded pictures -> video plane
+  video_dec.c         the VC8000D hardware decoders, in a program of their own
 ```
 
 - `channels.c` is the channel list, opened from the menu. It runs `fpvos_view session`, which runs `fpvos_view join`, the
@@ -42,8 +43,8 @@ Goggles Linux SoC, fpvos_view
 
 ### Session
 
-`fpvos_session.c` is a supervisor with `join --session` as its child. Two processes, because the hardware decoder cannot
-be closed within one, and a crash of the receiver must not leave our firmware on the radio.
+`fpvos_session.c` is a supervisor with `join --session` as its child. Two processes, because a crash of the receiver must
+not leave our firmware on the radio. `join` has a child of its own, the video decoder (below).
 
 - **Lock.** `run/fpvos/view.lock` is held by the supervisor and, inherited, by the child. So it is free only when neither
   runs. The bench commands that use the radio take it too. None of them starts while Analog, OpenOFDM or
@@ -234,17 +235,33 @@ for a reply's data takes up to 2.7 ms, so it has to count back over blocks it di
 must look again at once. It must not sleep: a tick is as long as a block and locked to it, so the pointer is at the same
 place each time.
 
+### Video decoder
+
+The hardware decoder cannot be closed and opened again within one process, so it has one of its own (`video_dec.c`, `fpvos_view decoder`; from the n3 branch). The picture and
+stream buffers are `join`'s, passed to it once (`SCM_RIGHTS`); what goes over the socket (`SOCK_SEQPACKET`) afterwards says which buffer to decode or to show.
+
+- **The video starts anew** (`join_video_again()`) for another video mode or number of strips, strips that fail or stop coming, and a decoder that fails: only the decoder's process
+  ends and another starts. The radio, the link, the screen and the OSD go on, and the last picture stays until the new video has one. A keyframe is asked for then. The settings wait until
+  the aircraft is disarmed, as before; a failure is dealt with at once.
+- **Never two at a time**, for the driver's sake (next section): the old process is gone before the new one starts. The supervisor, as subreaper, waits for a decoder that a
+  crashed `join` left behind, and starts no other receiver if it does not end within 10 s.
+- **If it keeps failing**, more than 3 times, each within 60 s of the one before, or if it does not start at all, `join` ends. The supervisor then starts it with `FPVOS_DECODER=here`: the decoder
+  within `join`, as it was before, where all of the above takes a new receiver, radio and all. The same happens if DJI's library cannot pass buffers on.
+- A buffer given back rests for 100 ms before another decoder gets it, as it may still be on the panel. Memory is kept and used again, never freed.
+
+Still a new receiver: a change to or from 10 MHz, and an air unit that does not have the video mode.
+
 ### Strips and Refresh Sync
 
 **Strips.** kestrel-air can send a picture as 2 to 4 strips of rows (command 0x44, `strips=` in its info), each an H.265 stream of its own, so the top one leaves the
 encoder before the bottom one was read from the camera. Each has a decoder of its own (`/dev/vdec1` on), and the 2D engine puts the decoded ones together, without
 the rows that neighbours share. From there on it is a picture like any other, enlarged or not.
 
-DJI's `vc_decoder` has panicked the kernel when a decoder began its first picture while another had already been decoding. So a run of the receiver feeds one kind of
+DJI's `vc_decoder` has panicked the kernel when a decoder began its first picture while another had already been decoding. So a decoder process feeds one kind of
 decoder only (`fpvos_strips_gate.h`): with strips chosen, whole pictures are held back for up to 5 s until strips come, all strip decoders open before the first of them
 decodes, and each decodes its first picture alone. That does not prevent every crash: on 2026-12-28 the driver panicked 2.8 ms after the second strip's decoder had opened, in
 `ReserveDecoder`, on a semaphore that was all zeros although the driver sets it up when it loads. What wiped it is not known, and the mod cannot mend it. So strips are off by default and
-marked experimental. Another number, or strips that stop coming, takes a new receiver. Before the first one opens, a note goes to
+marked experimental. With another number, or if strips stop coming, the video starts anew. Before the first one opens, a note goes to
 flash (`strips_try`), and it is taken away after 300 pictures: should the goggles restart, the next session takes whole pictures. With strips off, no other decoder is even registered
 with DJI's library, and the air unit is asked for whole pictures if another receiver has left it at strips.
 

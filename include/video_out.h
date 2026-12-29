@@ -42,10 +42,19 @@ int fpvos_video_submit_au(fpvos_video_out *v, const uint8_t *au, size_t len, uin
 /* Strip k's access unit, for pictures in strips: each strip is an H.265 stream with a decoder of its own, and the 2D engine puts the decoded ones
  * together. overlap: rows coded past each join. pts_us: one value for all strips of a picture, rising. Not 0: not taken */
 int fpvos_video_submit_strip(fpvos_video_out *v, unsigned k, unsigned overlap, const uint8_t *au, size_t len, uint64_t pts_us);
-/* It does not work: whole pictures then, in another process */
+/* It does not work: whole pictures then, by fpvos_video_again() */
 int fpvos_video_strips_failed(const fpvos_video_out *v);
 /* Pictures put together so far */
 uint32_t fpvos_video_strips_joined(const fpvos_video_out *v);
+
+/* Another stream, with the arguments as for fpvos_video_open(): the decoders' program ends and a new one starts. The last picture stays on the panel
+ * until the new stream has one. Takes some 100 ms; no submit may run meanwhile, and the calling thread has to stay until fpvos_video_close(). Not 0:
+ * the video cannot go on in this process. */
+int fpvos_video_again(fpvos_video_out *v, int codec, int width, int height, int strips);
+/* The decoders' program ended by itself, or the decoder did not start: fpvos_video_again() */
+int fpvos_video_decoder_failed(const fpvos_video_out *v);
+/* fpvos_video_open() returned NULL because of the decoder, not the display */
+int fpvos_video_open_failed_decoder(void);
 
 /* Release GUI lease, display plane, and decoder resources. */
 void fpvos_video_close(fpvos_video_out *v);

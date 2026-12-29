@@ -29,6 +29,7 @@
 #include "tg_contract.h"
 #include "tg_fpvos_contract.h"
 #include "tg_status.h"
+#include "video_dec.h"
 
 #define POLL_MS 100
 #define STOP_MS 45000   /* for the child to put DJI's firmware back */
@@ -415,6 +416,20 @@ static int child_wait(pid_t pid) {
     }
 }
 
+#define LEFT_MS 10000
+/* What a receiver left behind comes to us (PR_SET_CHILD_SUBREAPER): its decoders' program, if it crashed. Two of those at a time can take the goggles
+ * down, so the next receiver waits. -1: it does not end */
+static int leftovers_wait(void) {
+    const int64_t t0 = mono_ms();
+    for (;;) {
+        const pid_t w = waitpid(-1, NULL, WNOHANG);
+        if (w < 0 && errno == ECHILD) return 0;
+        if (w > 0) continue;
+        if (mono_ms() - t0 > LEFT_MS) return -1;
+        usleep(5000);
+    }
+}
+
 static const char *end_text(int code) {
     switch (code) {
     case FPVOS_END_RADIO:       return "The radio did not start";
@@ -425,6 +440,7 @@ static const char *end_text(int code) {
     case FPVOS_END_SCREEN:      return "The screen is in use";
     case FPVOS_END_SETTING:     return "Another setting";
     case FPVOS_END_NO_MODE:     return "The air unit has no such video mode";
+    case FPVOS_END_DECODER:     return "The video decoder failed";
     default:                    return "The receiver crashed";
     }
 }
@@ -443,6 +459,9 @@ int cmd_session(int argc, char **argv) {
     }
     log_open();
     fpvos_session_status_on();
+#ifdef __linux__
+    (void)prctl(PR_SET_CHILD_SUBREAPER, 1);
+#endif
 
     char channel_file[320] = "";
     (void)left(); /* meant for an earlier one */
@@ -467,7 +486,13 @@ int cmd_session(int argc, char **argv) {
             break;
         }
         code = child_wait(pid);
+        if (leftovers_wait() != 0) {
+            printf("session: a program of the receiver does not end: no other is started\n");
+            code = FPVOS_END_DECODER;
+            break;
+        }
         if (g_stop) break;
+        if (code == FPVOS_END_DECODER) (void)setenv(VIDEO_DEC_ENV, "here", 1); /* from now on within the receiver, as before it had a program of its own */
         again = fpvos_session_again(&policy, code, mono_ms() - t0);
         detail = end_text(code);
         if (code == FPVOS_END_LOST || code == FPVOS_END_NO_MODE) pair = 0; /* it was heard and has had its replies */
