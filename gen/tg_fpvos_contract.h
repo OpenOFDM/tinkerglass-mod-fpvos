@@ -13,6 +13,7 @@
 #define TG_FPVOS_CHANNEL_FILE "channel"
 #define TG_FPVOS_TOLD_FILE "told"
 #define TG_FPVOS_CONF_FILE "fpvos.conf"
+#define TG_FPVOS_VERSION "0.1.0"
 #define TG_FPVOS_SETTINGS_FILE "fpvos.conf"
 #define TG_FPVOS_WIDTH_KEY "max_bandwidth"
 #define TG_FPVOS_WIDTH_DEFAULT_MHZ 20

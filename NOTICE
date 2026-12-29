@@ -16,5 +16,20 @@ the session follow tinkerglass-org/tinkerglass-mod-analog (MacieGx, yi5, LAP87
 and contributors) and earlynerd/tinkerglass-mod-open-ofdm (both
 AGPL-3.0-or-later).
 
+The fpvOS HUD and menu (service/fpvos_ui_*.c) follow gehee/fpvOS and gehee/kestrel-gnd (GPL-3.0):
+
+- The FPVOS OSD style's glyphs (assets/osd_fpvos.bin) are drawn by tools/hud/osd_fpvos from the vector glyphs of
+  kestrel-gnd (msp/betaflight_glyphs.cpp) and Chakra Petch SemiBold (SIL OFL, service/hud_font/OFL.txt).
+- The OSD font (include/osd_font_bf.h, GPL-3.0-only) is betaflight-configurator's default.mcm as a C table, made by
+  tools/make_osd_font.py of earlynerd/tinkerglass-mod-open-ofdm.
+- The idle screen's background (assets/idle_bg.bin) is fpvOS's receiver picture
+  (br-external/board/ascent-vrx-pro/rootfs-overlay/etc/kestrel/background.png), made 1920x1080 in 256 colours by
+  tools/hud/bake_bg.py; the wordmark's size, places and shadows are kestrel-gnd's (hud/hud_idle.cpp).
+- The Stats screen (fpvos_ui_stats.c, fpvos_ui_stats_page.c) is a port of kestrel-gnd's: its figures (build_stats)
+  and its page (ui_lvgl/view_stats.cpp).
+- Also ported from kestrel-gnd: the ARENA HUD (include/fpvos_arena.h, ui/arena.cpp), the HUD's spots and layout file
+  (include/fpvos_layout.h, ui/canopy_slots.cpp) and Where You Fly (fpvos_ui_region.c, fpvos_ui_region_data.c:
+  region/zones.cpp, zones_data.cpp from tzdata, public domain, and fpv_rules.cpp's table of licence-exempt ranges).
+
 Not affiliated with, authorized, or endorsed by DJI, Artosyn, Caddx, BETAFPV,
 or Skyzone.
