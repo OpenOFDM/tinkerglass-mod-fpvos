@@ -2,7 +2,7 @@
 
 <img src="docs/images/logo.svg" alt="fpvOS for tinkerglass" width="460">
 
-### fpvOS air units on the DJI Goggles 3, with nothing plugged in
+### fpvOS air units on the DJI Goggles 3 and Goggles N3, with nothing plugged in
 
 The goggles' own radio receives the video. No receiver module, no PC, nothing to solder.
 
@@ -28,15 +28,31 @@ A [tinkerglass](https://github.com/tinkerglass-org/tinkerglass) mod that receive
 
 ## What works
 
-- **Goggles:** DJI Goggles 3 (`zv902`), firmware `01.00.1600`
+- **Goggles:** DJI Goggles 3 (`zv902`), firmware `01.00.1600`. DJI Goggles N3 (`zv300`), firmware `01.00.0900`: experimental, see [below](#goggles-n3)
 - **Air unit:** BETAFPV P1 with fpvOS. Others, such as the Caddx Ascent, are untested
 - **Video:** Flown at up to 100 pictures a second (4:3 720p). The menu offers the modes your air unit has
 - **Link:** 5 to 40 MHz wide (up to 20 unless you allow more), rate and width chosen by the signal, all four antennas
-- **On screen:** The flight controller's OSD, and a reception HUD: antennas, channel, signal, goggles battery
+- **On screen:** The flight controller's OSD, and a reception HUD: antennas, channel, signal, goggles battery. Or the fpvOS HUD, with its own menu and Stats screen
 - **Recording:** To the SD card, also by itself from arming to disarming
 - **Settings:** Channel, video mode, air unit power, camera, bitrate and more, all from the goggles
 
-**Goggles N3:** not in the releases. There is an experimental port, tried on one pair of goggles: [docs/n3.md](docs/n3.md).
+### Goggles N3
+
+The N3 is supported as an **experimental** build. It has run on one pair of goggles, on the bench, and is not in the releases yet.
+
+| | Goggles 3 | Goggles N3 |
+|---|---|---|
+| **Firmware** | `01.00.1600` | `01.00.0900` |
+| **Package** | In the releases | Build it yourself: [Install on the N3](#on-the-goggles-n3) |
+| **HUD, unless you choose** | Reception HUD | fpvOS HUD, with the menu on the goggles' buttons |
+| **Transmit power of the goggles** | Controlled, with a stop when the amplifier gets hot | **Fixed, not measured, without that stop** |
+| **Screen** | 100 Hz | 60 Hz |
+
+> [!CAUTION]
+> On the N3 nothing protects the transmitter from getting too hot. Have an antenna, or a 50 ohm load, on every port before you power
+> the goggles, and keep sessions short.
+
+What has been tried on it and what has not: [docs/n3.md](docs/n3.md).
 
 ## Install
 
@@ -58,6 +74,19 @@ tg install https://github.com/bkleiner/tinkerglass-mod-fpvos --allow-untrusted
 ```
 
 Mods start at power-on only once you turn that on in tinkerglass.
+
+### On the Goggles N3
+
+The releases hold the Goggles 3's package only, so build the N3's from a [tinkerglass](https://github.com/tinkerglass-org/tinkerglass) checkout
+with N3 support (newer than v0.4.0; what it needs is under [Developing locally](#developing-locally)):
+
+```sh
+cd /path/to/tinkerglass
+./tg dev pack --dir=/path/to/tinkerglass-mod-fpvos
+./tg install out/tinkerglass-mod-zv300.zip --allow-untrusted
+```
+
+`tinkerglass-mod-zv300.zip` is the N3's and `tinkerglass-mod.zip` the Goggles 3's. Do not install one on the other.
 
 ## Fly
 
@@ -117,12 +146,14 @@ kept for each air unit. What an air unit cannot do is left out.
 | **Reception HUD** | Center | Center, Right, Left or Off. Green, amber and red say how much gets lost. It is in recordings too |
 | **HUD position, HUD size** | Top, Medium | Move it if it covers part of your flight controller's OSD |
 | **Tones** | On | Beeps for recordings, pairing and the aircraft's low battery |
-| **HUD and menu** | Automatic | Reception HUD or fpvOS: a HUD, an on-screen menu, a Stats screen, a Dynamic HUD and a recorder of the camera's stream. Automatic is fpvOS on the Goggles N3 and Reception HUD on the Goggles 3, where fpvOS has not been run |
+| **HUD and menu** | Automatic | Reception HUD or fpvOS: a HUD, an on-screen menu, a Stats screen, a Dynamic HUD and a recorder of the camera's stream. Automatic is fpvOS on the Goggles N3 and Reception HUD on the Goggles 3, where the fpvOS HUD has not been tried yet |
 
 ## Known problems
 
 - **Short breaks at 40 MHz**, some 50 ms each, also with a good signal. That is why **Max bandwidth** is 20 MHz unless you change it.
 - **Strips** have crashed the goggles' decoder driver once and restarted them. Leave them off in flight.
+- **Goggles N3:** the transmitter's power is fixed and has not been measured, and recordings may play too slowly. More in
+  [docs/n3.md](docs/n3.md).
 - Range and long flights are untested.
 
 What was tried, how, and what is open: [docs/status.md](docs/status.md). When you report a problem, add the output of `tg logs --mod=fpvos`,
@@ -137,7 +168,7 @@ fpvOS / AR8030 air unit (5 GHz OFDM, 5 to 40 MHz)
      ──► our CEVA-XC DSP image: finds the air unit, combines antennas, FFT, equalizer, LDPC,
          and makes the symbols of our replies
      ──► AP (M7): follows the bursts, runs the replies, chooses rate and width
-           ──USB bulk──► fpvos_view (Goggles 3 Linux)
+           ──USB bulk──► fpvos_view (the goggles' Linux)
                            ├── packets from the corrected bits, Open8030 MAC
                            ├── session supervisor, pairing
                            └── VC8000D HEVC → video plane, OSD in DJI's UI
