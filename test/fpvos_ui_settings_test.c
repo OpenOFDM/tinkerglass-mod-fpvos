@@ -93,6 +93,20 @@ static void rows(void) {
     CHECK(out.n == 4);
     CHECK(has(&out, TG_FPVOS_WIDTH_KEY "=40 MHz") && has(&out, TG_FPVOS_MAX_MCS_KEY "=MCS 0"));
     CHECK(has(&out, TG_FPVOS_PROFILE_KEY "=Low latency") && has(&out, TG_FPVOS_SYNC_KEY "=0"));
+    /* LEAD TIGHT is the menu's own: the page only says on and off, and only LEAD TIGHT is kept here */
+    int32_t want[FPVOS_ROW_COUNT] = { [FPVOS_ROW_SYNC] = 2 };
+    fpvos_ui_page_want(&p, want);
+    CHECK(want[FPVOS_ROW_SYNC] == 2);
+    fpvos_ui_page_not_kept(want);
+    CHECK(want[FPVOS_ROW_SYNC] == 2);
+    want[FPVOS_ROW_SYNC] = 1;
+    fpvos_ui_page_not_kept(want);
+    CHECK(want[FPVOS_ROW_SYNC] == FPVOS_UI_MENU_UNSET);
+    want[FPVOS_ROW_SYNC] = 2;
+    p.sync = 0;
+    fpvos_ui_page_want(&p, want);
+    CHECK(want[FPVOS_ROW_SYNC] == 0);
+    p.sync = 1;
     p.max_mcs = 0; /* their MCS 0 is the menu's -1 */
     fpvos_ui_page_want(&p, before);
     CHECK(before[FPVOS_ROW_MAX_MCS] == -1);

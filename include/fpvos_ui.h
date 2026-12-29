@@ -66,6 +66,8 @@ fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg);
 void fpvos_ui_stop(fpvos_ui *ui);
 /* the flight controller armed (1), disarmed (0), or nothing says (-1) */
 int fpvos_ui_armed(const fpvos_ui *ui);
+/* 1: LEAD TIGHT is chosen in the menu */
+int fpvos_ui_lead_tight(const fpvos_ui *ui);
 
 /* The flight controller's OSD, and the air unit's messages as they come on the OSD port */
 void fpvos_ui_osd(fpvos_ui *ui, const ar8030_osd_screen *screen);

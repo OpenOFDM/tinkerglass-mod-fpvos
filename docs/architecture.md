@@ -81,8 +81,9 @@ not leave our firmware on the radio. `join` has a child of its own, the video de
 - **Recording.** The Record button leads to the goggles' own recorder (`record.c`), which ends with the session.
   With DJI's setting to record from motors on (item 5 of its user settings, one for each kind of aircraft) it also runs by itself, as with an O4
   aircraft (`fpvos_rec_arm.h`): arming starts it, and it ends 3 s after disarming, so a quick re-arm stays in one file. One that was started by hand is
-  ended by hand. A lost link changes nothing: the file goes on until the aircraft is back and disarmed, somebody ends it, or the session ends. The air unit does not say that it is armed. We take it from low power being over, so with "Low power while
-  disarmed" off nothing starts or ends by itself. DJI's other setting, which of the two records, is not looked at: here only the goggles can.
+  ended by hand. A lost link changes nothing: the file goes on until the aircraft is back and disarmed, somebody ends it, or the session ends. With the fpvOS HUD the
+  flight controller says whether it is armed. Without it, or without its answer, we take it from low power being over, and with "Low power while
+  disarmed" off nothing starts or ends by itself then. DJI's other setting, which of the two records, is not looked at: here only the goggles can.
   DJI's "Camera View Recording" has to be on: only then does the recorder take the panel's picture instead of the O4 video, of which there is none
   (it is written to the log if not; we do not change it).
 - **Tones** (`beep.c`, `fpvos_beep.h`), from the n3 branch, on DJI's buzzer through its own `BuzzerManager`. One as the recorder really begins to record, two
@@ -286,7 +287,8 @@ with DJI's library, and the air unit is asked for whole pictures if another rece
 **Refresh Sync** (`fpvos_lead.h`, kestrel-gnd's LEAD). The screen's timing is left alone. From each picture's capture time and the time it was ready, the goggles work out
 a frame length and a capture time, both by the air unit's clock, and ask the air unit to hold its camera to them (command 0x46, `camlock=` in its info), such that pictures are
 ready just before a refresh. That takes a refresh rate that is a whole multiple of the camera's: at the panel's 100 Hz, 50 and 100 pictures a second. At 720p 90 the panel
-follows the camera instead (`fpvos_panel.h`). It is said again every 5 s at least; without a word for 30 s the air unit lets its camera go.
+follows the camera instead (`fpvos_panel.h`). LEAD TIGHT, which only the fpvOS menu offers, waits less for the slowest
+pictures: a few in a hundred come late then. It is said again every 5 s at least; without a word for 30 s the air unit lets its camera go.
 
 ### OSD
 
