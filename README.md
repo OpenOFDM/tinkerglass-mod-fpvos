@@ -117,6 +117,7 @@ kept for each air unit. What an air unit cannot do is left out.
 | **Reception HUD** | Center | Center, Right, Left or Off. Green, amber and red say how much gets lost. It is in recordings too |
 | **HUD position, HUD size** | Top, Medium | Move it if it covers part of your flight controller's OSD |
 | **Tones** | On | Beeps for recordings, pairing and the aircraft's low battery |
+| **HUD and menu** | Automatic | Reception HUD or fpvOS: a HUD, an on-screen menu, a Stats screen, a Dynamic HUD and a recorder of the camera's stream. Automatic is fpvOS on the Goggles N3 and Reception HUD on the Goggles 3, where fpvOS has not been run |
 
 ## Known problems
 
