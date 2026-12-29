@@ -91,8 +91,8 @@ void fpvos_video_stats(const fpvos_video_out *v, uint32_t *decoded,
  * The panel gets its own timing back in fpvos_video_close(), or from the guard process (panel_out.h). -1: not at that rate. */
 int fpvos_video_follow(fpvos_video_out *v, unsigned fps);
 /* The camera held to the screen's refresh (fpvos_lead.h) while the panel does not follow the camera instead. fastest_hz: the most pictures a second
- * the camera makes then (`camlock=`), 0: it is let be */
-void fpvos_video_lead_camera(fpvos_video_out *v, double fastest_hz);
+ * the camera makes then (`camlock=`), 0: it is let be. tight: wait less still, with a few pictures late */
+void fpvos_video_lead_camera(fpvos_video_out *v, double fastest_hz, int tight);
 /* What to tell the air unit's camera: a frame in us x 256 (0: let go) and the low half of a capture time. Returns the number of this request, a new
  * one when there is something to say */
 uint32_t fpvos_video_lead(fpvos_video_out *v, uint32_t *period_q8, uint32_t *anchor);

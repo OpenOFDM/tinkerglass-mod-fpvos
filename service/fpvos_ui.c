@@ -101,6 +101,7 @@ struct fpvos_ui {
     int have_act;
     pid_t writer; /* the settings page's writer, 0: none */
     int fc_armed; /* -1: nothing says */
+    int tight;    /* atomic: LEAD TIGHT is chosen */
     int linked_was, armed_last, bound;
     uint64_t armed_at, flying_since, pairing_since, bound_at, heard_us[5];
     fpvos_ui_hud_sag sag;
@@ -474,6 +475,8 @@ static int ui_osd_armed(const ar8030_osd_screen *o) {
 
 int fpvos_ui_armed(const fpvos_ui *ui) { return ui ? __atomic_load_n(&ui->fc_armed, __ATOMIC_RELAXED) : -1; }
 
+int fpvos_ui_lead_tight(const fpvos_ui *ui) { return ui ? __atomic_load_n(&ui->tight, __ATOMIC_RELAXED) : 0; }
+
 static fpvos_ui_menu_world ui_world(const fpvos_ui *ui, uint64_t now) {
     static uint8_t ch[FPVOS_NCH];
     static uint16_t mhz[FPVOS_NCH];
@@ -719,6 +722,7 @@ static void *ui_thread(void *arg) {
                 fpvos_ui_page_want(&ui->page, ui->menu.want);
             }
             fpvos_ui_menu_tick(&ui->menu, &w);
+            __atomic_store_n(&ui->tight, ui->menu.want[FPVOS_ROW_SYNC] == 2, __ATOMIC_RELAXED);
             second_at = now;
         }
         for (int i = 0; i < 2; i++) {

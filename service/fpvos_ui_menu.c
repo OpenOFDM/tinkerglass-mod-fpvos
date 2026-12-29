@@ -312,7 +312,7 @@ void fpvos_ui_menu_list(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, in
         }
         break;
     case FPVOS_ROW_SOURCE: add(c, 0, "FPV"); add(c, 1, "SCREEN"); break;
-    case FPVOS_ROW_SYNC: add(c, 0, "OFF"); add(c, 1, "LEAD"); break;
+    case FPVOS_ROW_SYNC: add(c, 0, "OFF"); add(c, 1, "LEAD"); add(c, 2, "LEAD TIGHT"); break;
     case FPVOS_ROW_LICENCE: add(c, 0, "NO"); add(c, 1, "YES"); break;
     case FPVOS_ROW_AREA:
         add(c, -1, "NOT SET");
@@ -792,7 +792,7 @@ static const char *help_of(const char *name) {
         { "HUD Height", "Moves the HUD's panels up the screen." },
         { "HUD Inset", "Brings the HUD's panels in from the edges, for optics that cut them off." },
         { "Source", "What REC captures: the FPV stream, or the screen." },
-        { "Refresh Sync", "LEAD: the camera takes its pictures in time with this screen, so each waits less to be shown." },
+        { "Refresh Sync", "LEAD: the camera takes its pictures in time with this screen, so each waits less to be shown. TIGHT waits less still, with a few more late." },
         { "Picture Size", "Shrink the whole picture if your optics clip the edges." },
         { "Record", "Starts or stops a recording; the record button does the same." },
         { "Folder", "Where the video as received is written. DJI's recorder has its own place." },

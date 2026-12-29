@@ -49,7 +49,7 @@ typedef enum {
     FPVOS_ROW_ALERT_AIR, FPVOS_ROW_ALERT_GOGGLES, FPVOS_ROW_ALERT_REC, FPVOS_ROW_ALERT_KEY, FPVOS_ROW_ALERT_PAIR, FPVOS_ROW_ALERT_START,
     FPVOS_ROW_SOURCE, /* 0: the FPV stream, 1: the screen */
     FPVOS_ROW_PICTURE, /* percent */
-    FPVOS_ROW_SYNC,    /* 1: the air unit's camera follows the screen (fpvos_lead.h) */
+    FPVOS_ROW_SYNC,    /* 1: the air unit's camera follows the screen (fpvos_lead.h), 2: LEAD TIGHT */
     FPVOS_ROW_DYNAMIC, /* Dynamic HUD: 0 off, 1 small, 2 medium, 3 extreme (fpvos_motion.h) */
     FPVOS_ROW_LICENCE, FPVOS_ROW_ZONE, /* fpvos_ui_region.h; the zone is kept by its name */
     FPVOS_ROW_AREA, FPVOS_ROW_COUNTRY,  /* the zone's: not kept */

@@ -1182,7 +1182,7 @@ static void join_lead(join_ctx *c, int linked) {
     pthread_mutex_lock(&c->rx_mu);
     const float fastest = fpvos_rx_osd(c->rx)->air.camlock;
     pthread_mutex_unlock(&c->rx_mu);
-    fpvos_video_lead_camera(c->vout, linked && c->live_tx && fpvos_setting_sync() ? (double)fastest : 0.0);
+    fpvos_video_lead_camera(c->vout, linked && c->live_tx && fpvos_setting_sync() ? (double)fastest : 0.0, fpvos_ui_lead_tight(c->ui));
     uint32_t period, anchor;
     const uint32_t seq = fpvos_video_lead(c->vout, &period, &anchor);
     if (!linked || !c->live_tx || seq == c->lead_sent) return;
@@ -2099,7 +2099,8 @@ static void join_ui_sample(fpvos_ui_link *l, void *ctx) {
     l->linked = __atomic_load_n(&c->ui_linked, __ATOMIC_RELAXED);
     l->can_send = l->linked;
     l->pairing = __atomic_load_n(&c->pairing, __ATOMIC_RELAXED);
-    l->searching = !l->linked && __atomic_load_n(&c->searching, __ATOMIC_RELAXED);
+    if (l->linked) __atomic_store_n(&c->searching, 0, __ATOMIC_RELAXED); /* found, or it came by itself */
+    l->searching = __atomic_load_n(&c->searching, __ATOMIC_RELAXED);
     l->strips_failed = __atomic_load_n(&c->strips_failed, __ATOMIC_RELAXED);
     l->quality = __atomic_load_n(&c->hud_quality, __ATOMIC_RELAXED);
     l->kbps = __atomic_load_n(&c->ui_kbps, __ATOMIC_RELAXED);

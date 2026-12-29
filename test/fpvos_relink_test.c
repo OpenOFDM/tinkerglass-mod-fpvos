@@ -222,7 +222,7 @@ int fpvos_video_decoder_failed(const fpvos_video_out *v) { (void)v; return 0; }
 int fpvos_video_open_failed_decoder(void) { return 0; }
 void fpvos_video_stats(const fpvos_video_out *v, uint32_t *d, uint32_t *p, uint32_t *s, uint32_t *e) { (void)v; if (d) *d = 0; if (p) *p = 0; if (s) *s = 0; if (e) *e = 0; }
 int fpvos_video_follow(fpvos_video_out *v, unsigned fps) { (void)v; (void)fps; return 0; }
-void fpvos_video_lead_camera(fpvos_video_out *v, double hz) { (void)v; (void)hz; }
+void fpvos_video_lead_camera(fpvos_video_out *v, double hz, int tight) { (void)v; (void)hz; (void)tight; }
 uint32_t fpvos_video_lead(fpvos_video_out *v, uint32_t *p, uint32_t *a) { (void)v; *p = *a = 0u; return 0; }
 void fpvos_video_captured(fpvos_video_out *v, uint64_t pts, uint64_t us) { (void)v; (void)pts; (void)us; }
 int fpvos_video_timing(fpvos_video_out *v, uint64_t *pts, uint32_t *d, uint32_t *p) { (void)v; (void)pts; (void)d; (void)p; return 0; }
@@ -252,6 +252,7 @@ void fpvos_ui_video_prepare(const char *data_dir) { (void)data_dir; }
 fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) { (void)cfg; return NULL; }
 void fpvos_ui_stop(fpvos_ui *ui) { (void)ui; }
 int fpvos_ui_armed(const fpvos_ui *ui) { (void)ui; return -1; }
+int fpvos_ui_lead_tight(const fpvos_ui *ui) { (void)ui; return 0; }
 void fpvos_ui_osd(fpvos_ui *ui, const ar8030_osd_screen *screen) { (void)ui; (void)screen; }
 void fpvos_ui_air_bytes(fpvos_ui *ui, const uint8_t *data, size_t len) { (void)ui; (void)data; (void)len; }
 void fpvos_ui_picture(fpvos_ui *ui, const fpvos_lat_one *one, uint64_t shown_us, uint32_t lost) { (void)ui; (void)one; (void)shown_us; (void)lost; }

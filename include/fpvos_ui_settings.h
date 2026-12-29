@@ -131,7 +131,7 @@ static inline void fpvos_ui_page_want(const fpvos_ui_page *p, int32_t want[FPVOS
     want[FPVOS_ROW_WIDTH] = p->width;
     want[FPVOS_ROW_MAX_MCS] = p->max_mcs < 0 ? 0 : p->max_mcs == 0 ? -1 : p->max_mcs;
     want[FPVOS_ROW_PROFILE] = p->profile;
-    want[FPVOS_ROW_SYNC] = p->sync != 0;
+    want[FPVOS_ROW_SYNC] = !p->sync ? 0 : want[FPVOS_ROW_SYNC] == 2 ? 2 : 1; /* the page knows on and off; LEAD TIGHT is the menu's own */
     want[FPVOS_ROW_STRIPS] = p->strips;
     want[FPVOS_ROW_PWR] = p->power;
     want[FPVOS_ROW_STANDBY] = p->low_power != 0;
@@ -161,7 +161,9 @@ static inline void fpvos_ui_page_air(const fpvos_ui_page *p, fpvos_ui_air *a) {
 static inline void fpvos_ui_page_not_kept(int32_t want[FPVOS_ROW_COUNT]) {
     static const int row[] = { FPVOS_ROW_WIDTH, FPVOS_ROW_MAX_MCS, FPVOS_ROW_PROFILE, FPVOS_ROW_SYNC, FPVOS_ROW_MAX_KBPS, FPVOS_ROW_STRIPS,
                                FPVOS_ROW_MAX_EXP, FPVOS_ROW_ANTIFLICKER, FPVOS_ROW_STRATEGY, FPVOS_ROW_MODE, FPVOS_ROW_PWR, FPVOS_ROW_STANDBY };
+    const int32_t sync = want[FPVOS_ROW_SYNC];
     for (unsigned i = 0; i < sizeof row / sizeof row[0]; i++) want[row[i]] = FPVOS_UI_MENU_UNSET;
+    if (sync == 2) want[FPVOS_ROW_SYNC] = 2; /* LEAD TIGHT: the page has no word for it */
 }
 
 #endif /* FPVOS_UI_SETTINGS_H */
