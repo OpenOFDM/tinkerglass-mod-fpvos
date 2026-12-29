@@ -135,6 +135,11 @@ static inline double fpvos_lat_ms(const fpvos_lat_stats *s, int stage, unsigned 
     return 0.0;
 }
 
+/* The figure for the HUD, in ms: the median, or `before` while no picture was shown since the last fpvos_lat_clear() */
+static inline int fpvos_lat_figure(const fpvos_lat_stats *s, int before) {
+    return s->n ? (int)(fpvos_lat_ms(s, FPVOS_LAT_SUM, 50u) + 0.5) : before;
+}
+
 static inline void fpvos_lat_clear(fpvos_lat_stats *s) { memset(s, 0, sizeof *s); }
 
 #endif /* FPVOS_LATENCY_H */

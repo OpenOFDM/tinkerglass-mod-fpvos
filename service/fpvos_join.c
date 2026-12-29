@@ -306,6 +306,7 @@ typedef struct {
     uint32_t         ui_shown;      /* the UI thread's: pictures shown at `ui_shown_us` */
     uint64_t         ui_shown_us;
     int              ui_fps;
+    int              ui_latency;    /* ms, -1: not known. The UI's thread */
     uint32_t         ant_levels;    /* __atomic: S2_FIQ_LEVELS_OFF */
     int              level;         /* signal bars in the status, and since when */
     uint64_t         level_us;
@@ -2094,7 +2095,7 @@ static void join_hud(fpvos_hud_in *in, void *ctx) {
 /* The link's figures for the fpvOS UI, on its thread */
 static void join_ui_sample(fpvos_ui_link *l, void *ctx) {
     join_ctx *c = (join_ctx *)ctx;
-    const uint64_t now = join_now_us(), came = __atomic_load_n(&c->burst_us, __ATOMIC_RELAXED);
+    const uint64_t now = join_now_us(), came = __atomic_load_n(&c->burst_us, __ATOMIC_RELAXED), video = __atomic_load_n(&c->last_video_us, __ATOMIC_RELAXED);
     memset(l, 0, sizeof *l);
     l->linked = __atomic_load_n(&c->ui_linked, __ATOMIC_RELAXED);
     l->can_send = l->linked;
@@ -2116,7 +2117,8 @@ static void join_ui_sample(fpvos_ui_link *l, void *ctx) {
     l->channel = __atomic_load_n(&c->channel, __ATOMIC_RELAXED);
     l->mhz = fpvos_ch_mhz((uint8_t)l->channel);
     pthread_mutex_lock(&c->au_mu);
-    l->latency_ms = c->lat.last.n ? (int)(fpvos_lat_ms(&c->lat.last, FPVOS_LAT_SUM, 50u) + 0.5) : -1;
+    c->ui_latency = fpvos_lat_figure(&c->lat.last, l->linked && video && now < video + HUD_VIDEO_US ? c->ui_latency : -1);
+    l->latency_ms = c->ui_latency;
     l->video_width = (int)c->mode_seen.width, l->video_height = (int)c->mode_seen.height, l->video_fps = (int)c->mode_seen.fps;
     l->lost = c->au_drops + __atomic_load_n(&c->damaged, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&c->au_mu);
@@ -2835,6 +2837,7 @@ int cmd_join(int argc, char **argv) {
     c->say_policy = c->say_key = c->say_widths = c->widths_want = c->say_most = -1;
     (void)fpvos_rate_parse(&c->probe_rate, "6");
     c->tx_rms = 500.0f;
+    c->ui_latency = -1;
     c->ul_us = 3285.0; /* on air some 20 us later: the latency was calibrated on leakage (docs/status.md) */
     (void)fpvos_rate_parse(&c->rate, "auto"); /* --mcs= is for the bench */
     join_fill_args(argc, argv, &ok, &assets, &bind, &ch, &gain, &live, &ant, &c->carrier_hz, &lat, &c->ul_us, slots, &secs, &fe, &c->rate);
