@@ -412,6 +412,9 @@ A new instruction in a kernel is right only once the kernel itself ran on the go
   the panel goes dark for each try. If its rate does change on the way, the file is as long as it should be, but a part of it is off: 3 s after half of
   2 minutes at 100 and half at 90 Hz.
 
+- The Goggles N3 does not use it: its panel gives the recorder 60 pictures a second and DJI's recorder stands at 50, so it is set to 60 for a recording
+  and back afterwards (`recording: rate 60, was 50: 0` in the log). **Not measured with this build.**
+
 To measure: a running stopwatch before the camera, 3 minutes each at 1080p 60, 1080p 100 and 720p 90, first with a build without the correction, then with
 it; noting the wall time from press to press. Then `ffprobe -v error -show_entries format=duration FILE`, and for the gaps
 `ffprobe -v error -select_streams v:0 -show_entries packet=duration_time -of csv=p=0 FILE | sort | uniq -c`. The log has a line for each file

@@ -43,6 +43,7 @@ void beep_play(int tone);
 
 /* clip_poll.c: DJI's question for the last background clip, answered from memory during a session */
 void clip_poll_start(const tg_host *host);
+void *clip_recorder_handle(void); /* NULL until DJI has asked it something */
 
 /* aircraft.c: the FPVOS row in Select Aircraft */
 void aircraft_start(const tg_host *host);

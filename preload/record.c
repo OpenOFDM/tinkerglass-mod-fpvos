@@ -7,7 +7,7 @@
  *
  * DJI's setting to record from motors on to motors off counts here too: fpvos_view says whether the aircraft is armed. When
  * it starts and stops: fpvos_rec_arm.h.
- * The frame times in its files are put right afterwards (rec_times.c).
+ * The frame times in its files are put right afterwards (rec_times.c); on the N3 the recorder gets the panel's rate instead.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -64,6 +64,54 @@ static int64_t mono_ms(void)
     return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
+/* The N3's panel gives the recorder 60 pictures a second, and with no O4 aircraft DJI leaves it at 50: its files then play a
+ * fifth too slow and unevenly. It is set to 60 for a recording of ours and back afterwards. media_rec_param as
+ * libMediaRecorderClient sends it: the service takes the fields the mask names (from OpenOFDM, record.c). */
+typedef struct { uint32_t mask, id; uint8_t pad0[0x28]; uint32_t fps_num, fps_den; uint8_t pad1[600 - 0x38]; } rec_param_t;
+_Static_assert(sizeof(rec_param_t) == 600, "media_rec_param");
+#define PARAM_FPS   (1u << 6)
+#define RECORDER_ID 1u
+#define BACK_ROUNDS 20 /* guard rounds idle before DJI's rate is given back */
+
+static int (*g_param_get)(void *, rec_param_t *), (*g_param_set)(void *, rec_param_t *);
+static int g_rate_ours, g_idle_rounds; /* atomic */
+
+static int rate(int (*ask)(void *, rec_param_t *), uint32_t *num, uint32_t *den)
+{
+    void *handle = clip_recorder_handle();
+    if (!handle || !ask) return -1;
+    rec_param_t p;
+    memset(&p, 0, sizeof p);
+    p.mask = PARAM_FPS; p.id = RECORDER_ID; p.fps_num = *num; p.fps_den = *den;
+    const int r = ask(handle, &p);
+    if (!r) { *num = p.fps_num; *den = p.fps_den; }
+    return r;
+}
+
+static void rate_set(uint32_t from, uint32_t to, int ours)
+{
+    uint32_t num = 0, den = 0;
+    if (rate(g_param_get, &num, &den) || num != from << 16 || den != 1u << 16) {
+        TG_LOG(H, TG_INFO, "recording: rate left as it is (%u/%u)", num, den);
+        return;
+    }
+    num = to << 16;
+    const int r = rate(g_param_set, &num, &den);
+    if (!r) __atomic_store_n(&g_rate_ours, ours, __ATOMIC_RELEASE);
+    TG_LOG(H, r ? TG_WARN : TG_INFO, "recording: rate %u, was %u: %d", to, from, r);
+}
+
+/* Every round, once the recorder is idle again */
+static void rate_step(int on)
+{
+    if (!__atomic_load_n(&g_rate_ours, __ATOMIC_ACQUIRE)) return;
+    if (R.state(R.get()) != IDLE) __atomic_store_n(&g_idle_rounds, 0, __ATOMIC_RELEASE);
+    else if (__atomic_add_fetch(&g_idle_rounds, 1, __ATOMIC_ACQ_REL) >= BACK_ROUNDS || !on) {
+        __atomic_store_n(&g_rate_ours, 0, __ATOMIC_RELEASE);
+        rate_set(60u, 50u, 0);
+    }
+}
+
 static int go(int want, int by)
 {
     if (want ? access(g_path_from, F_OK) == 0 : g_stream) {
@@ -74,6 +122,10 @@ static int go(int want, int by)
     }
     const int s = state();
     if (s == STOPPING) return -1;
+    if (TG_S2DSP_BOARD_N3 && want && s == IDLE) {
+        __atomic_store_n(&g_idle_rounds, 0, __ATOMIC_RELEASE);
+        rate_set(50u, 60u, 1);
+    }
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     __atomic_store_n(&g_ending, !want, __ATOMIC_RELEASE);  /* before the stop: tone_step() may see its end at once */
@@ -220,6 +272,7 @@ void record_step(int on)
     }
     source_step();
     if (R.get) {
+        rate_step(on);
         armed_step(on);
         tone_step(on);
     }
@@ -240,6 +293,8 @@ void record_start(const tg_host *host)
             (void)unlink(files[i].to);
         }
     }
+    *(void **)&g_param_get = tg_sym("media_recorder_get_param");
+    *(void **)&g_param_set = tg_sym("media_recorder_set_param");
     void *get = tg_sym("_ZN13RecordManager11getInstanceEv");
     *(void **)&R.start = tg_sym("_ZN13RecordManager11startRecordEv");
     *(void **)&R.stop = tg_sym("_ZN13RecordManager10stopRecordEv");

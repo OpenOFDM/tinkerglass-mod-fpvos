@@ -12,6 +12,10 @@
 
 static void *fake_dlsym(void *lib, const char *name);
 static int fake_clock(clockid_t id, struct timespec *t);
+#include "tg_fpvos_contract.h"
+#undef TG_S2DSP_BOARD_N3
+static int g_n3;                                /* the Goggles N3: its recorder gets the panel's rate */
+#define TG_S2DSP_BOARD_N3 g_n3
 #define dlsym fake_dlsym
 #define clock_gettime fake_clock
 #include "../preload/record.c"
@@ -23,11 +27,13 @@ static int fake_clock(clockid_t id, struct timespec *t);
 
 static int g_state = 1, g_starts, g_stops, g_fail, g_there = 1, g_value = 1, g_item, g_on, g_stock;
 static int64_t g_now = 1000000;
+static uint32_t g_fps = 50, g_sets;             /* the recorder's rate, and how often it was set */
+static int g_known = 1, g_fps_start;            /* DJI has asked its recorder something; the rate as the recording began */
 
 static void *m_get(void) { return &g_state; }
 static int m_state(void *m) { (void)m; return g_state; }
 static int g_dead;                              /* it says yes to a start, and does nothing */
-static int m_start(void *m) { (void)m; g_starts++; if (g_fail) return -1; if (!g_dead) g_state = RECORDING; return 0; }
+static int m_start(void *m) { (void)m; g_starts++; g_fps_start = (int)g_fps; if (g_fail) return -1; if (!g_dead) g_state = RECORDING; return 0; }
 static int m_stop(void *m) { (void)m; g_stops++; g_state = IDLE; return 0; }
 static int m_setting(int item, int *v) { g_item = item; if (g_there) *v = g_value; return 0x100 | g_there; } /* a bool: only bit 0 counts */
 static void m_key(void *self, _Bool l, unsigned char by) { (void)self; (void)l; (void)by; g_stock++; }
@@ -52,11 +58,26 @@ void rec_times_began(int64_t t0) { assert(t0 == g_now * 1000000 && !g_running); 
 void rec_times_stopped(void) { g_running = 0; g_times++; }
 static void quiet(char level, const char *who, const char *fmt, ...) { (void)level; (void)who; g_warned += strstr(fmt, "not the panel") != NULL; }
 
+void *clip_recorder_handle(void) { return g_known ? &g_fps : NULL; }
+static int m_get_param(void *h, void *param) {
+    rec_param_t *p = param;
+    assert(h == &g_fps && p->mask == PARAM_FPS && p->id == RECORDER_ID);
+    p->fps_num = g_fps << 16, p->fps_den = 1u << 16;
+    return 0;
+}
+static int m_set_param(void *h, void *param) {
+    const rec_param_t *p = param;
+    assert(h == &g_fps && p->mask == PARAM_FPS && p->id == RECORDER_ID && p->fps_den == 1u << 16 && g_state == IDLE);
+    g_fps = p->fps_num >> 16, g_sets++;
+    return 0;
+}
+
 static void *fake_dlsym(void *lib, const char *n) {
     static const struct { const char *name; void (*fn)(void); } k[] = {
         { "_ZN13RecordManager11getInstanceEv", (void (*)(void))m_get }, { "_ZN13RecordManager11startRecordEv", (void (*)(void))m_start },
         { "_ZN13RecordManager10stopRecordEv", (void (*)(void))m_stop }, { "_ZN13RecordManager11getRecStateEv", (void (*)(void))m_state },
         { "user_settings_wrapper_get_item", (void (*)(void))m_setting },
+        { "media_recorder_get_param", (void (*)(void))m_get_param }, { "media_recorder_set_param", (void (*)(void))m_set_param },
         { "media_service_get_stream_type", (void (*)(void))m_source },
         { "_ZN11GlassCoolie27handleRecordCaptureKeyEventEbh", (void (*)(void))m_key },
     };
@@ -248,6 +269,41 @@ int main(void) {
     g_state = IDLE;
     rounds(1000);
     assert(heard(""));
+
+    /* the N3: 60 pictures a second for a recording of ours, DJI's 50 again once it is over */
+    assert(g_sets == 0 && g_fps == 50);         /* the Goggles 3's was left alone all along */
+    g_n3 = 1, g_running = 0;
+    key(BY_QUICK_BAR, 0);
+    assert(g_fps_start == 60 && g_fps == 60);
+    rounds(60000);
+    assert(g_fps == 60 && g_sets == 1);
+    key(BY_QUICK_BAR, 0);
+    rounds(1000);
+    key(BY_QUICK_BAR, 0);                       /* the next one soon after: no need to set it again */
+    assert(g_fps_start == 60 && g_sets == 1);
+    rounds(10000);
+    key(BY_QUICK_BAR, 0);
+    rounds(10000);
+    assert(g_fps == 50 && g_sets == 2);
+    key(BY_QUICK_BAR, 0);
+    g_on = 0;                                   /* the session's end: at once */
+    rounds(1000);
+    assert(g_state == IDLE && g_fps == 50 && g_sets == 4);
+    g_on = 1, g_fail = 1;                       /* would not start: given back too */
+    key(BY_QUICK_BAR, 0);
+    rounds(10000);
+    assert(g_fps == 50 && g_sets == 6);
+    g_fail = 0, g_fps = 48;                     /* a rate that is not known is left as it is, and so is one not to be asked for */
+    key(BY_QUICK_BAR, 0);
+    rounds(1000);
+    key(BY_QUICK_BAR, 0);
+    rounds(10000);
+    g_fps = 50, g_known = 0;
+    key(BY_QUICK_BAR, 0);
+    rounds(1000);
+    key(BY_QUICK_BAR, 0);
+    rounds(10000);
+    assert(g_fps == 50 && g_sets == 6 && g_state == IDLE);
     printf("fpvos_rec_test: ok\n");
     return 0;
 }
