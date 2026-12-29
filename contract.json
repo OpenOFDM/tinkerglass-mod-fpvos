@@ -16,7 +16,7 @@
     "conf_file": "fpvos.conf",
     "settings_file": "fpvos.conf",
     "width_key": "max_bandwidth",
-    "width_default_mhz": 40,
+    "width_default_mhz": 20,
     "air_power_key": "air_power",
     "power_file": "power",
     "vtx_file": "vtx",

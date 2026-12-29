@@ -170,8 +170,8 @@ static void settings_more(int fd) {
 }
 
 static void setting(void) {
-    static const struct { const char *text; int mhz; } t[] = { { "", 40 }, { "max_bandwidth=20 MHz\n", 20 }, { "max_bandwidth=40 MHz\n", 40 }, { "at_start=1\nmax_bandwidth=5 MHz\n", 5 },
-                                                               { "max_bandwidth=7 MHz\n", 40 }, { "max_bandwidth_x=5 MHz\n", 40 } };
+    static const struct { const char *text; int mhz; } t[] = { { "", 20 }, { "max_bandwidth=20 MHz\n", 20 }, { "max_bandwidth=40 MHz\n", 40 }, { "at_start=1\nmax_bandwidth=5 MHz\n", 5 },
+                                                               { "max_bandwidth=7 MHz\n", 20 }, { "max_bandwidth_x=5 MHz\n", 20 } };
     char f[] = "/tmp/fpvos_setting_XXXXXX";
     const int fd = mkstemp(f);
     assert(fd >= 0 && setenv("FPVOS_SETTINGS", f, 1) == 0);
@@ -202,7 +202,7 @@ static void setting(void) {
     settings_more(fd);
     close(fd);
     unlink(f);
-    assert(fpvos_setting_width() == 40 && fpvos_setting_air().power == 25 && fpvos_setting_air().low_power == 1); /* no file */
+    assert(fpvos_setting_width() == 20 && fpvos_setting_air().power == 25 && fpvos_setting_air().low_power == 1); /* no file */
 }
 
 static void radio(void) {

@@ -11,7 +11,7 @@ recorded ones.
 
 How it works: [architecture.md](architecture.md).
 
-**Goggles N3:** this file is about the Goggles 3. The N3 package is experimental and has not run on an N3: [n3.md](n3.md).
+**Goggles N3:** this file is about the Goggles 3. The N3 port is experimental, has not run on an N3 and is not in the releases: [n3.md](n3.md).
 
 ## Running it
 
@@ -179,7 +179,8 @@ in `run/fpvos/told`. After Rotate the video mode is sent again, because the pict
 go to the modem with the policy (`FPVOS_POLICY_PROFILE`). As in fpvOS, MCS 10 at 40 MHz is for "Quality" only, and "Low latency" waits 10 to 80 s before a rate that failed is tried again. Power is a list of its own (`channels --power`, kept in the data directory's `power`) with what the last air unit linked has, by its model as in fpvOS's own receiver
 (`fpvos_air_offer()`, the session's note in `run/fpvos/vtx`); before one has said it, 25, 100 and 200 mW. An air unit gets the next lower one of a level it does not have (`fpvos_air_fit()`), since it would take an unknown one for "up to 500 mW".
 
-The defaults are fpvOS's too: 25 mW, up to 40 MHz, Balanced; only strips are off here and 2 there. Power, video mode and the camera's settings are kept for each air unit (`fpvos_unit.h`), the others count for all, as there.
+The defaults are fpvOS's too: 25 mW, Balanced; but strips are off here and 2 there, and the width goes up to 20 MHz here and 40 there: in the flight of 2026-12-29 all 6 breaks
+of the picture (47 to 63 ms, in 33 s) came at 40 MHz. A flight at 20 MHz to compare is still to come. Power, video mode and the camera's settings are kept for each air unit (`fpvos_unit.h`), the others count for all, as there.
 Host tests only, neither the exchange with a second air unit nor these defaults have run on the goggles. An air unit without a `power` file gets 25 mW, **so choose more in "Air unit power" before a flight**.
 Left out: fixed levels of power (at the user's word), "Auto" as a bandwidth (it is the same as 40 MHz with kestrel-air), MCS 1, 2, 4, 7, 9 and 11 (the radio has no such rates; it takes the next lower one) and 10 (the same as no limit).
 
@@ -584,7 +585,7 @@ it; noting the wall time from press to press. Then `ffprobe -v error -show_entri
       In about one of eight the start is half a symbol early, and the first burst is lost to finding that out. Before that was seen, such a
       link stayed up with every block wrong, until the host went back to 5 MHz.
     - Some changes still cost a picture.
-    **The width by itself** (2026-12-24, setting "Max bandwidth", 5 to 40 MHz, 40 if not set). Sessions as the menu starts them, P1 on the bench, strong signal, the setting
+    **The width by itself** (2026-12-24, setting "Max bandwidth", 5 to 40 MHz, 20 if not set). Sessions as the menu starts them, P1 on the bench, strong signal, the setting
     changed on the way in a file of the test's own (`FPVOS_SETTINGS`):
     - A session is at 20 MHz, MCS 8 about 8 s into the link and at 40 MHz a second later. Each change takes 0.1 to 0.15 s, back to 5 MHz 0.3 s. Since the
       bridge goes by the air unit's announcement most changes lose no packet: of the last 96, in every direction, with the packets counted, 6 lost some; before

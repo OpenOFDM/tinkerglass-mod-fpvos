@@ -15,7 +15,7 @@
 #define TG_FPVOS_CONF_FILE "fpvos.conf"
 #define TG_FPVOS_SETTINGS_FILE "fpvos.conf"
 #define TG_FPVOS_WIDTH_KEY "max_bandwidth"
-#define TG_FPVOS_WIDTH_DEFAULT_MHZ 40
+#define TG_FPVOS_WIDTH_DEFAULT_MHZ 20
 #define TG_FPVOS_AIR_POWER_KEY "air_power"
 #define TG_FPVOS_POWER_FILE "power"
 #define TG_FPVOS_VTX_FILE "vtx"

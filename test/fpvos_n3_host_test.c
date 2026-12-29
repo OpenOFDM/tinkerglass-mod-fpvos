@@ -180,7 +180,7 @@ static void receiver_start(void) {
     for (int pair = 0; pair < 2; pair++) {
         const char *a = receiver_args(pair, 0u);
         assert(!strncmp(a, " fpvos_view join --session ", 27) && strstr(a, " --assets=/assets ") && strstr(a, " --channel=24 "));
-        assert(strstr(a, " --width=auto:40 "));
+        assert(strstr(a, " --width=auto:20 "));
         assert(strstr(a, " --quad "));
         assert(!!strstr(a, " --bind ") == pair);
         assert(!!strstr(a, " --live-tx ") == !!TG_S2DSP_TX_LIVE);

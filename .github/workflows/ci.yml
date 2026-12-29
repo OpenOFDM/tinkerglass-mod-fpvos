@@ -173,7 +173,7 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -Wno-unused-function -Iinclude -Igen -Itinkerglass/device/sdk -Itest/android \
             -DN3_TX_LIVE test/fpvos_n3_host_test.c -lm -lpthread -o /tmp/fpvos_host_n3_tx_test
           /tmp/fpvos_host_n3_tx_test
-  # one zip for each goggles model in mod.json (zv902, zv300)
+  # one zip for each goggles model in mod.json (zv902; the N3 is left out, docs/n3.md)
   build:
     if: github.ref_type != 'tag'
     uses: tinkerglass-org/tinkerglass/.github/workflows/mod-build.yaml@0274146026e1a9c7ed356454fd2ff2709ceb27d8
