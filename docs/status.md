@@ -584,7 +584,7 @@ it; noting the wall time from press to press. Then `ffprobe -v error -show_entri
       In about one of eight the start is half a symbol early, and the first burst is lost to finding that out. Before that was seen, such a
       link stayed up with every block wrong, until the host went back to 5 MHz.
     - Some changes still cost a picture.
-    **The width by itself** (2026-12-24, setting "Max bandwidth", 5 to 40 MHz, 20 if not set). Sessions as the menu starts them, P1 on the bench, strong signal, the setting
+    **The width by itself** (2026-12-24, setting "Max bandwidth", 5 to 40 MHz, 40 if not set). Sessions as the menu starts them, P1 on the bench, strong signal, the setting
     changed on the way in a file of the test's own (`FPVOS_SETTINGS`):
     - A session is at 20 MHz, MCS 8 about 8 s into the link and at 40 MHz a second later. Each change takes 0.1 to 0.15 s, back to 5 MHz 0.3 s. Since the
       bridge goes by the air unit's announcement most changes lose no packet: of the last 96, in every direction, with the packets counted, 6 lost some; before

@@ -10,7 +10,7 @@
   "name": "fpvOS",
   "version": "0.1.0",
   "summary": "Receive fpvOS / Open8030 digital FPV video on the goggles' Sparrow2 DSP.",
-  "description": "Experimental digital FPV receiver for fpvOS / Open8030 air units (Caddx Ascent, BETAFPV P1) running the baseband PHY on the Sparrow2 (C5) CEVA-XC DSP of the DJI Goggles 3, with Open8030 MAC/link management and hardware video decode on the goggles. Goggles N3: unfinished port, receive only; it cannot pair or link with an air unit yet.",
+  "description": "Experimental digital FPV receiver for fpvOS / Open8030 air units (Caddx Ascent, BETAFPV P1) running the baseband PHY on the Sparrow2 (C5) CEVA-XC DSP of the DJI Goggles 3, with Open8030 MAC/link management and hardware video decode on the goggles. Goggles N3: experimental, and this build has never run on one. It transmits, with a power nobody has measured: have an antenna on every port before you power the goggles.",
   "authors": [
     {
       "name": "Benedikt Kleiner",
