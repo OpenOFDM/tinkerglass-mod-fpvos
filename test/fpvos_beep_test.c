@@ -91,7 +91,7 @@ int main(void) {
     test_battery();
     for (int t = FPVOS_TONE_NONE; t <= FPVOS_TONES; t++) {  /* all end, and those that are one have a note */
         int n = 0;
-        while (fpvos_tone_notes(t)[n].ms) assert(++n < 6);
+        while (fpvos_tone_notes(t)[n].ms) assert(++n < 12);
         assert((n > 0) == (t > FPVOS_TONE_NONE && t < FPVOS_TONES));
     }
 

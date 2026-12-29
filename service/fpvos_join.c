@@ -34,6 +34,7 @@
 #include "fpvos_hop.h"
 #include "fpvos_l1c_lite.h"
 #include "fpvos_beep.h"
+#include "fpvos_ui.h"
 #include "fpvos_rec.h"
 #include "fpvos_reply_loop.h"
 #include "fpvos_rate.h"
@@ -297,6 +298,11 @@ typedef struct {
     uint8_t          channel, on_air; /* the one the link is on; the one the modem says it is on */
     uint32_t         hops;          /* changes, as the modem counts them */
     int              hud_quality;   /* __atomic: of the last second, for the HUD */
+    fpvos_ui        *ui;            /* the fpvOS HUD and menu, NULL: the reception HUD */
+    int              ui_linked, ui_kbps; /* __atomic: the control thread's, for the UI */
+    uint32_t         ui_shown;      /* the UI thread's: pictures shown at `ui_shown_us` */
+    uint64_t         ui_shown_us;
+    int              ui_fps;
     uint32_t         ant_levels;    /* __atomic: S2_FIQ_LEVELS_OFF */
     int              level;         /* signal bars in the status, and since when */
     uint64_t         level_us;
@@ -393,9 +399,12 @@ static void join_on_lost(void *ctx) {
 static void join_on_osd(const ar8030_osd_screen *s, void *ctx) {
     join_ctx *c = (join_ctx *)ctx;
     fpvos_osd_link_screen(&c->osd, s);
+    fpvos_ui_osd(c->ui, s);
     const int tone = c->session ? fpvos_batt_step(&c->batt, fpvos_osd_batt(s), join_now_us()) : FPVOS_TONE_NONE;
-    if (tone) (void)fpvos_osd_link_tone(&c->osd, tone);
+    if (tone && !fpvos_ui_quiet(c->ui, tone)) (void)fpvos_osd_link_tone(&c->osd, tone);
 }
+
+static void join_on_osd_bytes(const uint8_t *data, size_t len, void *ctx) { fpvos_ui_air_bytes(((join_ctx *)ctx)->ui, data, len); }
 
 /* au_mu held. `strip`: 1 on, 0 for a whole picture; `parts`: how many make a picture. 1: queued, 0: not, -1: the queue was full: all but the one
  * being decoded are gone, until a keyframe */
@@ -471,6 +480,7 @@ static void join_on_au(const uint8_t *annexb, size_t len, int is_keyframe, void 
         const ar8030_air_times *t = fpvos_rx_air_times(c->rx);
         if (t) {
             fpvos_lat_arrived(&c->lat, now, t->capture_us, t->sent_us, now);
+            fpvos_lat_note(&c->lat, t->capture_us, is_keyframe);
             fpvos_video_captured(c->vout, now, t->capture_us);
         }
     }
@@ -507,6 +517,7 @@ static void join_on_strip(const ar8030_strip *s, const uint8_t *annexb, size_t l
     const ar8030_air_times *t = queued == 1 && s->last ? fpvos_rx_air_times(c->rx) : NULL;
     if (t) {
         fpvos_lat_arrived(&c->lat, c->strip_pts, t->capture_us, t->sent_us, now);
+        fpvos_lat_note(&c->lat, t->capture_us, s->key);
         fpvos_lat_whole(&c->lat, now - c->strip_pts);
         fpvos_video_captured(c->vout, c->strip_pts, t->capture_us);
     }
@@ -585,13 +596,19 @@ static void join_print_latency(const char *what, const fpvos_lat_stats *s, unsig
 
 /* Takes the pictures shown since the last call. */
 static void join_latency_take(join_ctx *c) {
+    static pthread_mutex_t one_taker = PTHREAD_MUTEX_INITIALIZER; /* the control thread, and the UI's */
     uint64_t pts;
     uint32_t dec, panel;
+    pthread_mutex_lock(&one_taker);
     while (fpvos_video_timing(c->vout, &pts, &dec, &panel)) {
+        fpvos_lat_one one;
         pthread_mutex_lock(&c->au_mu);
-        (void)fpvos_lat_shown(&c->lat, pts, dec, panel);
+        const int got = fpvos_lat_take(&c->lat, pts, dec, panel, &one);
+        const uint32_t lost = c->au_drops + __atomic_load_n(&c->damaged, __ATOMIC_RELAXED);
         pthread_mutex_unlock(&c->au_mu);
+        if (got) fpvos_ui_picture(c->ui, &one, pts + dec + panel, lost);
     }
+    pthread_mutex_unlock(&one_taker);
 }
 
 static void join_latency_status(join_ctx *c) {
@@ -694,7 +711,7 @@ static void join_on_mac(const open8030_mac_packet *pkt, void *ctx) {
     }
     if (what) join_use_air(c, l.air);
     if (what == 2) join_pair_save(c, &l);
-    if (what == 2 && c->session && c->pairing && l.links == 1u) (void)fpvos_osd_link_tone(&c->osd, FPVOS_TONE_PAIRED);
+    if (what == 2 && c->session && c->pairing && l.links == 1u && !fpvos_ui_quiet(c->ui, FPVOS_TONE_PAIRED)) (void)fpvos_osd_link_tone(&c->osd, FPVOS_TONE_PAIRED);
     if (l.foreign && !c->refused) {
         c->refused = 1;
         printf("join: the air unit is paired to another ground than %02x%02x%02x%02x\n",
@@ -2058,6 +2075,55 @@ static void join_hud(fpvos_hud_in *in, void *ctx) {
     in->mhz = fpvos_ch_mhz(__atomic_load_n(&c->channel, __ATOMIC_RELAXED));
 }
 
+/* The link's figures for the fpvOS UI, on its thread */
+static void join_ui_sample(fpvos_ui_link *l, void *ctx) {
+    join_ctx *c = (join_ctx *)ctx;
+    const uint64_t now = join_now_us(), came = __atomic_load_n(&c->burst_us, __ATOMIC_RELAXED);
+    memset(l, 0, sizeof *l);
+    l->linked = __atomic_load_n(&c->ui_linked, __ATOMIC_RELAXED);
+    l->can_send = l->linked;
+    l->pairing = __atomic_load_n(&c->pairing, __ATOMIC_RELAXED);
+    l->quality = __atomic_load_n(&c->hud_quality, __ATOMIC_RELAXED);
+    l->kbps = __atomic_load_n(&c->ui_kbps, __ATOMIC_RELAXED);
+    if (c->vout && now - c->ui_shown_us >= 1000000u) {
+        uint32_t shown = 0u;
+        fpvos_video_stats(c->vout, NULL, &shown, NULL, NULL);
+        c->ui_fps = c->ui_shown_us ? (int)((uint64_t)(shown - c->ui_shown) * 1000000u / (now - c->ui_shown_us)) : 0;
+        c->ui_shown = shown, c->ui_shown_us = now;
+    }
+    l->fps = c->ui_fps;
+    l->mcs = c->rate.received >= 0 ? k_fpvos_rate[c->rate.received].mcs : -99;
+    l->width_mhz = came && now < came + WIDTH_GONE_US ? (int)(__atomic_load_n(&c->burst_head[6], __ATOMIC_RELAXED) & 0xffu) : 5;
+    l->channel = __atomic_load_n(&c->channel, __ATOMIC_RELAXED);
+    l->mhz = fpvos_ch_mhz((uint8_t)l->channel);
+    pthread_mutex_lock(&c->au_mu);
+    l->latency_ms = c->lat.last.n ? (int)(fpvos_lat_ms(&c->lat.last, FPVOS_LAT_SUM, 50u) + 0.5) : -1;
+    l->video_width = (int)c->mode_seen.width, l->video_height = (int)c->mode_seen.height, l->video_fps = (int)c->mode_seen.fps;
+    l->lost = c->au_drops + __atomic_load_n(&c->damaged, __ATOMIC_RELAXED);
+    pthread_mutex_unlock(&c->au_mu);
+    pthread_mutex_lock(&c->s_mu);
+    if (c->link.have_air)
+        l->peer = (uint32_t)c->link.air[0] << 24 | (uint32_t)c->link.air[1] << 16 | (uint32_t)c->link.air[2] << 8 | c->link.air[3];
+    pthread_mutex_unlock(&c->s_mu);
+    l->last_video_us = __atomic_load_n(&c->last_video_us, __ATOMIC_RELAXED);
+}
+
+static void join_ui_latency(void *ctx) { join_latency_take((join_ctx *)ctx); }
+
+/* The UI ends the receiver: for good (BACK), or for the session to start it anew, to pair or with another Picture Size */
+static void join_ui_act(int what, void *ctx) {
+    join_ctx *c = (join_ctx *)ctx;
+    if (what == FPVOS_UI_DO_PAIR || what == FPVOS_UI_DO_UNPAIR) {
+        char path[320];
+        FILE *f = fpvos_run_file(path, sizeof path, TG_FPVOS_PAIR_FILE) == 0 ? fopen(path, "we") : NULL;
+        if (!f) return;
+        fputc(what == FPVOS_UI_DO_PAIR ? '1' : '0', f);
+        fclose(f);
+    } else if (what != FPVOS_UI_DO_STOP && what != FPVOS_UI_DO_RESTART) return;
+    __atomic_store_n(&c->end, what == FPVOS_UI_DO_STOP ? FPVOS_END_STOPPED : FPVOS_END_SETTING, __ATOMIC_SEQ_CST);
+    g_stop = 1;
+}
+
 static void join_status(join_ctx *c, const char *tone, const char *detail, const char *shortv, int level) {
     char name[48];
     snprintf(name, sizeof name, "%u MHz", open8030_channel_freq_khz(c->channel) / 1000u);
@@ -2391,7 +2457,8 @@ static void *join_ctl_worker(void *arg) {
             k->osd_bad = bad;
             /* a session shows DJI's UI all the time, without its O4 parts (preload/stock_osd.c): its menus work */
             const int osd = fpvos_osd_link_tick(&c->osd, kbps, quality);
-            fpvos_video_show_ui(c->vout, osd || c->session);
+            __atomic_store_n(&c->ui_kbps, kbps, __ATOMIC_RELAXED);
+            if (fpvos_ui_gone(c->ui)) fpvos_video_show_ui(c->vout, osd || c->session);
             if (c->session) {
                 const int level = (quality + 24) / 25;
                 if (level != c->level && now - c->level_us >= JOIN_LEVEL_US) {
@@ -2408,6 +2475,7 @@ static void *join_ctl_worker(void *arg) {
                 else join_status(c, "amber", "Linking", "Linking", -1);
                 fpvos_session_log_cap();
                 const int linked = !login && !unpaired;
+                __atomic_store_n(&c->ui_linked, linked, __ATOMIC_RELAXED);
                 join_width_setting(c);
                 join_rate_setting(c);
                 const int ours = join_unit(c, linked);
@@ -2960,16 +3028,25 @@ int cmd_join(int argc, char **argv) {
         rcfg.on_mac = join_on_mac;
         rcfg.on_osd = join_on_osd;
         rcfg.on_damage = join_on_lost;
+        rcfg.on_osd_bytes = join_on_osd_bytes;
         rcfg.cb_ctx = c;
+        if (c->session) fpvos_ui_video_prepare(c->data);
         c->vout = fpvos_video_open(FPVOS_CODEC_HEVC, c->mode.width ? (int)c->mode.width : 1920, c->mode.width ? (int)c->mode.height : 1080, 1, c->strips_use);
         if (!c->vout) fprintf(stderr, "join: warning: VC8000D video_out unavailable\n");
         else c->au_run = au_thr_ok = pthread_create(&au_thr, NULL, join_au_worker, c) == 0;
         if (c->vout && c->mode.width && !c->free_panel && fpvos_video_follow(c->vout, fpvos_video_fps(&c->mode)) != 0) printf("join: the panel cannot be locked to %u pictures a second\n", fpvos_video_fps(&c->mode));
         if (c->session && !c->vout) c->end = fpvos_video_open_failed_decoder() ? FPVOS_END_DECODER : FPVOS_END_SCREEN;
+        if (c->session && c->vout) { /* before the receivers, whose callbacks feed it */
+            const fpvos_ui_cfg ui = { .video = c->vout, .osd = &c->osd, .data_dir = c->data, .run_root = fpvos_run_root(),
+                                      .sample = join_ui_sample, .act = join_ui_act, .latency = join_ui_latency, .ctx = c };
+            c->ui = fpvos_ui_start(&ui);
+        }
+                if (c->ui) fpvos_hud_stop(); /* theirs ran until the screen was there; ours takes over */
         rx_thr_ok = c->end == FPVOS_END_STOPPED && join_receivers(c, &rcfg, width) && pthread_create(&rx_thr, NULL, join_rx_worker, c) == 0;
     }
 
 again: /* here for every link of a session */
+    __atomic_store_n(&c->ui_linked, 0, __ATOMIC_RELAXED);
     /* 1. Lock the TDD rhythm on the VTX downlink. */
     ;
     int locked = 0, bind_mode = 0;
@@ -2978,7 +3055,7 @@ again: /* here for every link of a session */
     uint32_t lock_slots = 0u;
     const int lock_tries = c->session ? JOIN_LOCK_TRIES_SESSION : JOIN_LOCK_TRIES;
     if (c->session && tuned) {
-        fpvos_video_show_ui(c->vout, 1);
+        if (fpvos_ui_gone(c->ui)) fpvos_video_show_ui(c->vout, 1);
         if (bind) join_status(c, "amber", JOIN_PRESS, "Pairing", -1);
         else join_status(c, "amber", "Waiting for the air unit", "Waiting", -1);
     }
@@ -3297,6 +3374,8 @@ again: /* here for every link of a session */
         pthread_mutex_unlock(&c->q_mu);
         pthread_join(rx_thr, NULL);
     }
+    fpvos_ui_stop(c->ui); /* before the video closes */
+    c->ui = NULL;
     fpvos_hud_leave();
     /* First of all the stock radio: nothing that can go wrong below may leave ours running. */
     fprintf(stderr, "fpvos_view: restoring stock O4 radio...\n");
