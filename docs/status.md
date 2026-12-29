@@ -178,6 +178,9 @@ Seen in the log of 2026-12-28: a P1 names itself and gets its list of power (25,
 and not again after two restarts of the receiver. Reported to work, without a log of it: Saturation at 10, 720p 60, Rotate, the channel move as it was then. An air unit that
 starts anew gets all of them again, also if it is back before the link counts as gone (that case in the host test only). Open: Max MCS and the profiles in flight; any other air unit, so also the GT Pro's 1 to 4 W.
 
+**OSD frozen or missing** (2026-12-29, from the n3 branch, host test only). The length of the air unit's MSP messages counts the type byte, so the parser took one byte too many of each. That put a 0 into every screen
+cut over two messages (more than 172 bytes), whose checksum then failed: the last good screen stayed, or none came.
+
 **Strips and Refresh Sync** (2026-12-28, from the n3 branch; [architecture.md](architecture.md)). **Tried on the bench only, not in flight**, with a P1 that kept overheating,
 so in runs of 20 to 45 s. Against a stand-in for DJI's library on a computer, 2, 3 and 4 strips come together right, also enlarged and with strips missing, and no decoder opens beside one that decodes.
 - **"Strips" is off by default and marked experimental**; fpvOS has 2. Live with 2 at 1080p 60, 720p 60 and 1408x1056 50, and with 3 at 1080p 60: no decoder errors, no tearing seen. Delay at 1080p 60, median: 39.6 ms
