@@ -280,6 +280,7 @@ typedef struct {
     int              strips_next, strips_step; /* another number is chosen: seconds since then, 0: none */
     int              strips_try;    /* 1: the note that a try is on is there, 2: it went well. The decoder thread's, then the end's */
     int              strips_bad;    /* the note has to stay */
+    int              searching;     /* atomic: Find Air Unit was chosen, and has not ended */
     int              strips_failed; /* atomic, for the menu: this many ended badly and are not tried again, 0: none */
     fpvos_strips_gate gate;         /* the decode thread's; kind also read __atomic */
     int              gate_anew;     /* __atomic: the strips stopped coming */
@@ -2098,6 +2099,7 @@ static void join_ui_sample(fpvos_ui_link *l, void *ctx) {
     l->linked = __atomic_load_n(&c->ui_linked, __ATOMIC_RELAXED);
     l->can_send = l->linked;
     l->pairing = __atomic_load_n(&c->pairing, __ATOMIC_RELAXED);
+    l->searching = !l->linked && __atomic_load_n(&c->searching, __ATOMIC_RELAXED);
     l->strips_failed = __atomic_load_n(&c->strips_failed, __ATOMIC_RELAXED);
     l->quality = __atomic_load_n(&c->hud_quality, __ATOMIC_RELAXED);
     l->kbps = __atomic_load_n(&c->ui_kbps, __ATOMIC_RELAXED);
@@ -2129,6 +2131,10 @@ static void join_ui_latency(void *ctx) { join_latency_take((join_ctx *)ctx); }
 /* The UI ends the receiver: for good (BACK), or for the session to start it anew, to pair or with another Picture Size */
 static void join_ui_act(int what, void *ctx) {
     join_ctx *c = (join_ctx *)ctx;
+    if (what == FPVOS_UI_DO_SEARCH) { /* cmd_join() does it while it waits */
+        if (!__atomic_load_n(&c->ui_linked, __ATOMIC_RELAXED)) __atomic_store_n(&c->searching, 1, __ATOMIC_RELAXED);
+        return;
+    }
     if (what == FPVOS_UI_DO_PAIR || what == FPVOS_UI_DO_UNPAIR) {
         char path[320];
         FILE *f = fpvos_run_file(path, sizeof path, TG_FPVOS_PAIR_FILE) == 0 ? fopen(path, "we") : NULL;
@@ -3111,11 +3117,16 @@ again: /* here for every link of a session */
             locked = join_seek(c, ant | stream_f, JOIN_SEEK_AGAIN, &lock_err, &lock_slots) > 0;
             if (lock_err != 0) break;
             if (!locked) tries = 0;
-        } else if (!locked && !bind_mode && asked == 0 && elsewhere && tries % JOIN_SEEK_EVERY == JOIN_SEEK_EVERY - 1) {
+        } else if (!locked && !bind_mode && asked == 0 && elsewhere &&
+                   (tries % JOIN_SEEK_EVERY == JOIN_SEEK_EVERY - 1 || __atomic_load_n(&c->searching, __ATOMIC_RELAXED))) {
+            const int chosen = __atomic_load_n(&c->searching, __ATOMIC_RELAXED);
             locked = join_elsewhere(c, ant | stream_f, &lock_err, &lock_slots);
+            if (chosen) printf("join: Find Air Unit: %s\n", locked ? "found" : "on no channel");
             if (lock_err != 0) break;
         }
+        __atomic_store_n(&c->searching, 0, __ATOMIC_RELAXED);
     }
+    __atomic_store_n(&c->searching, 0, __ATOMIC_RELAXED);
     pthread_mutex_lock(&c->rx_mu); /* the probe is for the lock phase only */
     if (c->rx_bind) fpvos_rx_destroy(c->rx_bind);
     c->rx_bind = NULL;

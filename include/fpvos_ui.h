@@ -23,6 +23,7 @@ typedef struct fpvos_ui fpvos_ui;
 /* What the receiver knows of the link, as the UI asks for it some times a second */
 typedef struct {
     int      linked, pairing, can_send;
+    int      searching;     /* the other channels are being listened on, as the menu asked */
     int      strips_failed; /* a number of strips that is not tried again, 0: none */
     int      quality;       /* 0..100 */
     int      kbps, fps;     /* of the video, over the last second */
@@ -53,6 +54,7 @@ enum {
     FPVOS_UI_DO_RESTART, /* start the video anew: Picture Size */
     FPVOS_UI_DO_PAIR,    /* open the pairing window */
     FPVOS_UI_DO_UNPAIR,  /* close it */
+    FPVOS_UI_DO_SEARCH,  /* look for the air unit on the other channels now; only listens */
 };
 
 /* The Picture Size that is kept, percent. The video output is given it before it opens. */
