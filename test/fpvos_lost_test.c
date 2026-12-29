@@ -23,6 +23,24 @@ static uint32_t good(int s) { return fpvos_lost_block(&L, 1, (uint8_t)s, 1); }
 static uint32_t hurt(int s) { return fpvos_lost_block(&L, 1, (uint8_t)s, 0); }
 static uint32_t lost(void) { return fpvos_lost_block(&L, 0, 0u, 0); }
 
+/* What fpvos_lost_wants() says of a block ahead of time is what fpvos_lost_block() does with it, whatever came before */
+static void test_wants(void) {
+    unsigned r = 7u, wanted = 0u, not_wanted = 0u;
+    fpvos_lost_init(&L);
+    for (int i = 0, top = 0; i < 200000; i++) {
+        r = r * 1103515245u + 12345u;
+        const unsigned x = r >> 16;
+        const int s = x % 4u ? ++top : top - (int)(x >> 4 & 7u), known = (x >> 7 & 7u) != 0u, whole = known && (x >> 10 & 3u) != 0u;
+        const int wants = fpvos_lost_wants(&L, known, (uint8_t)s);
+        const uint32_t did = fpvos_lost_block(&L, known, (uint8_t)s, whole);
+        if (whole) continue;
+        assert(wants == ((did & FPVOS_LOST_AGAIN) != 0u));
+        if (wants) wanted++;
+        else not_wanted++;
+    }
+    assert(wanted > 1000u && not_wanted > 1000u);
+}
+
 static void test_blocks(void) {
     fpvos_lost_init(&L);
     for (int s = 250; s < 300; s++) assert(good(s) == 0u);                  /* all well, over the end of the numbers */
@@ -131,6 +149,7 @@ static void test_number(void) {
 }
 
 int main(void) {
+    test_wants();
     test_blocks();
     test_number();
     printf("fpvos_lost_test: ok\n");

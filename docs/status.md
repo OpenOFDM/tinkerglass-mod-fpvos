@@ -693,6 +693,13 @@ it; noting the wall time from press to press. Then `ffprobe -v error -show_entri
     unreadable, though they were read, and count whether their packet comes again within 10 blocks (`join: bench: made unreadable and come again`). At 20 MHz: 38 of 38 first halves and
     31 of 31 second halves, 3 blocks later, no broken picture. At 40 MHz: 0 of 34 and 0 of 47, 13 and 17 decoder errors in 25 s. The reply was spoilt at 20 MHz's time, 1.3 ms after its
     header had gone. With the window moved by the reply's time: 36 of 36 and 43 of 43, no decoder error.
+    **The first half of a burst that is damaged whole did not come again: changed, not on the goggles yet** (2026-12-29). In the logs of all flights since the second halves are asked for, by the blocks whose number could be read:
+    of bursts with both halves damaged the first half came again 1 time of 9 at 40 MHz and 10 of 42 at 20, the second 9 of 9 and 28 of 32. At 20 MHz those that failed after few passes came back, those with some 40 and more did not.
+    About 8 of the 21 breaks in the picture in the flight of 2026-12-28 were such bursts. The cause: the reply was spoilt only once all of the half had been through the correction. At 40 MHz that begins 2,186 to 2,251 us
+    after the burst's begin (234 bursts traced on the bench) and the reply's header goes out at 2,249, so it was always too late. How it is now: architecture.md, "What it repeats".
+    In the timing model of the bridge at 40 MHz the reply was spoilt for 0 of 174 hopeless first halves before, and for all 174 now if one of the first 10 of 16 pairs is wrong; if only a later one is, still for none. No overrun.
+    To check on the bench first, as nothing but the header has ever been blanked: `FPVOS_HURT=0` at 40 MHz (it marks a half when it is through, so after the header) and look at `made unreadable and come again`.
+    None come again: the air unit goes by the header alone, and the late part (`FPVOS_AGAIN_LAST`) is of no use. Then `FPVOS_HURT=0` at 20 MHz, `over=`, and a flight.
     **Changes of width after that:** 48 changes between 20 and 40 MHz in two runs (the setting switched every 2 to 3 s; `FPVOS_AIR=1` has a bench run follow the settings' width and
     power), no block lost at any, no decoder error. Before, about 6 of 96 lost a burst. The step up to 40 MHz now wants 0.5 passes a pair at most (`FPVOS_WIDTH_UP40`), not 0.9.
     **Full power squashes the signal's peaks** (2026-12-25, bench, air unit disarmed, no motors; this corrects an earlier entry here that ruled full power out). Air unit the bench unit, MCS 8, live:

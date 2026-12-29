@@ -1885,6 +1885,8 @@ static struct {
     uint32_t gap_down[FPVOS_BURST_ANTS_MOST]; /* the gain before it */
     fpvos_again again;                  /* a burst that is to come again */
     uint32_t unread;                    /* a half of this one was wrong */
+    uint32_t asked;                     /* its first half has been asked for before all of it was through */
+    uint32_t blank, blank_slot;         /* the reply's symbol that is to be blanked next, 0: none; of that slot */
     fpvos_sway sway;                    /* the carrier within the burst */
     int32_t  turned;                    /* what the DSP turns by now */
     fpvos_bend bend;                    /* the air unit's amplifier. Stays from width to width */
@@ -2390,22 +2392,40 @@ static int32_t burst_us_to(uint32_t at) {
     return fpvos_wide_from(&g_b.t.s, at, 16u * burst_now()) / (int32_t)(g_b.t.s.per_ms / 200u) * 5 / 16;
 }
 
-/* The reply for a burst that could not be read: without its header it says nothing, and the burst comes again. The DSP makes these symbols
+/* The reply for a burst that could not be read: without its header it says nothing, and the burst comes again. Once that is out, the
+ * symbols behind it, one a step: they are 97 us each on the air, and the DSP is not to wait for all of them. The DSP makes these symbols
  * anew for every reply. */
+static void burst_blank(uint32_t slot, uint32_t sym, uint32_t n) {
+    volatile uint32_t *x = (volatile uint32_t *)(uintptr_t)(SCHED->slot[slot].addr + FPVOS_SLOT_SYM_AT + FPVOS_SLOT_SYM_BYTES * sym);
+    for (uint32_t i = 0u; i < n * FPVOS_SLOT_SYM_SAMPLES; i++) x[i] = 0u;
+    cm7_dsb();
+}
 static void burst_again(void) {
     const struct fpvos_sched *sc = SCHED;
-    const uint32_t k = sc->last_slot & 1u;
+    const uint32_t k = sc->last_slot & 1u, playing = sc->slot[k].state == FPVOS_SLOT_PLAYING;
     uint32_t due = 0u;
+    if (g_b.blank) {
+        if (k != g_b.blank_slot || !playing) {
+            g_b.blank = 0u;
+        } else {
+            burst_blank(k, g_b.blank, 1u);
+            g_b.blank = g_b.blank + 1u < FPVOS_SLOT_SYMBOLS ? g_b.blank + 1u : 0u;
+        }
+    }
     /* The window is 20 MHz's. At 40 the reply goes out 1.3 ms sooner after the burst, and with it its header: until 2026-12-25 it was
      * spoilt when it had long gone, and of 81 half bursts none came again */
     const int32_t sooner = ((int32_t)BURST_SHIFT(20u) - (int32_t)BURST_SHIFT(g_burst_mhz)) * 100 / 12288;
-    for (uint32_t i = 0u; i < 2u; i++)
-        if (g_b.again.bad[i]) due |= (uint32_t)fpvos_again_due(&g_b.again, i, sooner - burst_us_to(g_b.again.at[i]), sc->slot[k].state == FPVOS_SLOT_PLAYING);
+    for (uint32_t i = 0u; i < 2u && !due; i++)
+        if (g_b.again.bad[i]) due = fpvos_again_due(&g_b.again, i, sooner - burst_us_to(g_b.again.at[i]), playing);
     if (!due) return;
     fpvos_loop_spoilt(&g_loop);
-    volatile uint32_t *head = (volatile uint32_t *)(uintptr_t)(sc->slot[k].addr + FPVOS_SLOT_SYM_AT);
-    for (uint32_t i = 0u; i < 2u * FPVOS_SLOT_SYM_SAMPLES; i++) head[i] = 0u;
-    cm7_dsb();
+    if (due == 1u) {
+        burst_blank(k, 0u, 2u);
+    } else {
+        burst_blank(k, due - 1u, 1u);
+        g_b.blank = due < FPVOS_SLOT_SYMBOLS ? due : 0u;
+        g_b.blank_slot = k;
+    }
 }
 /* Half of the burst that is due or being read */
 static void burst_unread(uint32_t half) {
@@ -2582,7 +2602,7 @@ static void burst_begin(void) {
     fpvos_sway_begin(&g_b.sway, g_b.t.step);
     g_comb_tlm = (uint32_t)fpvos_comb_size_n((const int32_t (*)[2])&g_comb.w[0], 1u) | (uint32_t)fpvos_comb_size_n((const int32_t (*)[2])&g_comb.w[1], 1u) << 16;
     g_comb_tlm2 = g_b.ants < 4u ? 0u : (uint32_t)fpvos_comb_size_n((const int32_t (*)[2])&g_comb.w[2], 1u) | (uint32_t)fpvos_comb_size_n((const int32_t (*)[2])&g_comb.w[3], 1u) << 16;
-    g_b.k = g_b.unread = g_b.swayed = g_b.again_head = g_b.keep = g_b.hop_due = g_b.half_due = 0u;
+    g_b.k = g_b.unread = g_b.asked = g_b.swayed = g_b.again_head = g_b.keep = g_b.hop_due = g_b.half_due = 0u;
     g_b.state = BURST_SYMBOLS;
 }
 static void burst_measured(void) {
@@ -2655,6 +2675,19 @@ static void burst_tell(uint32_t whole) {
     cm7_dmb();
     g_b.made++;
     g_b.told_bb = bb_now();
+}
+
+/* The last two pairs of the first half are through, others are still to come. If one of them is wrong all of the half is, and its reply does not wait
+ * for the rest. Its packet's number is in the first pair, and tells whether it is wanted at all. */
+static void burst_ask_early(void) {
+    uint32_t wrong = 0u;
+    for (uint32_t p = g_b.pair - 2u; p < g_b.pair; p++) wrong |= fpvos_burst_fails(BURST_DSP(FPVOS_BURST_AT_HEAD + 4u * (FPVOS_BURST_H_FAILS + p)));
+    if (!wrong) return;
+    uint8_t seq = 0u;
+    const uint32_t kind = fpvos_lost_number((const volatile uint16_t *)(uintptr_t)(BURST_OUT(g_b.made) + 64u + FPVOS_BURST_BITS),
+                                            FPVOS_BURST_VECS(BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_RATE)), &seq);
+    g_b.asked = 1u;
+    if (kind != 2u && fpvos_lost_wants(&g_loop.lost, kind == 1u, seq)) burst_unread(0u);
 }
 
 static void burst_pairs(void) {
@@ -2908,6 +2941,7 @@ static uint32_t burst_step(void) {
         if (was == BURST_CORRECT) {
             for (uint32_t p = g_b.pair; p < g_b.pair + 2u && p < pairs; p++) g_correct_passes += fpvos_burst_took(BURST_DSP(FPVOS_BURST_AT_HEAD + 4u * (FPVOS_BURST_H_FAILS + p)));
             g_b.pair += 2u;
+            if (!g_b.half && !g_b.asked && g_b.pair < pairs) burst_ask_early();
         }
         if (g_b.pair >= pairs) {
             if (pairs) fpvos_loop_heard_wide(&g_loop, &BURST_DSP(FPVOS_BURST_AT_HEAD));
@@ -2938,7 +2972,7 @@ static uint32_t burst_step(void) {
                 kind = 0u;
             }
             if (wrong) g_b.unread = 1u;
-            if ((wrong ? kind != 2u : kind == 1u) && fpvos_loop_block(&g_loop, kind == 1u, seq, !wrong)) burst_unread(g_b.half); /* (2: nothing in it) */
+            if ((wrong ? kind != 2u : kind == 1u) && fpvos_loop_block(&g_loop, kind == 1u, seq, !wrong) && (g_b.half || !g_b.asked)) burst_unread(g_b.half); /* (2: nothing in it) */
             if (g_b.half && !g_b.unread) fpvos_again_good(&g_b.again);
             if (g_b.made - g_b.sent < BURST_SLOTS - 2u) burst_peek(rate), burst_tell(pairs != 0u);
             else g_b.overruns += 1u << 12;

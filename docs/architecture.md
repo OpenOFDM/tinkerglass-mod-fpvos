@@ -523,6 +523,9 @@ twice at 5 MHz, over both symbols, 4 times at 10 and 8 times at 20 and 40. `fpvo
   **What it repeats** (in flight, 2026-12-25): the second half of the burst before the one whose reply is missing, and that one's first half, in the next burst. So for a lost first half
   the reply to its own burst is spoilt, for a second half the reply to the next burst. The reply is spoilt 2,600 to 3,500 us after the burst's begin, just before its
   header goes out; at 40 MHz, where the reply follows the burst 1,311 us sooner, so much sooner too. Until 2026-12-25 it was not, and at 40 MHz nothing ever came again.
+  A first half that cannot be read takes long to fail, so the bridge asks at the first pair of code words that is wrong (`burst_ask_early()`), not after the last. Once the header is out
+  it blanks the rest of the reply instead, a symbol a step, up to 680 us after that window: 7 or more of the data's 12 symbols, which its code (rate 1/2) cannot make up for.
+  At 40 MHz that is the only way, because the first half's correction begins as the window ends. That the air unit takes such a reply for a missing one is not shown yet.
 
 ### Higher layers
 
