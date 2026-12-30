@@ -29,7 +29,7 @@ With `--region=auto` (the default for `join`, `tx-cal`, and `tx-safe`), `s2_dete
 2. Falls back to Android system properties (`persist.dji.country_code`, `dji.country_code`, `ro.boot.country_code`, `persist.sys.country`).
 3. Maps explicit FCC jurisdictions (`US`, `CA`, `PR`) to region block `0` (FCC); **all other or unknown values safely default to region block `1` (CE, `+12.5 dBm` cap)**.
 
-DJI's file for radio amateurs, `ham_cfg_support` (on the SD card or in `/factory_data`), selects FCC ahead of these, on both goggles. Whether you may send at that power is for your licence to say.
+The "FCC power" setting (off unless chosen) selects FCC ahead of these, on both goggles, at the next session start. Whether you may send at that power is for your licence to say.
 
 Users can explicitly select a region block on the CLI (`--region=auto|ce|fcc|0..14`), which stages the corresponding 8 KiB slice into volatile SHARERAM (`0x73000000`) via `CMD_WRITE_SHM` before calling `CMD_TX_PWR INIT`.
 

@@ -164,6 +164,12 @@
       "live": true,
       "help": "The air unit sends at 25 mW until the flight controller is armed, which keeps it cooler. The air unit remembers this. Disarmed and too hot it does so in any case. Recording by itself from arming to disarming needs this on: it is how the goggles know."
     },
+    "fcc_power": {
+      "type": "bool",
+      "label": "FCC power",
+      "default": false,
+      "help": "FCC limit anywhere. Check local law. Read at session start."
+    },
     "max_mcs": {
       "type": "enum",
       "label": "Max MCS",
