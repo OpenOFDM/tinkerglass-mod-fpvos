@@ -115,6 +115,11 @@ static int read_pwr_region_slice(uint32_t region_blk, uint8_t out[FPVOS_TX_PWR_B
     return 0;
 }
 
+/* DJI's own switch for radio amateurs, which its app looks for in these two places. */
+static int ham_cfg_present(void) {
+    return access(TG_S2DSP_HAM_CFG_SD_FILE, F_OK) == 0 || access(TG_S2DSP_HAM_CFG_FACTORY_FILE, F_OK) == 0;
+}
+
 uint32_t s2_detect_region_block(char cc_out[4]) {
     char cc[4] = { 0, 0, 0, 0 };
     /* 1. Live cp_nvram.bin region string at +0x52 (0x50-byte SDRH header + 2-byte prefix + ISO CC). */
@@ -151,6 +156,10 @@ uint32_t s2_detect_region_block(char cc_out[4]) {
         cc_out[1] = cc[1] ? cc[1] : '-';
         cc_out[2] = 0;
         cc_out[3] = 0;
+    }
+    if (ham_cfg_present()) {
+        fprintf(stderr, "s2_loader: ham_cfg_support present: FCC power block\n");
+        return FPVOS_TX_REGION_FCC;
     }
     return fpvos_tx_region_from_cc(cc);
 }
