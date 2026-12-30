@@ -5,7 +5,14 @@
  * msp/msp_osd.cpp, the camera IMU's messages from radio/air_imu.cpp, the axes from motion/imu_stream.cpp.
  * As in its flat frontend the panels stay level: pitch and yaw move them, roll does not tilt them.
  *
- * SPDX-License-Identifier: AGPL-3.0-or-later
+ * Parts of this file are ported from kestrel-gnd, the receiver of fpvOS (https://github.com/gehee/kestrel-gnd):
+ * msp/msp_osd.cpp, radio/air_imu.cpp, motion/imu_stream.cpp, dvr/rec_tracks.cpp.
+ * Copyright (C) 2026 gehee and the kestrel-gnd contributors.
+ * Those parts are free software under the GNU General Public License, version 3, as published by the Free
+ * Software Foundation, and come WITHOUT ANY WARRANTY; see LICENSES/GPL-3.0-only.txt. Changed for this mod
+ * since 2026-12-29.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only
  */
 #ifndef FPVOS_MOTION_INCLUDED
 #define FPVOS_MOTION_INCLUDED

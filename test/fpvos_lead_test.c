@@ -4,7 +4,14 @@
  * catch up by, 60 to fall back), and pictures that take a few jittery ms to get here. The cases and the air unit's side are kestrel-gnd's
  * tools/test/lead_lock_test.cpp, with a 100 Hz screen as in the Goggles 3 and a 60 Hz one added.
  *
- * SPDX-License-Identifier: AGPL-3.0-or-later
+ * Parts of this file are ported from kestrel-gnd, the receiver of fpvOS (https://github.com/gehee/kestrel-gnd):
+ * tools/test/lead_lock_test.cpp.
+ * Copyright (C) 2026 gehee and the kestrel-gnd contributors.
+ * Those parts are free software under the GNU General Public License, version 3, as published by the Free
+ * Software Foundation, and come WITHOUT ANY WARRANTY; see LICENSES/GPL-3.0-only.txt. Changed for this mod
+ * since 2026-12-28.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only
  */
 #undef NDEBUG
 #include <assert.h>

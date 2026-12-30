@@ -221,4 +221,5 @@ All sources are in [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES).
 ## License
 
 AGPL-3.0-or-later; see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+The parts ported from fpvOS are under [GPL-3.0](LICENSES/GPL-3.0-only.txt); NOTICE lists them.
 Not affiliated with, authorized, or endorsed by DJI, Artosyn, Caddx, BETAFPV, or Skyzone.

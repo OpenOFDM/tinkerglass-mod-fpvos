@@ -2,7 +2,8 @@ tinkerglass-mod-fpvos
 Copyright (c) 2026 Benedikt Kleiner
 
 This project is licensed under the GNU Affero General Public License v3.0 or
-later (AGPL-3.0-or-later); see LICENSE.
+later (AGPL-3.0-or-later); see LICENSE. Parts ported from fpvOS are under the
+GNU General Public License v3.0 (GPL-3.0-only); see below.
 
 Based on tinkerglass-mod-template from tinkerglass-org/tinkerglass
 (AGPL-3.0-or-later).
@@ -16,20 +17,36 @@ the session follow tinkerglass-org/tinkerglass-mod-analog (MacieGx, yi5, LAP87
 and contributors) and earlynerd/tinkerglass-mod-open-ofdm (both
 AGPL-3.0-or-later).
 
-The fpvOS HUD and menu (service/fpvos_ui_*.c) follow gehee/fpvOS and gehee/kestrel-gnd (GPL-3.0):
+Code and pictures from fpvOS
+----------------------------
 
-- The FPVOS OSD style's glyphs (assets/osd_fpvos.bin) are drawn by tools/hud/osd_fpvos from the vector glyphs of
-  kestrel-gnd (msp/betaflight_glyphs.cpp) and Chakra Petch SemiBold (SIL OFL, service/hud_font/OFL.txt).
-- The OSD font (include/osd_font_bf.h, GPL-3.0-only) is betaflight-configurator's default.mcm as a C table, made by
-  tools/make_osd_font.py of earlynerd/tinkerglass-mod-open-ofdm.
-- The idle screen's background (assets/idle_bg.bin) is fpvOS's receiver picture
+The files below contain code, tables or texts ported from fpvOS: gehee/kestrel-gnd (its receiver), gehee/kestrel-air
+(its air unit) and gehee/fpvOS. Copyright (C) 2026 gehee and the contributors of those projects. They are under the GNU
+General Public License, version 3 (GPL-3.0-only); the text is in LICENSES/GPL-3.0-only.txt. The ported parts stay under
+that license, and section 13 of both licenses allows them to be combined with the rest of this mod, which is under the
+AGPL. Each file names its sources. All of them were changed for this mod in December 2026, most from C++ to C.
+
+- HUD: service/fpvos_ui_hud.c, include/fpvos_ui_hud.h, include/fpvos_arena.h (ARENA), include/fpvos_layout.h (the spots
+  and their file), include/fpvos_motion.h (Dynamic HUD), service/fpvos_ui.c (clock, pairing texts, CPU load)
+- Menu: service/fpvos_ui_menu.c, include/fpvos_ui_menu.h (rows, labels, help texts, power levels)
+- Stats screen: service/fpvos_ui_stats.c, service/fpvos_ui_stats_page.c, include/fpvos_ui_stats.h
+- Where You Fly: service/fpvos_ui_region.c, service/fpvos_ui_region_data.c, include/fpvos_ui_region.h (the time zones
+  are tzdata's, public domain)
+- Refresh Sync LEAD: include/fpvos_lead.h, test/fpvos_lead_test.c
+- The air unit: include/fpvos_air.h (power levels), include/fpvos_air_set.h (camera and encoder settings),
+  include/fpvos_video.h (video modes), service/fpvos_ui_air.c, include/fpvos_ui_air.h, service/ar8030_osd.c,
+  include/ar8030_osd.h (its reports), service/open8030_mac.c (the channel list)
+- Recording: service/fpvos_streamrec.c (the telemetry track), include/fpvos_rec_arm.h (Record on Arm)
+- Tones: include/fpvos_beep.h
+- assets/osd_fpvos.bin, the glyphs of the FPVOS OSD style: drawn by tools/hud/osd_fpvos from the vector glyphs of
+  kestrel-gnd (msp/betaflight_glyphs.cpp) and Chakra Petch SemiBold (SIL OFL, service/hud_font/OFL.txt)
+- assets/idle_bg.bin, the idle screen's background: fpvOS's receiver picture
   (br-external/board/ascent-vrx-pro/rootfs-overlay/etc/kestrel/background.png), made 1920x1080 in 256 colours by
-  tools/hud/bake_bg.py; the wordmark's size, places and shadows are kestrel-gnd's (hud/hud_idle.cpp).
-- The Stats screen (fpvos_ui_stats.c, fpvos_ui_stats_page.c) is a port of kestrel-gnd's: its figures (build_stats)
-  and its page (ui_lvgl/view_stats.cpp).
-- Also ported from kestrel-gnd: the ARENA HUD (include/fpvos_arena.h, ui/arena.cpp), the HUD's spots and layout file
-  (include/fpvos_layout.h, ui/canopy_slots.cpp) and Where You Fly (fpvos_ui_region.c, fpvos_ui_region_data.c:
-  region/zones.cpp, zones_data.cpp from tzdata, public domain, and fpv_rules.cpp's table of licence-exempt ranges).
+  tools/hud/bake_bg.py; the wordmark's size, places and shadows are kestrel-gnd's (hud/hud_idle.cpp)
+- assets/icon.rgba, assets/tile.rgba and docs/images/logo.svg use fpvOS's name and look
+
+The OSD font (include/osd_font_bf.h, GPL-3.0-only) is betaflight-configurator's default.mcm as a C table, made by
+tools/make_osd_font.py of earlynerd/tinkerglass-mod-open-ofdm.
 
 Not affiliated with, authorized, or endorsed by DJI, Artosyn, Caddx, BETAFPV,
 or Skyzone.

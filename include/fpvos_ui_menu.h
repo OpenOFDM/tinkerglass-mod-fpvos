@@ -3,11 +3,18 @@
  *
  * Behaves as the menu of kestrel-gnd (github.com/gehee/kestrel-gnd, GPL-3.0), the fpvOS receiver: two sides (goggles, air
  * unit), values as the air unit reports them. All of its tabs and rows are listed; the ones with nothing behind them here
- * are greyed out. The code is new.
+ * are greyed out.
  *
  * Pure logic with no drawing, I/O or clock, for the host test. The caller locks.
  *
- * SPDX-License-Identifier: AGPL-3.0-or-later
+ * Parts of this file are ported from kestrel-gnd, the receiver of fpvOS (https://github.com/gehee/kestrel-gnd):
+ * the tabs, rows and settings of ui/menu_rows.cpp.
+ * Copyright (C) 2026 gehee and the kestrel-gnd contributors.
+ * Those parts are free software under the GNU General Public License, version 3, as published by the Free
+ * Software Foundation, and come WITHOUT ANY WARRANTY; see LICENSES/GPL-3.0-only.txt. Changed for this mod
+ * since 2026-12-29.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only
  */
 #ifndef FPVOS_UI_MENU_H
 #define FPVOS_UI_MENU_H

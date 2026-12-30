@@ -13,7 +13,14 @@
  * This is kestrel-gnd's display/lead_lock.hpp, lock_target.hpp and lead_runner.hpp in C, with their figures
  * (github.com/gehee/kestrel-gnd, GPL-3.0). Pure logic with no I/O or clock, for the host test.
  *
- * SPDX-License-Identifier: AGPL-3.0-or-later
+ * Parts of this file are ported from kestrel-gnd, the receiver of fpvOS (https://github.com/gehee/kestrel-gnd):
+ * display/lead_lock.hpp, display/lock_target.hpp, display/lead_runner.hpp.
+ * Copyright (C) 2026 gehee and the kestrel-gnd contributors.
+ * Those parts are free software under the GNU General Public License, version 3, as published by the Free
+ * Software Foundation, and come WITHOUT ANY WARRANTY; see LICENSES/GPL-3.0-only.txt. Changed for this mod
+ * since 2026-12-28.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only
  */
 #ifndef FPVOS_LEAD_H
 #define FPVOS_LEAD_H

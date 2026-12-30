@@ -5,7 +5,14 @@
  *
  * Derived from apoorv1in/fpvDROID native/ar8030/osd.h (GPL-2.0-or-later) and gehee/kestrel-gnd.
  *
- * SPDX-License-Identifier: AGPL-3.0-or-later
+ * Parts of this file are ported from kestrel-gnd, the receiver of fpvOS (https://github.com/gehee/kestrel-gnd):
+ * msp/msp_telem.cpp, system/air/unit.hpp, radio/ar8030_link_air.cpp.
+ * Copyright (C) 2026 gehee and the kestrel-gnd contributors.
+ * Those parts are free software under the GNU General Public License, version 3, as published by the Free
+ * Software Foundation, and come WITHOUT ANY WARRANTY; see LICENSES/GPL-3.0-only.txt. Changed for this mod
+ * since 2026-12-29.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only
  */
 #ifndef FPVOS_UI_AIR_H
 #define FPVOS_UI_AIR_H

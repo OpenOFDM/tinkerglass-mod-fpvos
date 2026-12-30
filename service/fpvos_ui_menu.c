@@ -1,7 +1,15 @@
 /*
  * fpvos_ui_menu.c — see fpvos_ui_menu.h.
  *
- * SPDX-License-Identifier: AGPL-3.0-or-later
+ * Parts of this file are ported from kestrel-gnd, the receiver of fpvOS (https://github.com/gehee/kestrel-gnd):
+ * the rows, labels and help texts of ui/menu_rows.cpp and ui/receiver_controls.cpp, the power levels of
+ * system/air/power.hpp, the values of system/air/encoder.hpp and system/air/camera.hpp.
+ * Copyright (C) 2026 gehee and the kestrel-gnd contributors.
+ * Those parts are free software under the GNU General Public License, version 3, as published by the Free
+ * Software Foundation, and come WITHOUT ANY WARRANTY; see LICENSES/GPL-3.0-only.txt. Changed for this mod
+ * since 2026-12-29.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only
  */
 #include <limits.h>
 #include <stdio.h>

@@ -7,7 +7,14 @@
  *
  * Pure logic with no I/O or clock, for the host test.
  *
- * SPDX-License-Identifier: AGPL-3.0-or-later
+ * Parts of this file are ported from kestrel-gnd and kestrel-air, the receiver and the air unit of fpvOS (https://github.com/gehee):
+ * kestrel-gnd system/air/power.hpp, kestrel-air src/radio/power_levels.h and src/unit/model.c.
+ * Copyright (C) 2026 gehee and the kestrel-gnd and kestrel-air contributors.
+ * Those parts are free software under the GNU General Public License, version 3, as published by the Free
+ * Software Foundation, and come WITHOUT ANY WARRANTY; see LICENSES/GPL-3.0-only.txt. Changed for this mod
+ * since 2026-12-27.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only
  */
 #ifndef FPVOS_AIR_H
 #define FPVOS_AIR_H

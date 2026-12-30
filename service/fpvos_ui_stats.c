@@ -2,7 +2,14 @@
  * The figures of fpvOS's Stats screen (include/fpvos_ui_stats.h): kestrel-gnd's build_stats (ui/gallery_stats.cpp,
  * GPL-3.0), without the slices and resends this receiver does not have.
  *
- * SPDX-License-Identifier: AGPL-3.0-or-later
+ * Parts of this file are ported from kestrel-gnd, the receiver of fpvOS (https://github.com/gehee/kestrel-gnd):
+ * ui/gallery_stats.cpp.
+ * Copyright (C) 2026 gehee and the kestrel-gnd contributors.
+ * Those parts are free software under the GNU General Public License, version 3, as published by the Free
+ * Software Foundation, and come WITHOUT ANY WARRANTY; see LICENSES/GPL-3.0-only.txt. Changed for this mod
+ * since 2026-12-29.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only
  */
 #include "fpvos_ui_stats.h"
 

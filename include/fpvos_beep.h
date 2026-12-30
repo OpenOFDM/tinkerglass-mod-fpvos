@@ -1,9 +1,16 @@
 /*
  * fpvos_beep.h — the tones of a session on the goggles' buzzer: how each sounds, and when the aircraft's battery gives one.
  *
- * On/off times and the battery's rules are those of fpvOS (gehee/kestrel-gnd), by behaviour; from the N3 fork. Pure: no I/O.
+ * On/off times and the battery's rules are those of fpvOS (gehee/kestrel-gnd); from the N3 fork. Pure: no I/O.
  *
- * SPDX-License-Identifier: AGPL-3.0-or-later
+ * Parts of this file are ported from kestrel-gnd, the receiver of fpvOS (https://github.com/gehee/kestrel-gnd):
+ * the tones of platform/pwm_beeper.cpp, the battery warning of msp/msp_osd.cpp.
+ * Copyright (C) 2026 gehee and the kestrel-gnd contributors.
+ * Those parts are free software under the GNU General Public License, version 3, as published by the Free
+ * Software Foundation, and come WITHOUT ANY WARRANTY; see LICENSES/GPL-3.0-only.txt. Changed for this mod
+ * since 2026-12-29.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only
  */
 #ifndef FPVOS_BEEP_H
 #define FPVOS_BEEP_H

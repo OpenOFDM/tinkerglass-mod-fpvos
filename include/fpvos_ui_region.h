@@ -2,7 +2,14 @@
  * fpvos_ui_region.h — SYSTEM > Where You Fly, as fpvOS has it (region/zones.hpp): a named time zone says the time the
  * clock shows and the country, whose rules say which channels are allowed.
  *
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * Parts of this file are ported from kestrel-gnd, the receiver of fpvOS (https://github.com/gehee/kestrel-gnd):
+ * region/zones.hpp.
+ * Copyright (C) 2026 gehee and the kestrel-gnd contributors.
+ * Those parts are free software under the GNU General Public License, version 3, as published by the Free
+ * Software Foundation, and come WITHOUT ANY WARRANTY; see LICENSES/GPL-3.0-only.txt. Changed for this mod
+ * since 2026-12-29.
+ *
+ * SPDX-License-Identifier: GPL-3.0-only
  */
 #ifndef FPVOS_UI_REGION_H
 #define FPVOS_UI_REGION_H

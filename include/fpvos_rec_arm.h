@@ -3,7 +3,14 @@
  * it disarms, unless it arms again by then. A recording the pilot started or stopped with Record is left as it is.
  * A start that nothing came of is asked again while armed (kestrel-gnd ui/record_on_arm.hpp).
  *
- * SPDX-License-Identifier: AGPL-3.0-or-later
+ * Parts of this file are ported from kestrel-gnd, the receiver of fpvOS (https://github.com/gehee/kestrel-gnd):
+ * ui/record_on_arm.hpp.
+ * Copyright (C) 2026 gehee and the kestrel-gnd contributors.
+ * Those parts are free software under the GNU General Public License, version 3, as published by the Free
+ * Software Foundation, and come WITHOUT ANY WARRANTY; see LICENSES/GPL-3.0-only.txt. Changed for this mod
+ * since 2026-12-29.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only
  */
 #ifndef FPVOS_REC_ARM_H
 #define FPVOS_REC_ARM_H

@@ -1,7 +1,14 @@
 /*
  * fpvos_ui_region.c — fpvOS's region/zones.cpp and region/rule_label.hpp in C. See fpvos_ui_region.h.
  *
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * Parts of this file are ported from kestrel-gnd, the receiver of fpvOS (https://github.com/gehee/kestrel-gnd):
+ * region/zones.cpp, region/rule_label.hpp.
+ * Copyright (C) 2026 gehee and the kestrel-gnd contributors.
+ * Those parts are free software under the GNU General Public License, version 3, as published by the Free
+ * Software Foundation, and come WITHOUT ANY WARRANTY; see LICENSES/GPL-3.0-only.txt. Changed for this mod
+ * since 2026-12-29.
+ *
+ * SPDX-License-Identifier: GPL-3.0-only
  */
 #include "fpvos_ui_region.h"
 

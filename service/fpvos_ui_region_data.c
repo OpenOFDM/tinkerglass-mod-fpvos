@@ -2,7 +2,14 @@
  * fpvos_ui_region_data.c — generated from fpvOS (gehee/kestrel-gnd) region/zones_data.cpp (tzdata, public domain) and
  * region/fpv_rules.cpp (its table of licence-exempt ranges, each with its regulator's text). Do not edit.
  *
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * Parts of this file are ported from kestrel-gnd, the receiver of fpvOS (https://github.com/gehee/kestrel-gnd):
+ * region/zones_data.cpp (tzdata, public domain), region/fpv_rules.cpp.
+ * Copyright (C) 2026 gehee and the kestrel-gnd contributors.
+ * Those parts are free software under the GNU General Public License, version 3, as published by the Free
+ * Software Foundation, and come WITHOUT ANY WARRANTY; see LICENSES/GPL-3.0-only.txt. Changed for this mod
+ * since 2026-12-29.
+ *
+ * SPDX-License-Identifier: GPL-3.0-only
  */
 #include <stdbool.h>
 
