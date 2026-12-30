@@ -502,7 +502,7 @@ int cmd_tx_cal(int argc, char **argv) {
         goto restore;
     }
 
-    if (live_tx && !TG_S2DSP_BOARD_N3) { /* the N3 sends at --tx-gain: its power tables are not known */
+    if (live_tx) {
         if (!reg_auto && s2_bridge_tx_pwr_stage_region(reg_blk, 3000) != 0) {
             fprintf(stderr, "tx-cal: failed to stage pwr.bin region=%u\n", reg_blk);
             goto restore;
