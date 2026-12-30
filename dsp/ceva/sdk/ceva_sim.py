@@ -1472,8 +1472,8 @@ class CevaSim:
                         self.vreg[4][8 + k] = self.a[8 + k] & M32
                     self._record_write("v4", pc, "vb_alu")
                     return i + 2
-                if (w1 & 0xFC1F) == 0x541C:
-                    vd = (w1 >> 5) & 0xF
+                if (w1 & 0xFF9F) == 0x559C:
+                    vd = 12 + ((w1 >> 5) & 3)
                     self.vreg[vd] = [0] * 16
                     self._record_write(f"v{vd}", pc, "vb_alu")
                     return i + 2

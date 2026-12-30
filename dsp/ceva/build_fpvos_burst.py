@@ -1247,7 +1247,10 @@ def emit_bend(a: ca.CevaAsm) -> None:
     shift("UP_SUMS")
     sums4 = [f"vi{8 + i}" for i in range(4)] + [f"vo{i}" for i in range(4)]
     for v in sums4:
-        a.vclr(v)
+        if v.startswith("vo"):
+            a.vclr(v)
+        else:
+            a.vxor(v, v, v)
     a.nop(2)
     a.mov32_r(SAMPLES, 0)
     a.mov32_r(64, "s0")
@@ -1425,7 +1428,7 @@ def emit_still(a: ca.CevaAsm, s: Shape) -> None:
     piped(a, "still_six_end", n, points_six, wk.free("vi11"), 2)
     a.label("still_known")
     # ---- nothing at both ends (PARTS is written directly on still_add pass 0 — no zeroing pass needed!)
-    a.vclr("vi0")
+    a.vxor("vi0", "vi0", "vi0")
     ends([(0, POINTS - 64), (1, POINTS + row)])
     a.nop(2)
     a.vstdw("vi0", 0)
@@ -1433,8 +1436,8 @@ def emit_still(a: ca.CevaAsm, s: Shape) -> None:
     # ---- the points' size, of every other vector, by lanes (pipelined VA.vmpyxp || VB.vadd16 || LS0.vlddw, non-NOP bkrep tail!)
     a.vmovi(-3, 0)
     a.vmovi(-5, 1)
-    a.vclr("vi4")
-    a.vclr("vi5")
+    a.vxor("vi4", "vi4", "vi4")
+    a.vxor("vi5", "vi5", "vi5")
     ends([(1, POINTS), (2, AWAY)])
     a.mov32_r(128, "s0")
     a.nop(2)
@@ -1479,7 +1482,7 @@ def emit_still(a: ca.CevaAsm, s: Shape) -> None:
         a.mov32_r(128, "s0")
         a.mov32_d(n // 2 - 3, 1)
         for i in range(4):
-            a.vclr(f"vi{i}")
+            a.vxor(f"vi{i}", f"vi{i}", f"vi{i}")
         a.nop(3)
         a.mov_lci0(1)
         # Prologue: vec 0 -> vi4..vi7, preload vec 1 OFFS -> vi10, p0 -> vi8 (gives >= 5 cycles from mov_lci0 to bkrep!)
@@ -3219,7 +3222,7 @@ def emit_subs_cp_mrc(a: ca.CevaAsm, s: Shape, t: Tables) -> None:
     a.nop(2)
 
     a.label("sub_zero_row")
-    a.vclr("vi0")
+    a.vxor("vi0", "vi0", "vi0")
     a.mov32_r(64, "s0")
     a.nop(3)
     repeat(a, s.vecs // 6, "sub_zero_row_end")
@@ -3248,7 +3251,7 @@ def emit_subs_cp_mrc(a: ca.CevaAsm, s: Shape, t: Tables) -> None:
     # Pipelined 2-vector peak-bit scanner: vi4 |= abs_xor(row[0..s.vecs-1]), vc1 = -15.
     a.label("sub_seen_row")
     a.mov32_r(64, "s0")
-    a.vclr("vi6")
+    a.vxor("vi6", "vi6", "vi6")
     a.nop(2)
     repeat(a, s.vecs // 2, "sub_seen_row_end")
     a.vlddw(0, "vi0", mode="s0")

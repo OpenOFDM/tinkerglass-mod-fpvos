@@ -1378,10 +1378,13 @@ def enc_va_vsqacx(va: int | str, vo_dst: int | str, parallel: bool = False) -> l
     return [0xEFA1 if parallel else 0xAFA1, 0xC000 | (a << 8) | (d - 12)]
 
 
-def enc_vb_vclr(vd: int | str, parallel: bool = False) -> list[int]:
-    """`VB.vclr{8op} vD[0]` (`0xBFF4 0x541C|(D<<5)`): zero all 16 lanes of any vi0..vo3."""
-    d = resolve_vreg(vd)
-    return [0xFFF4 if parallel else 0xBFF4, 0x541C | (d << 5)]
+def enc_vb_vclr(vo_dst: int | str, parallel: bool = False) -> list[int]:
+    """`VB.vclr{8op} voM[0]` (`0xBFF4 0x559C|(M<<5)`): zero all 16 lanes of voM.
+    Silicon-verified ONLY on vo0..vo3; 0x54xx on vi0..vi11 does NOT zero vi registers on Goggles 3."""
+    d = resolve_vreg(vo_dst)
+    if d < 12:
+        raise ValueError(f"VB.vclr requires vo0..vo3 (use vxor for vi0..vi11), got {vo_dst}")
+    return [0xFFF4 if parallel else 0xBFF4, 0x559C | ((d - 12) << 5)]
 
 
 def enc_vb_vaddint(va: int | str, parallel: bool = False) -> list[int]:
@@ -1970,8 +1973,8 @@ class CevaAsm:
     def vsqacx(self, va: int | str, vo_dst: int | str) -> None:
         self.emit(enc_va_vsqacx(va, vo_dst))
 
-    def vclr(self, vd: int | str) -> None:
-        self.emit(enc_vb_vclr(vd))
+    def vclr(self, vo_dst: int | str) -> None:
+        self.emit(enc_vb_vclr(vo_dst))
 
     def vabs16(self, va: int | str, vd: int | str) -> None:
         self.emit(enc_va_vabs16(va, vd))
