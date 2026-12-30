@@ -377,6 +377,10 @@ static void test_goggles3_pins(void)
     start(0x0fu, 20);
     CHECK(*slot(BANK1_REG) == 0x4bu && *slot(BANK2_REG) == 0x03u);
     check_seq(0x2a030001u, 0x00000001u, 0x294b0001u);
+    /* Both fold-up antennas are 0: a start of the receiver, at every change of width, leaves them */
+    g_fem_rx_b2 = 0u;
+    check_seq(0x2a000001u, 0x00000001u, 0x294b0001u);
+    g_fem_rx_b2 = 0x03u;
 
     /* Entering bypass: external LNA is bypassed BEFORE RFIC gain rises (+18 dB), avoiding ADC saturation. */
     n_wrs = 0;

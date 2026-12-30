@@ -1182,9 +1182,9 @@ static void reply_tpc(uint64_t now_us) {
     }
 
 #if !defined(S2_BOARD_N3)
-    int probe_busy = 0;
+    const uint8_t seen_b2 = g_ant_sel.rx_b2; /* the antennas pwr_snap is from: the tick below may change them */
+    const uint32_t probed = g_ant_inited && g_ant_sel.probing ? 2u + g_ant_sel.probe_ch : FPVOS_ANT_LANE_NONE;
     if (g_ant_inited) {
-        const int was_probing = (g_ant_sel.probing != 0u);
         struct fpvos_ant_sel_in ain;
         struct fpvos_ant_sel_out aout;
         ain.now_us        = now_us;
@@ -1197,14 +1197,12 @@ static void reply_tpc(uint64_t now_us) {
             ain.lane_atten[a] = (uint8_t)((g_rxg_tlm[a] >> 24) & 0x7fu);
             ain.lane_pwr[a]   = pwr_snap[a];
         }
-        uint8_t prev_b2 = g_ant_sel.rx_b2;
         fpvos_ant_sel_tick(&g_ant_sel, &ain, &aout);
-        probe_busy = was_probing || (g_ant_sel.probing != 0u);
         if (aout.rx_change && aout.rx_changed_lane >= 2u && aout.rx_changed_lane < 4u) {
             uint32_t ln = aout.rx_changed_lane;
             if (g_rxg_fix == RXGAIN_AUTO && g_rxg_on) {
                 uint32_t nb = g_rxg_base[ln], nd = g_rxg[ln].down;
-                fpvos_ant_gain_swap(&g_ant_sel, ln, prev_b2, aout.new_rx_b2,
+                fpvos_ant_gain_swap(&g_ant_sel, ln, seen_b2, aout.new_rx_b2,
                                     g_rxg_base[ln], g_rxg[ln].down, &nb, &nd);
                 g_rxg_base[ln] = nb;
                 g_rxg[ln].down = nd;
@@ -1219,21 +1217,22 @@ static void reply_tpc(uint64_t now_us) {
             g_ant_tx_cm    = aout.new_tx_cm;
             g_ant_tx_b2    = aout.new_tx_b2;
             g_ant_tx_due   = 1u;
+            if (g_loop.tpc.enabled) { /* else the chain sends at what it was last given, maybe long ago */
+                g_ant_tx_pwr_hdb = (int8_t)g_loop.tpc.cur_hdb;
+                g_ant_tx_pwr_upd = 1u;
+            }
         }
     }
-    if (!g_loop.tpc.enabled || probe_busy) return;
-#else
-    if (!g_loop.tpc.enabled) return;
 #endif
+    if (!g_loop.tpc.enabled) return;
 
     uint32_t ref_ant = 0xffu;
     /* Map physical TX antenna (ANT0..3) to current RXDFE lane (2 or 3) when visible in quad mode. */
     uint32_t want_lane = g_loop.tpc_ant;
 #if !defined(S2_BOARD_N3)
     if (g_ant_inited && n_ant == 4u && want_lane < 4u) {
-        uint32_t cand = 2u + (want_lane & 1u);
-        if (fpvos_ant_phys(cand, g_ant_sel.rx_b2) == want_lane) want_lane = cand;
-        else want_lane = 0xffu;
+        want_lane = fpvos_ant_tpc_lane(want_lane, seen_b2, probed);
+        if (want_lane == FPVOS_ANT_LANE_HIDDEN) return; /* back at the next tick; what was lost until then still counts */
     }
 #endif
     if (want_lane < n_ant && (g_rxg_tlm[want_lane] & 0x80000000u)) {
@@ -1242,6 +1241,9 @@ static void reply_tpc(uint64_t now_us) {
         uint32_t best_down = 0xffu;
         for (uint32_t a = 0u; a < n_ant; a++) {
             if (!(g_rxg_tlm[a] & 0x80000000u)) continue;
+#if !defined(S2_BOARD_N3)
+            if (a == probed) continue; /* another antenna's level: the power would jump with every probe */
+#endif
             uint32_t d = (g_rxg_tlm[a] >> 24) & 0x7fu;
             if (d < best_down) { best_down = d; ref_ant = a; }
         }
