@@ -355,11 +355,11 @@ int ar8030_s2_build_rfc_tx_prog_ex(uint8_t spi_port, uint8_t chain_mask,
 
     memset(out, 0, sizeof *out);
     (void)tx_lpf_code;
-    uint16_t spi_on[12], spi_rx[12];
-    size_t n_on = build_tx_on_spi_ex(cm, gain_code, fe, spi_on, 12u);
+    uint16_t spi_on[16], spi_rx[16];
+    size_t n_on = build_tx_on_spi_ex(cm, gain_code, fe, spi_on, 16u);
     if (n_on < 2u) return -4;
 
-    size_t n_rx = ar8030_s2_build_tx_off_spi(spi_rx, 12u);
+    size_t n_rx = ar8030_s2_build_tx_off_spi(spi_rx, 16u);
     if (n_rx >= 4u && fe && fe->rx_off) {      /* stock RX restore (s2-docs 07 TX timeline) */
         if ((cm & 1u) || fe->rx_off > 1u) { spi_rx[n_rx++] = rfic_word(0x20u, 0x01u); spi_rx[n_rx++] = rfic_word(0x21u, 0x7du); spi_rx[n_rx++] = rfic_word(0x21u, 0x7cu); }
         if ((cm & 2u) || fe->rx_off > 1u) { spi_rx[n_rx++] = rfic_word(0x28u, 0x01u); spi_rx[n_rx++] = rfic_word(0x29u, 0x7du); spi_rx[n_rx++] = rfic_word(0x29u, 0x7cu); }
@@ -403,7 +403,8 @@ int ar8030_s2_build_rfc_tx_prog_ex(uint8_t spi_port, uint8_t chain_mask,
     out->desc_words[d++] = rfc_spi_cmd(spi_port, (uint16_t)n_on, off_spi_on);
     int has_fem1 = (fe && fe->fem_bank1_en) ? 1 : 0;
     int has_fem2 = (fe && fe->fem_bank2_en) ? 1 : 0;
-    uint8_t fem1_off = (uint8_t)(has_fem1 ? (fe->fem_bank1_rx & ~0x1cu) : 0u);
+    uint8_t tx_fem_mask = (uint8_t)(((cm & 1u) ? 0x1cu : 0u) | ((cm & 2u) ? 0xe0u : 0u));
+    uint8_t fem1_off = (uint8_t)(has_fem1 ? (fe->fem_bank1_rx & ~tx_fem_mask) : 0u);
     if (has_fem1 && has_fem2) {
         /* Cold-switch: drop FEM#0 LNA/PA -> wait 2.0 us -> switch SPDT -> wait 4.1 us -> PA ON. */
         out->desc_words[d++] = 0x29000001u | ((uint32_t)fem1_off << 16);

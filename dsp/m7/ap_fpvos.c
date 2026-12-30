@@ -24,6 +24,9 @@
 
 #define FPVOS_RATE_BARE
 #include "../../include/fpvos_again.h"
+#if !defined(S2_BOARD_N3)
+#include "../../include/fpvos_ant_sel.h"
+#endif
 #include "../../include/fpvos_bend.h"
 #include "../../include/fpvos_combine.h"
 #include "../../include/fpvos_early.h"
@@ -128,6 +131,7 @@
 #define TX_PWR_OP_SET       2u
 #define TX_PWR_OP_CAL_SET   3u
 #define TX_PWR_OP_LOOPBACK  4u
+#define TX_PWR_OP_ANT_SW    5u
 
 #define SCHED_OP_CONFIG     1u
 #define SCHED_OP_START      2u
@@ -636,7 +640,10 @@ static uint32_t sched_config(const uint32_t *p, uint32_t nwords) {
                                                          TG_S2DSP_FEM_5G_TX, TG_S2DSP_FEM_5G_RX, burst)
              : !fpvos_sched_n3_quiet(spi, scnt, desc, dcnt)) return 0xe000002bu;
 #else
-    if (live && !fpvos_sched_desc_safe(desc, dcnt, SCHED_MAX_BURST)) return 0xe000002au;
+    if (live && (!fpvos_sched_desc_safe(desc, dcnt, SCHED_MAX_BURST) ||
+                 !fpvos_sched_desc_tx_match(desc, dcnt, TG_S2DSP_TXDFE_5G_LANE, fpvos_sched_spi_tx_mask(spi, scnt)))) {
+        return 0xe000002au;
+    }
 #endif
 
     sched_stop();
@@ -710,6 +717,14 @@ static int32_t          g_aside_by; /* how far from the place they are by now */
 static uint32_t         g_carry, g_carry_tx, g_carry_frac, g_says, g_rate_seq; /* told so often; the L1C has been told the ring's rate */
 static uint32_t         g_txpwr_due, g_txpwr_packed, g_txpwr_freq, g_txpwr_seq;
 static uint32_t         g_tpc_pwr_peak[4], g_ant_levels; /* the latter for the host: S2_FIQ_LEVELS_OFF */
+static uint64_t         g_tpc_tick_at;
+#if !defined(S2_BOARD_N3)
+static struct fpvos_ant_sel g_ant_sel;
+static uint8_t          g_ant_inited, g_ant_tx_route_en;
+static uint8_t          g_ant_rx_due, g_ant_rx_b2, g_ant_rx_lane;
+static uint8_t          g_ant_tx_due, g_ant_tx_cm, g_ant_tx_b2, g_ant_tx_pwr_upd;
+static int8_t           g_ant_tx_pwr_hdb;
+#endif
 #define BURST_SHIFT(mhz) g_burst_shift[(mhz) == 40u ? 2u : (mhz) == 20u ? 1u : 0u]
 
 static void duplex_reset(void) {
@@ -722,6 +737,11 @@ static void duplex_reset(void) {
     g_seek_on = g_seek_new = g_muted = 0u;
     g_burst_go = g_carry = g_says = g_rate_seq = 0u;
     g_txpwr_due = g_txpwr_seq = 0u;
+    g_tpc_tick_at = 0u;
+#if !defined(S2_BOARD_N3)
+    g_ant_inited = g_ant_tx_route_en = 0u;
+    g_ant_rx_due = g_ant_tx_due = g_ant_tx_pwr_upd = 0u;
+#endif
     g_seek.good = 0;
     g_lite_pwr[0] = g_lite_pwr[1] = g_lite_pwr[2] = g_lite_pwr[3] = 0u;
     g_tpc_pwr_peak[0] = g_tpc_pwr_peak[1] = g_tpc_pwr_peak[2] = g_tpc_pwr_peak[3] = g_ant_levels = 0u;
@@ -741,7 +761,21 @@ static void txpwr_keep(void) {
         if (mb->rsp_seq != g_txpwr_seq) return;
         g_txpwr_seq = 0u;
     }
-    if (!g_txpwr_due || g_rate_seq || mb->req_seq != mb->rsp_seq) return;
+    if (g_rate_seq || mb->req_seq != mb->rsp_seq) return;
+#if !defined(S2_BOARD_N3)
+    if (g_ant_tx_due) {
+        uint32_t a0 = 0x100u
+                    | (((uint32_t)g_ant_tx_cm & 0x0fu) << 12)
+                    | (((uint32_t)g_ant_tx_b2 & 0x0fu) << 16)
+                    | (((uint32_t)(uint8_t)g_ant_tx_pwr_hdb) << 24);
+        uint32_t a1 = 0x08u | (g_ant_tx_pwr_upd ? 0x10u : 0u);
+        g_ant_tx_due = 0u;
+        g_ant_tx_pwr_upd = 0u;
+        g_txpwr_seq = l1c_lite_post(FPVOS_L1C_CMD_SET_ANT_SW, a0, a1, 0u);
+        return;
+    }
+#endif
+    if (!g_txpwr_due) return;
     g_txpwr_due = 0u;
     g_txpwr_seq = l1c_lite_post(FPVOS_L1C_CMD_TX_PWR_SET, g_txpwr_freq, g_txpwr_packed, 0u);
 }
@@ -805,10 +839,26 @@ static void rxgain_keep(void) {
     for (uint32_t a = 0u; g_rxg_fix == RXGAIN_AUTO && g_rxg_on && a < n_ant; a++) {
         if (fpvos_rx_gain_ms(&g_rxg[a], g_lite_pwr[a])) g_rxg_due = 1u;
     }
-    if (!g_rxg_due || g_rxg_err >= 16u || g_txpwr_seq) return;
+#if !defined(S2_BOARD_N3)
+    const int ant_due = (g_ant_rx_due != 0u);
+#else
+    const int ant_due = 0;
+#endif
+    if ((!g_rxg_due && !ant_due) || g_rxg_err >= 16u || g_txpwr_seq) return;
     const uint32_t now = bb_now();
     if (!fpvos_sched_spi0_free(now, SCHED->next_tx, SCHED->period_q8, SCHED->burst_ticks)) return;
     if (g_bins_words && g_bins.on && g_track.taken && !g_track.missed && !fpvos_track_pause(&g_bins, g_block_lin, now)) return;
+#if !defined(S2_BOARD_N3)
+    if (ant_due) {
+        g_ant_rx_due = 0u;
+        const uint32_t steps = rxgain_lite_steps(n_ant);
+        const uint32_t flags = (g_rxg_fix == RXGAIN_AUTO)
+                             ? (0x05u | ((1u << g_ant_rx_lane) << 8))
+                             : 0x01u;
+        rxgain_lite_done(n_ant, l1c_lite_rpc(FPVOS_L1C_CMD_SET_ANT_SW, g_ant_rx_b2 & 0x03u, flags, steps) != FPVOS_L1C_OK);
+        return;
+    }
+#endif
     g_rxg_due = 0u;
     rxgain_apply();
 }
@@ -972,7 +1022,7 @@ static uint32_t ring_next(uint32_t base, uint32_t *end_bb28) {
 #define DSP_UNTOUCHED       0x80008000u
 #define WIRE_WORDS          3072u
 #define WIRE_WORDS_TLM      2752u
-_Static_assert(64u + FPVOS_WORDS_END + 16u <= WIRE_WORDS_TLM && WIRE_WORDS_TLM + 156u <= WIRE_WORDS, "short slot");
+_Static_assert(64u + FPVOS_WORDS_END + 16u <= WIRE_WORDS_TLM && WIRE_WORDS_TLM + 168u <= WIRE_WORDS, "short slot");
 #define TRACK_SURE          32u
 #define TRACK_ANCHOR        128u
 #define TRACK_OFF           (3 * FPVOS_BINS_ONE)  /* the prefix leaves 16 samples either way */
@@ -1085,29 +1135,41 @@ static uint32_t burst_ants_cur(void);
 static uint32_t burst_missed_cur(void);
 
 static void reply_tpc(uint64_t now_us) {
-    if (!g_loop.tpc.enabled) return;
-    if (g_loop.tpc_at && now_us - g_loop.tpc_at < FPVOS_TPC_TICK_US) return;
-    const uint32_t n_ant = g_burst_mhz ? burst_ants_cur() : (g_comb_on == 2u ? 4u : 2u);
-    uint32_t ref_ant = 0xffu;
-    if (g_loop.tpc_ant < n_ant && (g_rxg_tlm[g_loop.tpc_ant] & 0x80000000u)) {
-        ref_ant = g_loop.tpc_ant;
-    } else {
-        uint32_t best_down = 0xffu;
-        for (uint32_t a = 0u; a < n_ant; a++) {
-            if (!(g_rxg_tlm[a] & 0x80000000u)) continue;
-            uint32_t d = (g_rxg_tlm[a] >> 24) & 0x7fu;
-            if (d < best_down) { best_down = d; ref_ant = a; }
-        }
+#if !defined(S2_BOARD_N3)
+    if (g_loop.ant_mode_new) {
+        const volatile struct fpvos_l1c_mbox *mb =
+            (const volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
+        uint32_t cfg = g_loop.ant_mode_cfg;
+        g_loop.ant_mode_new = 0u;
+        uint8_t rx_mode = (uint8_t)(cfg & 1u);
+        uint8_t tx_mode = (uint8_t)((cfg >> 1) & 3u);
+        uint8_t tx_cm   = (uint8_t)((cfg >> 3) & 3u);
+        uint8_t tx_b2   = (uint8_t)((cfg >> 5) & 3u);
+        uint8_t rx_b2   = (uint8_t)((mb->fem_lna_mask >> 16) & 3u);
+        if (tx_cm == 0u) tx_cm = 1u;
+        g_ant_tx_route_en = (uint8_t)((cfg >> 7) & 1u);
+        fpvos_ant_sel_init(&g_ant_sel, rx_mode, tx_mode, rx_b2, tx_cm, tx_b2);
+        g_ant_inited = 1u;
+        g_loop.tpc_ant = fpvos_ant_primary_tx(&g_ant_sel);
     }
-    const int gain_valid = (ref_ant < 4u) ? 1 : 0;
-    const uint32_t atten_step = gain_valid ? ((g_rxg_tlm[ref_ant] >> 24) & 0x7fu) : 0u;
-    const uint32_t rx_power = gain_valid ? g_tpc_pwr_peak[ref_ant] : 0u;
-    const int32_t extra_margin = (gain_valid && ref_ant != g_loop.tpc_ant) ? 8 : 0;
+    const int need_tick = g_loop.tpc.enabled || g_ant_inited;
+#else
+    const int need_tick = g_loop.tpc.enabled;
+#endif
+    if (!need_tick) return;
+    if (g_tpc_tick_at && now_us - g_tpc_tick_at < FPVOS_TPC_TICK_US) return;
+    g_tpc_tick_at = now_us;
+
+    const uint32_t n_ant = g_burst_mhz ? burst_ants_cur() : (g_comb_on == 2u ? 4u : 2u);
+    uint32_t pwr_snap[4];
     uint32_t levels = 0u;
-    for (uint32_t a = 0u; a < n_ant; a++)
-        if (g_rxg_tlm[a] & 0x80000000u) levels |= fpvos_ant_level((g_rxg_tlm[a] >> 24) & 0x7fu, g_tpc_pwr_peak[a]) << (8u * a);
+    for (uint32_t a = 0u; a < 4u; a++) {
+        pwr_snap[a] = g_tpc_pwr_peak[a];
+        g_tpc_pwr_peak[a] = 0u;
+        if (a < n_ant && (g_rxg_tlm[a] & 0x80000000u))
+            levels |= fpvos_ant_level((g_rxg_tlm[a] >> 24) & 0x7fu, pwr_snap[a]) << (8u * a);
+    }
     g_ant_levels = levels;
-    g_tpc_pwr_peak[0] = g_tpc_pwr_peak[1] = g_tpc_pwr_peak[2] = g_tpc_pwr_peak[3] = 0u;
 
     const uint32_t missed_streak = g_burst_mhz ? burst_missed_cur() : g_track.missed;
     const volatile struct fpvos_l1c_tx_tlm *tt =
@@ -1118,9 +1180,90 @@ static void reply_tpc(uint64_t now_us) {
         reg_cap = (int32_t)(int8_t)(tt->solved_word1 & 0xffu);
         therm_throt = (int)((tt->temp_flags >> 1) & 1u);
     }
+
+#if !defined(S2_BOARD_N3)
+    int probe_busy = 0;
+    if (g_ant_inited) {
+        const int was_probing = (g_ant_sel.probing != 0u);
+        struct fpvos_ant_sel_in ain;
+        struct fpvos_ant_sel_out aout;
+        ain.now_us        = now_us;
+        ain.linked        = (int)fpvos_loop_linked(&g_loop);
+        ain.n_ant         = n_ant;
+        ain.therm_throt   = therm_throt;
+        ain.missed_streak = missed_streak;
+        for (uint32_t a = 0u; a < 4u; a++) {
+            ain.lane_valid[a] = (a < n_ant && (g_rxg_tlm[a] & 0x80000000u) && !g_rxg[a].wait) ? 1u : 0u;
+            ain.lane_atten[a] = (uint8_t)((g_rxg_tlm[a] >> 24) & 0x7fu);
+            ain.lane_pwr[a]   = pwr_snap[a];
+        }
+        uint8_t prev_b2 = g_ant_sel.rx_b2;
+        fpvos_ant_sel_tick(&g_ant_sel, &ain, &aout);
+        probe_busy = was_probing || (g_ant_sel.probing != 0u);
+        if (aout.rx_change && aout.rx_changed_lane >= 2u && aout.rx_changed_lane < 4u) {
+            uint32_t ln = aout.rx_changed_lane;
+            if (g_rxg_fix == RXGAIN_AUTO && g_rxg_on) {
+                uint32_t nb = g_rxg_base[ln], nd = g_rxg[ln].down;
+                fpvos_ant_gain_swap(&g_ant_sel, ln, prev_b2, aout.new_rx_b2,
+                                    g_rxg_base[ln], g_rxg[ln].down, &nb, &nd);
+                g_rxg_base[ln] = nb;
+                g_rxg[ln].down = nd;
+                g_rxg[ln].wait = 1u;
+            }
+            g_ant_rx_b2   = aout.new_rx_b2;
+            g_ant_rx_lane = (uint8_t)ln;
+            g_ant_rx_due  = 1u;
+        }
+        if (aout.tx_change && g_ant_tx_route_en) {
+            g_loop.tpc_ant = fpvos_ant_primary_tx(&g_ant_sel);
+            g_ant_tx_cm    = aout.new_tx_cm;
+            g_ant_tx_b2    = aout.new_tx_b2;
+            g_ant_tx_due   = 1u;
+        }
+    }
+    if (!g_loop.tpc.enabled || probe_busy) return;
+#else
+    if (!g_loop.tpc.enabled) return;
+#endif
+
+    uint32_t ref_ant = 0xffu;
+    /* Map physical TX antenna (ANT0..3) to current RXDFE lane (2 or 3) when visible in quad mode. */
+    uint32_t want_lane = g_loop.tpc_ant;
+#if !defined(S2_BOARD_N3)
+    if (g_ant_inited && n_ant == 4u && want_lane < 4u) {
+        uint32_t cand = 2u + (want_lane & 1u);
+        if (fpvos_ant_phys(cand, g_ant_sel.rx_b2) == want_lane) want_lane = cand;
+        else want_lane = 0xffu;
+    }
+#endif
+    if (want_lane < n_ant && (g_rxg_tlm[want_lane] & 0x80000000u)) {
+        ref_ant = want_lane;
+    } else {
+        uint32_t best_down = 0xffu;
+        for (uint32_t a = 0u; a < n_ant; a++) {
+            if (!(g_rxg_tlm[a] & 0x80000000u)) continue;
+            uint32_t d = (g_rxg_tlm[a] >> 24) & 0x7fu;
+            if (d < best_down) { best_down = d; ref_ant = a; }
+        }
+    }
+    const int gain_valid = (ref_ant < 4u) ? 1 : 0;
+    const uint32_t atten_step = gain_valid ? ((g_rxg_tlm[ref_ant] >> 24) & 0x7fu) : 0u;
+    const uint32_t rx_power = gain_valid ? pwr_snap[ref_ant] : 0u;
+    const int32_t extra_margin = (gain_valid && ref_ant != want_lane) ? 8 : 0;
+
     if (fpvos_loop_tpc(&g_loop, now_us, gain_valid, atten_step, rx_power,
                        extra_margin, missed_streak, reg_cap, therm_throt)) {
         g_loop.tpc_new = 0u;
+#if !defined(S2_BOARD_N3)
+        if (g_ant_tx_route_en) {
+            g_ant_tx_cm      = g_ant_sel.tx_cm;
+            g_ant_tx_b2      = g_ant_sel.tx_b2;
+            g_ant_tx_pwr_hdb = (int8_t)g_loop.tpc.cur_hdb;
+            g_ant_tx_pwr_upd = 1u;
+            g_ant_tx_due     = 1u;
+            return;
+        }
+#endif
         g_txpwr_packed = ((uint32_t)g_loop.tpc_ant & 0x0fu)
                        | (2u << 4)
                        | (((uint32_t)(uint8_t)(int8_t)g_loop.tpc.cur_hdb) << 16);
@@ -1699,6 +1842,12 @@ static void stream_tlm(uint32_t at) {
     tw[37] = g_ant_levels;
     tw[38] = (g_early.looks & 0xffffu) | (g_early.asked & 0xffu) << 16 | (g_early.guessed & 0xffu) << 24;
     tw[39] = (g_early.spoilt & 0xffffu) | (g_early.short_of & 0xffu) << 16 | (g_early.us / 16u > 255u ? 255u : g_early.us / 16u) << 24;
+#if !defined(S2_BOARD_N3)
+    tw[40] = g_ant_inited ? fpvos_ant_sel_pack_status(&g_ant_sel) : 0u;
+    tw[41] = g_ant_inited ? fpvos_ant_sel_pack_rssi(&g_ant_sel) : 0u;
+#else
+    tw[40] = tw[41] = 0u;
+#endif
 }
 
 static void apply_turn_words(const volatile uint32_t *v, uint32_t nwords, uint32_t *off_bytes, uint32_t done) {
@@ -3014,13 +3163,29 @@ static void burst_gain_set(void) {
         g_b.gain_seq = 0u;
         g_b.quiet_p = 0u; /* another noise */
     }
-    if (!g_rxg_due || g_rxg_err >= 16u || g_b.state < BURST_QUIET || g_txpwr_seq) return;
+#if !defined(S2_BOARD_N3)
+    const int ant_due = (g_ant_rx_due != 0u);
+#else
+    const int ant_due = 0;
+#endif
+    if ((!g_rxg_due && !ant_due) || g_rxg_err >= 16u || g_b.state < BURST_QUIET || g_txpwr_seq) return;
     uint32_t next = t->at;
     if (g_b.state != BURST_QUIET) {
         if (burst_us_to(fpvos_wide_add(&t->s, t->at, (int32_t)(16u * FPVOS_WIDE_SYMS * t->s.symbol))) > -10) return;
         next = fpvos_wide_add(&t->s, t->at, (int32_t)t->period);
     }
     if (burst_us_to(next) < 600) return;
+#if !defined(S2_BOARD_N3)
+    if (ant_due) {
+        g_ant_rx_due = 0u;
+        const uint32_t steps = rxgain_lite_steps(g_b.ants);
+        const uint32_t flags = (g_rxg_fix == RXGAIN_AUTO)
+                             ? (0x05u | ((1u << g_ant_rx_lane) << 8))
+                             : 0x01u;
+        g_b.gain_seq = l1c_lite_post(FPVOS_L1C_CMD_SET_ANT_SW, g_ant_rx_b2 & 0x03u, flags, steps);
+        return;
+    }
+#endif
     g_rxg_due = 0u;
     g_b.gain_seq = l1c_lite_post(FPVOS_L1C_CMD_SET_GAIN_STEPS, burst_mask(), rxgain_lite_steps(g_b.ants), 0u);
 }
@@ -3903,6 +4068,8 @@ static void handle_fpvs_cmd(const struct fpvs_req *req) {
             st = l1c_lite_rpc(FPVOS_L1C_CMD_TX_CAL_SET, args[0], args[1], args[2]);
         } else if (op == TX_PWR_OP_LOOPBACK) {
             st = l1c_lite_rpc(FPVOS_L1C_CMD_TX_LOOPBACK, args[0], args[1], args[2]);
+        } else if (op == TX_PWR_OP_ANT_SW) {
+            st = l1c_lite_rpc(FPVOS_L1C_CMD_SET_ANT_SW, args[0], args[1], args[2]);
         } else if (op != TX_PWR_OP_QUERY) {
             send_rsp(CMD_TX_PWR, 0xe0000041u, NULL, 0u);
             break;

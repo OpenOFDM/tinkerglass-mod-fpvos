@@ -71,6 +71,7 @@
 #define FPVOS_SAY_TX_CAP    29u     /* `count` = (uint8_t)(int8_t)max_hdb: goggles TX TPC user cap (0.5 dB steps) */
 #define FPVOS_SAY_TX_START  30u     /* `count` = (uint8_t)(int8_t)start_hdb: goggles TX TPC initial level (0.5 dB steps) */
 #define FPVOS_SAY_TX_MODE   31u     /* `count` = bit 0: auto TPC enabled; bits [2:1]: active TX antenna (0..3) */
+#define FPVOS_SAY_ANT_MODE  32u     /* `count` = bit0:rx_auto | [2:1]:tx_mode | [4:3]:init_tx_cm | [6:5]:init_tx_b2 | bit7:tx_route_en */
 #define FPVOS_LOOP_SPOILT_BLOCKS 12u /* blocks after a spoilt/damaged reply during which whole-block duplicates are expected */
 /* `automatic`: up to rate `max`, else always that one. `linked`: the handshake is over. */
 #define FPVOS_POLICY(on, automatic, max, linked) ((uint32_t)(on) | (uint32_t)(automatic) << 1 | (uint32_t)(max) << 2 | (uint32_t)(linked) << 5)
@@ -157,6 +158,7 @@ typedef struct {
     struct fpvos_tx_tpc tpc;        /* closed-loop goggles TX power controller */
     int32_t  tpc_min_hdb, tpc_max_hdb, tpc_start_hdb;
     uint32_t tpc_ant, tpc_why, tpc_new;
+    uint32_t ant_mode_cfg, ant_mode_new;
     uint64_t tpc_at;
     uint32_t bit[FPVOS_SAY_BITS][FPVOS_LOOP_WORDS], always[FPVOS_LOOP_WORDS], queue[FPVOS_LOOP_QUEUE][FPVOS_LOOP_WORDS];
     uint32_t turn[FPVOS_SAY_RATE_SETS][FPVOS_RATES][FPVOS_LOOP_WORDS];
@@ -193,6 +195,7 @@ static inline void fpvos_loop_reset(fpvos_reply_loop *l) {
     l->tpc_max_hdb = FPVOS_TPC_MAX_HDB;
     l->tpc_start_hdb = FPVOS_TPC_START_HDB;
     l->tpc_ant = l->tpc_why = l->tpc_new = 0u;
+    l->ant_mode_cfg = l->ant_mode_new = 0u;
     l->tpc_at = 0u;
     fpvos_tx_tpc_init(&l->tpc, 0, l->tpc_min_hdb, l->tpc_max_hdb, l->tpc_start_hdb);
     fpvos_loop_policy_off(l);
@@ -333,6 +336,9 @@ FPVOS_LOOP_FN uint32_t fpvos_loop_order(fpvos_reply_loop *l, uint32_t head) {
         l->tpc_at = 0u;
         l->tpc_why = (count & 1u) ? (uint32_t)FPVOS_TPC_WHY_INIT : 0u;
         l->tpc_new = 0u;
+    } else if (kind == FPVOS_SAY_ANT_MODE) {
+        l->ant_mode_cfg = count;
+        l->ant_mode_new = 1u;
     }
     l->last = no;
     return 1u;

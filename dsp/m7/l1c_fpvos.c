@@ -92,7 +92,7 @@ static void sync_gain_mbox(void)
         g_mbox.gain_byte[a] = g_gain_byte[a];
     }
 #if !defined(S2_BOARD_N3) /* the N3's stays 0: its amplifiers are not switched one by one */
-    g_mbox.fem_lna_mask = rfic_fem_lna_mask() | ((g_fem_rx_b1 & 0xffu) << 8);
+    g_mbox.fem_lna_mask = rfic_fem_lna_mask() | ((g_fem_rx_b1 & 0xffu) << 8) | ((g_fem_rx_b2 & 0xffu) << 16);
 #endif
 }
 
@@ -185,16 +185,25 @@ static enum fpvos_l1c_status handle_tune(uint32_t freq_arg, uint32_t mode_arg, i
         return FPVOS_L1C_BAD_ARG;
     }
 
-    /* Load factory amt.bin Band 4 trims from SHARERAM 0x73005000 if available. */
+    /* Load factory amt.bin Band 4 trims (LNA-ON and LNA-BYPASS) from SHARERAM 0x73005000 if available. */
+#if defined(S2_BOARD_N3)
     int8_t trims[4];
     if (fpvos_l1c_parse_amt_trims((const volatile uint8_t *)(uintptr_t)AMT_SHM_BASE, freq_mhz, trims)) {
         rfic_set_rx_trim(trims);
         for (unsigned a = 0u; a < 4u; a++) g_mbox.rx_trim[a] = trims[a];
-#if defined(S2_BOARD_N3)
         (void)fpvos_l1c_parse_amt_trims_lna((const volatile uint8_t *)(uintptr_t)AMT_SHM_BASE, freq_mhz, 1, trims);
         rfic_set_lna_byp_trim(trims);
-#endif
     }
+#else
+    int8_t tr_on[6], tr_byp[6];
+    if (fpvos_l1c_parse_amt_trims_n((const volatile uint8_t *)(uintptr_t)AMT_SHM_BASE, freq_mhz, 0, 6u, tr_on)) {
+        if (!fpvos_l1c_parse_amt_trims_n((const volatile uint8_t *)(uintptr_t)AMT_SHM_BASE, freq_mhz, 1, 6u, tr_byp)) {
+            for (unsigned a = 0u; a < 6u; a++) tr_byp[a] = 0;
+        }
+        rfic_set_rx_trim6(tr_on, tr_byp);
+        for (unsigned a = 0u; a < 4u; a++) g_mbox.rx_trim[a] = g_rx_gain_trim[a];
+    }
+#endif
 
     int auto_gain = (gain_arg == FPVOS_L1C_GAIN_KEEP || gain_arg == FPVOS_L1C_GAIN_STAY || gain_arg == FPVOS_L1C_GAIN_DB_MAX);
     uint8_t steps[4];
@@ -459,6 +468,54 @@ static uint32_t dispatch_cmd(uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2)
     case FPVOS_L1C_CMD_TX_LOOPBACK:
         return tx_run_loopback(a0, a1, a2, &g_mbox, &g_tx_tlm);
 #endif
+
+    case FPVOS_L1C_CMD_SET_ANT_SW: {
+#if defined(S2_BOARD_N3)
+        return FPVOS_L1C_BAD_CMD;
+#else
+        if (g_tx_active) return FPVOS_L1C_TX_REJECTED;
+        if (!(a0 & 0x100u)) {
+            uint32_t b2 = a0 & 0x3fu; /* bits[5:0] only; never touch RFIC reset pins 22/23 (0xc0) */
+            g_fem_rx_b2 = b2;
+            rfic_sync_lane_trims_from_b2();
+            for (unsigned a = 0u; a < 4u; a++) g_mbox.rx_trim[a] = g_rx_gain_trim[a];
+            if ((a1 & 1u) && g_mbox.state == FPVOS_L1C_STATE_RUNNING) {
+                uint32_t cur = S2_REG32(RF_GPIO_BANK2);
+                S2_REG32(RF_GPIO_BANK2) = (cur & ~0x3fu) | b2;
+                cm7_dsb();
+                if (!(a1 & 0x04u) && !(a2 & 0x80000000u) && (g_mbox.ant_mask & 0x0cu)) {
+                    (void)rfic_set_gain_steps(g_mbox.ant_mask & 0x0cu, g_gain_idx);
+                }
+            }
+        }
+        if ((a1 & 0x04u) && g_mbox.state == FPVOS_L1C_STATE_RUNNING) {
+            /* Atomic per-lane gain step update alongside SPDT switch (zero AGC transient). */
+            agc_reset(0);
+            uint32_t mask = (a1 >> 8) & 0x0fu;
+            if (!mask) mask = g_mbox.ant_mask & 0x0cu;
+            uint8_t steps[4];
+            for (unsigned a = 0u; a < 4u; a++) steps[a] = (uint8_t)((a2 >> (a << 3)) & 0xffu);
+            (void)rfic_set_gain_steps(mask, steps);
+        } else if ((a2 & 0x80000000u) && g_mbox.state == FPVOS_L1C_STATE_RUNNING) {
+            agc_reset(0);
+            uint8_t stp = (uint8_t)(a2 & 0x3fu);
+            uint8_t steps[4] = { stp, stp, stp, stp };
+            (void)rfic_set_gain_steps(g_mbox.ant_mask, steps);
+        }
+        enum fpvos_l1c_status st = FPVOS_L1C_OK;
+        if (a1 & 0x08u) {
+            uint8_t tx_cm  = (uint8_t)((a0 >> 12) & 0x0fu);
+            uint8_t tx_b2  = (uint8_t)((a0 >> 16) & 0x0fu);
+            int8_t  tx_pwr = (int8_t)((a0 >> 24) & 0xffu);
+            st = tx_route_set(g_mbox.center_khz, tx_cm, tx_b2, (a1 & 0x10u) != 0u, tx_pwr, &g_tx_tlm);
+        }
+        if ((a1 & 2u) && g_mbox.state == FPVOS_L1C_STATE_RUNNING) {
+            rxdfe_measure_power(g_mbox.rx_power);
+        }
+        sync_gain_mbox();
+        return st;
+#endif
+    }
 
     default:
         return FPVOS_L1C_BAD_CMD;

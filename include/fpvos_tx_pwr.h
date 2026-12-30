@@ -134,7 +134,7 @@ struct fpvos_tx_pwr_solution {
     uint32_t reject_mask;      /* 0 = SAFE & ALLOWED; nonzero = FPVOS_TX_REJ_* */
     uint8_t  band;             /* 3 (5.47-5.72G), 4 (5.725-5.874G), 5 (5.875-5.924G) */
     uint8_t  tx_lane;          /* 2 (RFIC1 Ch0) or 3 (RFIC1 Ch1) */
-    uint8_t  spdt_b2;          /* 0x5200c818 Bank 2 SPDT routing (0x02=ANT0/1, 0x01=ANT2/3) */
+    uint8_t  spdt_b2;          /* 0x5200c818 Bank 2 SPDT bit (G3: b0=Ch0 ANT0/2, b1=Ch1 ANT1/3; N3: 0) */
     uint8_t  fem_tx_b1;        /* 0x5200c814 Bank 1 PA-ON bits (0x14=FEM#0, 0xa0=FEM#1) */
     int8_t   pwr_bin_cap_hdb;  /* raw pwr.bin regulatory ceiling (0.5 dB; -100 = forbidden) */
     int8_t   eff_target_hdb;   /* clamped target power after all limits (0.5 dB) */
@@ -369,7 +369,10 @@ static inline void fpvos_tx_pwr_solve(const struct fpvos_tx_pwr_query *q,
     uint8_t ch = (uint8_t)(q->ant_idx & 1u);
     out->tx_lane   = (uint8_t)(2u + ch);
     out->fem_tx_b1 = (ch == 0u) ? 0x14u : 0xa0u;
-    out->spdt_b2   = (q->ant_idx < 2u) ? 0x02u : 0x01u;
+    /* Independent per-chain SPDT on G3 RF_GPIO_BANK2 (0x5200c818):
+     *   bit 0 (0x01): Ch0/FEM#0 (0=ANT0 fold-up, 1=ANT2 nose)
+     *   bit 1 (0x02): Ch1/FEM#1 (0=ANT1 fold-up, 1=ANT3 nose) */
+    out->spdt_b2   = (q->ant_idx >= 2u) ? (uint8_t)(1u << ch) : 0u;
 
     /* 2. Frequency -> Band 3/4/5 (5470..5924 MHz). */
     uint32_t f_mhz = (q->freq_khz + 500u) / 1000u;

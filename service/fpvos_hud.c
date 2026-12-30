@@ -39,7 +39,7 @@ static void settle(int *shown, int now, int by) { if (now > *shown + by || now <
 
 /* What is on the screen: levels move it by more than 1 or 2 dB only, the quality by more than 5. `low`: looks without a bar on any antenna,
  * up and down; `weak`: that has lasted */
-typedef struct { int db, ant[4], quality, low, weak; } hud_shown;
+typedef struct { int db, ant[G3H_ANTS], quality, low, weak; } hud_shown;
 
 static void hud_params(const fpvos_hud_in *in, const fpvos_hud_set *set, hud_shown *shown, g3h_params_t *out) {
     static const int ROW[4] = { G3H_R0, G3H_R1, G3H_A2, G3H_A3 };
@@ -47,13 +47,61 @@ static void hud_params(const fpvos_hud_in *in, const fpvos_hud_set *set, hud_sho
     out->side = set->side;
     out->vpos = set->vpos;
     out->size = set->size;
-    for (int a = 0; a < 4; a++) if (in->ants >> a & 1u) out->used |= 1u << ROW[a];
-    out->shown = 1u << G3H_A2 | 1u << G3H_A3 | 1u << G3H_R0 | 1u << G3H_R1;
     if (in->mhz > 0 && in->mhz < 10000) snprintf(out->channel, sizeof out->channel, "%d", in->mhz);
     else memcpy(out->channel, "--", 3u);
     /* The colour: what gets lost. 80: 1 % of the blocks, 55: 5 %, 20: 20 % */
     settle(&shown->quality, in->quality, 5);
     out->quality = shown->quality >= 70 ? 3 : shown->quality >= 35 ? 2 : 1;
+
+    if (in->ant_div) {
+        /* Goggles 3 6-antenna mode: A0/A1 (fold-up paddles), A2/A3 (nose X), H0/H1 (headband). */
+        const uint32_t rx_b2 = in->ant_div & 3u;
+        const uint32_t tx_cm = (in->ant_div >> 2) & 3u;
+        const uint32_t tx_b2 = (in->ant_div >> 4) & 3u;
+        out->shown = (1u << G3H_A2) | (1u << G3H_A3) | (1u << G3H_R0) | (1u << G3H_R1) | (1u << G3H_H0) | (1u << G3H_H1);
+        if (in->ants & 1u) out->used |= 1u << G3H_H0;
+        if (in->ants & 2u) out->used |= 1u << G3H_H1;
+        if (in->ants & 4u) out->used |= 1u << ((rx_b2 & 1u) ? G3H_R0 : G3H_A2);
+        if (in->ants & 8u) out->used |= 1u << ((rx_b2 & 2u) ? G3H_R1 : G3H_A3);
+        if (tx_cm & 1u) out->tx_mask |= 1u << ((tx_b2 & 1u) ? G3H_R0 : G3H_A2);
+        if (tx_cm & 2u) out->tx_mask |= 1u << ((tx_b2 & 2u) ? G3H_R1 : G3H_A3);
+        if (!(out->cvbs_ok = in->video)) {
+            shown->low = shown->weak = 0;
+            return;
+        }
+        int lv[G3H_ANTS];
+        lv[G3H_A2] = (int)(in->ant_rssi & 0xffu);
+        lv[G3H_A3] = (int)((in->ant_rssi >> 8) & 0xffu);
+        lv[G3H_R0] = (int)((in->ant_rssi >> 16) & 0xffu);
+        lv[G3H_R1] = (int)((in->ant_rssi >> 24) & 0xffu);
+        lv[G3H_H0] = (int)(in->levels & 0xffu);
+        lv[G3H_H1] = (int)((in->levels >> 8) & 0xffu);
+        /* Fallback to active lane level before first probe populates ant_rssi. */
+        if (!lv[(rx_b2 & 1u) ? G3H_R0 : G3H_A2]) lv[(rx_b2 & 1u) ? G3H_R0 : G3H_A2] = (int)((in->levels >> 16) & 0xffu);
+        if (!lv[(rx_b2 & 2u) ? G3H_R1 : G3H_A3]) lv[(rx_b2 & 2u) ? G3H_R1 : G3H_A3] = (int)((in->levels >> 24) & 0xffu);
+        int best = -128, bars = 0;
+        for (int s = 0; s < G3H_ANTS; s++) {
+            const int active = (out->used >> s & 1u) != 0u;
+            if (!lv[s]) continue;
+            settle(&shown->ant[s], lv[s] - 128, 2);
+            out->bars[s] = level_bars(shown->ant[s]);
+            if (!active) continue;
+            if (lv[s] - 128 > best) best = lv[s] - 128;
+            if (out->bars[s] > bars) bars = out->bars[s];
+        }
+        if (best > -128) settle(&shown->db, best, 1);
+        out->sig_db = shown->db;
+        if (best == -128) return;
+        if (!bars) shown->low += shown->low < LOW;
+        else shown->low -= shown->low > 0;
+        if (shown->low == LOW) shown->weak = 1;
+        else if (!shown->low) shown->weak = 0;
+        if (shown->weak && out->quality > 2) out->quality = 2;
+        return;
+    }
+
+    for (int a = 0; a < 4; a++) if (in->ants >> a & 1u) out->used |= 1u << ROW[a];
+    out->shown = 1u << G3H_A2 | 1u << G3H_A3 | 1u << G3H_R0 | 1u << G3H_R1;
     if (!(out->cvbs_ok = in->video)) { /* NO SIG: no level, no bars */
         shown->low = shown->weak = 0;
         return;

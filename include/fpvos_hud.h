@@ -20,8 +20,10 @@ typedef struct { int side, vpos, size; } fpvos_hud_set;
 
 /* What the receiver knows */
 typedef struct {
-    unsigned ants;          /* the antennas that are added up, bit 0..3 */
-    uint32_t levels;        /* fpvos_ant_level() of each, 8 bits: dBm + 128, 0: not known */
+    unsigned ants;          /* the antennas that are added up, bit 0..3 (RXDFE lanes 0..3) */
+    uint32_t levels;        /* fpvos_ant_level() of lanes 0..3, 8 bits each: dBm + 128, 0: not known */
+    uint32_t ant_div;       /* S2_FIQ_ANT_DIV_OFF (0 = legacy 4-ant HUD; nonzero = G3 6-ant HUD) */
+    uint32_t ant_rssi;      /* S2_FIQ_ANT_RSSI_OFF: ANT0..3 calibrated dBm + 128 (8 bits each) */
     int      video;         /* pictures come */
     int      quality;       /* fpvos_rate_quality() of the last second */
     int      mhz;           /* the channel */

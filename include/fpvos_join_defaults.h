@@ -32,9 +32,9 @@ static inline void fpvos_join_tx_defaults(ar8030_s2_rfc_tx_fe_opts *fe, uint8_t 
         fe->rx_off = 2u; /* ant 0/1 are on the chip that transmits */
     } else {
         *gain = AR8030_S2_TX_GAIN_SAFE_MAX;
-        fe->fem_bank2_en = 1u; /* 6 to 7 dB more on air */
-        fe->fem_bank2_tx = 0x01u;
-        fe->fem_bank2_rx = 0x02u;
+        fe->fem_bank2_en = 1u; /* nose crossed pair (+3.5 dBi); bit0=Ch0, bit1=Ch1 */
+        fe->fem_bank2_tx = 0x03u;
+        fe->fem_bank2_rx = 0x03u;
         fe->rx_mute = 1u; /* the video after our reply comes out cleaner (s2-docs 07) */
     }
 }
