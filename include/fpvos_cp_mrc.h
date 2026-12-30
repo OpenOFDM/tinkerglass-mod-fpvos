@@ -1,4 +1,13 @@
-/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * Parts of this file are derived from fpvDROID (https://github.com/apoorv1in/fpvDROID): the places and signs of
+ * the pilots, from native/ar8030/phy.cpp.
+ * Copyright (C) 2026 apoorv1in and the fpvDROID contributors.
+ * Those parts are free software under the GNU General Public License, version 2 or (at your option) any later
+ * version, and come WITHOUT ANY WARRANTY. This mod uses them under version 3; see LICENSES/GPL-3.0-only.txt.
+ * Changed for this mod since 2026-12-25.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-2.0-or-later
+ */
 /*
  * fpvos_cp_mrc.h — Per-subcarrier 4-antenna MRC + regularized 4x4 MMSE-IRC weight engine
  *                  and lock-free AP <-> CP (416 MHz Cortex-M7) shared-memory protocol.

@@ -8,7 +8,11 @@
  * Software Foundation, and come WITHOUT ANY WARRANTY; see LICENSES/GPL-3.0-only.txt. Changed for this mod
  * since 2026-12-17.
  *
- * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only
+ * Parts of this file are derived from Open8030 (https://github.com/gehee/Open8030): the check of the control
+ * messages, from src/mac.c.
+ * Copyright (c) 2026 mh1412 and contributors. MIT License; see LICENSES/MIT-Open8030.txt.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only AND MIT
  */
 #include "open8030_mac.h"
 

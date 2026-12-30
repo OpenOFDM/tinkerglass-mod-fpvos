@@ -10,7 +10,15 @@ Based on tinkerglass-mod-template from tinkerglass-org/tinkerglass
 
 AR8030 PHY geometry, WiMAX IEEE 802.16e QC-LDPC decoder, H.265 0x80 record
 framing, and FE A5 OSD/command codecs are derived from apoorv1in/fpvDROID
-(GPL-2.0-or-later) and gehee/Open8030 (MIT) / gehee/fpvOS (GPL-3.0).
+(GPL-2.0-or-later, used here under version 3: LICENSES/GPL-3.0-only.txt), in
+service/ar8030_dsp_rx.c, ar8030_ldpc.c, ar8030_osd.c, ar8030_rx_wide.c,
+ar8030_stream.c, fpvos_reply.c and fpvos_ui_air.c, include/ar8030_fastmath.h,
+ar8030_osd.h, ar8030_phy.h, fpvos_cp_mrc.h and fpvos_ui_air.h, and
+dsp/ceva/build_fpvos_dsp.py.
+
+The MAC follows the protocol documentation of gehee/Open8030 (MIT, Copyright (c)
+2026 mh1412 and contributors: LICENSES/MIT-Open8030.txt). Code from it is in
+service/open8030_mac.c, include/fpvos_hop.h and service/fpvos_ui.c.
 
 The Select Aircraft row, recording, clip polling, the handling of DJI's UI and
 the session follow tinkerglass-org/tinkerglass-mod-analog (MacieGx, yi5, LAP87

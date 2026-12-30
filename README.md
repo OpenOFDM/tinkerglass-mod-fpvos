@@ -214,12 +214,23 @@ ln -s /path/to/tinkerglass-mod-fpvos mods-external/fpvos
 
 ## Credits
 
-[fpvOS and Open8030](https://github.com/gehee) by gehee, whose name and look the logo and icons use;
-[fpvDROID](https://github.com/apoorv1in/fpvDROID) and the N3 port by apoorv1in; and the tinkerglass, Analog and OpenOFDM mods.
-All sources are in [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES).
+| Project | What comes from it | License |
+|---|---|---|
+| [fpvOS](https://github.com/gehee/fpvOS), [kestrel-gnd](https://github.com/gehee/kestrel-gnd) and [kestrel-air](https://github.com/gehee/kestrel-air) by gehee | The fpvOS HUD, ARENA, menu and Stats screen; the idle screen and OSD glyphs; time zones and channel rules; Refresh Sync LEAD; the air unit's settings, video modes and power levels; Record on Arm; the telemetry track; the tones; the name and look of the logo and icons | GPL-3.0 |
+| [Open8030](https://github.com/gehee/Open8030) by mh1412 | Wireless protocol documentation, message checks, link rates | MIT |
+| [fpvDROID](https://github.com/apoorv1in/fpvDROID) by apoorv1in, who also made the N3 port | AR8030 PHY, LDPC decoder, H.265 record framing, OSD and command codecs | GPL-2.0-or-later |
+| [tinkerglass](https://github.com/tinkerglass-org/tinkerglass) | SDK, mod template, the `pcdisplay` mod's decoder and screen handling | AGPL-3.0-or-later |
+| [tinkerglass-mod-analog](https://github.com/tinkerglass-org/tinkerglass-mod-analog) | Radio loader, Select Aircraft row, recording, handling of DJI's UI, session, panel timing, reception HUD (its renderer by yi5, AnalG3N) | AGPL-3.0-or-later |
+| OpenOFDM: [tinkerglass-mod-open-ofdm](https://github.com/earlynerd/tinkerglass-mod-open-ofdm), [dji-goggles-3-dangy-ofdm](https://github.com/fpvdangy/dji-goggles-3-dangy-ofdm) | Select Aircraft row, recording and its times, clip polling, OSD font tool; the N3's radio front end and the [CEVA-XC toolchain](dsp/ceva/sdk/README.md) (both MIT) | AGPL-3.0-or-later, MIT |
+| [Dji-N3-G3-ceva-x-dsp-sdk-asm-dsm](https://github.com/E420Z/Dji-N3-G3-ceva-x-dsp-sdk-asm-dsm) | CEVA-X instruction, VPU and DMA reference | AGPL-3.0 |
+| [OpenDJI](https://github.com/LAP87/OpenDJI) | Radio loading method | MIT |
+| [Betaflight Configurator](https://github.com/betaflight/betaflight-configurator) | OSD font | GPL-3.0-only |
+| [Chakra Petch](https://github.com/m4rc1e/Chakra-Petch) | HUD font | SIL OFL 1.1 ([text](service/hud_font/OFL.txt)) |
+
+The files concerned are in [NOTICE](NOTICE); see also [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES).
 
 ## License
 
 AGPL-3.0-or-later; see [LICENSE](LICENSE) and [NOTICE](NOTICE).
-The parts ported from fpvOS are under [GPL-3.0](LICENSES/GPL-3.0-only.txt); NOTICE lists them.
+The parts ported from fpvOS are under [GPL-3.0](LICENSES/GPL-3.0-only.txt); NOTICE lists them. Release archives after v0.1.0 carry all of these texts.
 Not affiliated with, authorized, or endorsed by DJI, Artosyn, Caddx, BETAFPV, or Skyzone.

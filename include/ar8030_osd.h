@@ -21,7 +21,13 @@
  * Software Foundation, and come WITHOUT ANY WARRANTY; see LICENSES/GPL-3.0-only.txt. Changed for this mod
  * since 2026-12-28.
  *
- * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only
+ * Parts of this file are derived from fpvDROID (https://github.com/apoorv1in/fpvDROID): native/ar8030/osd.h.
+ * Copyright (C) 2026 apoorv1in and the fpvDROID contributors.
+ * Those parts are free software under the GNU General Public License, version 2 or (at your option) any later
+ * version, and come WITHOUT ANY WARRANTY. This mod uses them under version 3; see LICENSES/GPL-3.0-only.txt.
+ * Changed for this mod since 2026-12-17.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only AND GPL-2.0-or-later
  */
 #ifndef FPVOS_AR8030_OSD_H
 #define FPVOS_AR8030_OSD_H

@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-2.0-or-later
+#
+# Parts of this file are derived from fpvDROID (https://github.com/apoorv1in/fpvDROID): the places and signs of
+# the pilots, from native/ar8030/phy.cpp.
+# Copyright (C) 2026 apoorv1in and the fpvDROID contributors.
+# Those parts are free software under the GNU General Public License, version 2 or (at your option) any later
+# version, and come WITHOUT ANY WARRANTY. This mod uses them under version 3; see LICENSES/GPL-3.0-only.txt.
+# Changed for this mod since 2026-12-23.
 """
 build_fpvos_dsp.py: our own image for the Sparrow2 radio DSP (assets/fpvos_dsp_boot.bin, assets/fpvos_dsp.bin).
 
