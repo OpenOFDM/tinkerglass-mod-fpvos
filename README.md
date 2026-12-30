@@ -152,7 +152,7 @@ kept for each air unit. What an air unit cannot do is left out.
 
 - **Short breaks at 40 MHz**, some 50 ms each, also with a good signal. That is why **Max bandwidth** is 20 MHz unless you change it.
 - **Strips** have crashed the goggles' decoder driver once and restarted them. Leave them off in flight.
-- **Goggles N3:** the transmitter's power is fixed and has not been measured, and recordings may play too slowly. More in
+- **Goggles N3:** the transmitter's power has not been measured, and recordings may play too slowly. More in
   [docs/n3.md](docs/n3.md).
 - Range and long flights are untested.
 
