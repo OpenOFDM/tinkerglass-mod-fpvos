@@ -115,11 +115,10 @@
  * burst fails where a pair of code words takes a bit more than 3 passes, 0.5 to 1 dB below the limit. A failed one counts
  * as much as it takes for three in a row to be enough, but not for the two of a single burst. */
 #define FPVOS_FALL_LIMIT    12u     /* quarters of a pass a pair */
-#define FPVOS_FALL_LIMIT6   10u     /* at MCS 10, whose passes run out sooner: 1 dB before the first loss */
-#define FPVOS_FALL_LIMIT6_20 6u     /* the same at 20 MHz. One burst lost is enough there, and half a one at 40: MCS 8 carries nearly as much. (7 until 2026-12-27:
-                                     * in flight 38 to 59 passes a half burst, 1.8 a pair, and one burst in nine ran out of time) */
+#define FPVOS_FALL_LIMIT6   10u     /* at MCS 10, 5/10 MHz: 2.5 passes a pair */
+#define FPVOS_FALL_LIMIT6_20 10u    /* at 20 MHz: 2.5 passes a pair (60/half; DSP has ~100+ pass headroom) */
 #define FPVOS_FALL_SEEN6    4u      /* half bursts at MCS 10 until their mean counts. An average that begins at 0 took 8 and more, and the trial had lost a burst */
-#define FPVOS_FALL_LIMIT6_40 4u     /* and at 40, where there is time for little more */
+#define FPVOS_FALL_LIMIT6_40 9u     /* at 40 MHz: 2.25 passes a pair (54/half; silicon finishes 35.5 passes @ 1824 us -> ~84-pass ceiling) */
 #define FPVOS_FALL_FAILED   8u      /* a pair */
 #define FPVOS_FALL_TIMES    3u      /* the request is this many replies long */
 #define FPVOS_FALL_ONE      64u

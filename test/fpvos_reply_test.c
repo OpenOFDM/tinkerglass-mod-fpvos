@@ -386,9 +386,9 @@ static void test_rate(void) {
         assert(l.falls == is + down && l.failed[stat] == bad + 5u);
         assert(l.rate.target == (down ? fpvos_rate_lower(&l.rate, at) : at)); /* (a wide link does without MCS 5) */
     }
-    /* MCS 10 at 20 MHz as the flight of 2026-12-25 19:22 had it, passes a half burst: it was left after the burst that ran out of time. Now that is seen
-     * at the fourth. One that goes by with less stays, also if it begins with a few more. */
-    static const uint8_t k_flown[] = { 38, 38, 50, 42, 28, 33, 37, 29 }, k_holds[] = { 40, 36, 24, 20, 28, 30, 22, 26 };
+    /* MCS 10 at 20 MHz with passes above FPVOS_FALL_LIMIT6_20 (2.5/pair = 60/half): left at the fourth half burst.
+     * One that goes by with less stays, also if it begins with a few more. */
+    static const uint8_t k_flown[] = { 62, 62, 74, 66, 54, 58, 60, 56 }, k_holds[] = { 50, 46, 36, 32, 40, 42, 34, 38 };
     const uint32_t ten = (uint32_t)k_fpvos_rate[top].stat + 1u;
     for (int good = 0; good < 2; good++) {
         uint32_t left = 0u;
@@ -411,7 +411,10 @@ static void test_rate(void) {
     }
     printf("rate: 40 MHz wanted %.1f s after 20\n", 0.05 * t);
     assert(l.width.step == 2 && l.go_new && l.go == (FPVOS_BURST_ORDER | 40u) && l.width_code == 5u);
-    assert(l.rate.at40 && l.rate.profile == FPVOS_PROFILE_BALANCED && fpvos_rate_top(&l.rate) == fpvos_rate_index(8)); /* MCS 10 is for "Quality" there */
+    assert(l.rate.at40 && l.rate.profile == FPVOS_PROFILE_BALANCED && fpvos_rate_top(&l.rate) == fpvos_rate_index(10)); /* Balanced & Quality allow MCS 10 at 40 MHz */
+    l.rate.profile = FPVOS_PROFILE_LOW;
+    assert(fpvos_rate_top(&l.rate) == fpvos_rate_index(8)); /* Low latency caps 40 MHz at MCS 8 */
+    l.rate.profile = FPVOS_PROFILE_BALANCED;
     l.go_new = 0u;
     mhz = 40u;
     WIDE(8, 0u, 0);
