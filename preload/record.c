@@ -45,7 +45,7 @@ static int64_t g_due_ms;                /* atomic: it has to run by then, 0: it 
 
 /* What fpvos_view's menu says, and hears, by files in the run folder. Without the fpvOS UI none of them is there.
  * The camera stream recorder is in fpvos_view and records while the request made here is there. */
-static char g_path_now[260], g_path_ask[260], g_path_from[260], g_path_arming[260], g_path_stream_file[260];
+static char g_path_now[260], g_path_ask[260], g_path_from[260], g_path_arming[260], g_path_stream_file[260], g_path_hud[260], g_path_only[260];
 static int g_stream, g_asked; /* the guard thread's: a recording of the stream is wanted; its file was made */
 
 static void touch(const char *path)
@@ -55,6 +55,9 @@ static void touch(const char *path)
 }
 
 static int state(void) { return g_stream ? RECORDING : R.get ? R.state(R.get()) : IDLE; }
+static int g_in_hud, g_only;                     /* atomic: fpvos_view's files of those names are there */
+int record_only(void) { return __atomic_load_n(&g_only, __ATOMIC_RELAXED); }
+int record_in_hud(void) { return __atomic_load_n(&g_in_hud, __ATOMIC_RELAXED); }
 int record_runs(void) { const int s = state(); return s == STARTING || s == RECORDING; }
 
 static int64_t mono_ms(void)
@@ -264,6 +267,11 @@ void record_step(int on)
         go(!record_runs(), BY_QUICK_BAR);
     }
     stream_step();
+    static int was_on;
+    if (was_on && !on) (void)unlink(g_path_hud), (void)unlink(g_path_only); /* left by a program that ended badly */
+    was_on = on;
+    __atomic_store_n(&g_in_hud, access(g_path_hud, F_OK) == 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_only, access(g_path_only, F_OK) == 0, __ATOMIC_RELAXED);
     const int runs = on && record_runs(); /* for the HUD */
     if (runs != said) {
         said = runs;
@@ -287,7 +295,8 @@ void record_start(const tg_host *host)
     if (host->path && host->path(TG_PATH_KIND_RUN, NULL, run, sizeof run) > 0) {
         static const struct { char *to; const char *name; } files[] = {
             { g_path_now, TG_FPVOS_RECORDING_FILE }, { g_path_ask, TG_FPVOS_REC_REQUEST_FILE }, { g_path_from, TG_FPVOS_REC_SOURCE_FILE },
-            { g_path_arming, TG_FPVOS_REC_ON_ARM_FILE }, { g_path_stream_file, TG_FPVOS_STREAM_REC_FILE } };
+            { g_path_arming, TG_FPVOS_REC_ON_ARM_FILE }, { g_path_stream_file, TG_FPVOS_STREAM_REC_FILE }, { g_path_hud, TG_FPVOS_HUD_REC_FILE },
+            { g_path_only, TG_FPVOS_REC_ONLY_FILE } };
         for (unsigned i = 0; i < sizeof files / sizeof *files; i++) {
             snprintf(files[i].to, sizeof g_path_now, "%s/%s", run, files[i].name);
             (void)unlink(files[i].to);

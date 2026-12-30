@@ -314,7 +314,7 @@ static void ui_channel(fpvos_ui *ui, int chosen) {
 /* A file in the run folder that the preload looks for (preload/record.c) */
 static void ui_flag(const fpvos_ui *ui, const char *name, int on) {
     char path[320];
-    snprintf(path, sizeof path, "%s/%s", ui->cfg.run_root, name);
+    snprintf(path, sizeof path, "%s/fpvos/%s", ui->cfg.run_root, name); /* the mod's own folder: the preload's */
     if (!on) {
         (void)unlink(path);
         return;
@@ -575,7 +575,7 @@ static void ui_values(fpvos_ui *ui, const ar8030_osd_screen *screen, uint64_t no
         if (w.armed) ui->armed_at = now;
     }
     char rec[320];
-    snprintf(rec, sizeof rec, "%s/" TG_FPVOS_RECORDING_FILE, ui->cfg.run_root);
+    snprintf(rec, sizeof rec, "%s/fpvos/" TG_FPVOS_RECORDING_FILE, ui->cfg.run_root);
     if (access(rec, F_OK) != 0) ui->rec_us = 0u;
     else if (!ui->rec_us) ui->rec_us = now;
     if (ui->rec_us) d.rec_s = (int)((now - ui->rec_us) / 1000000u);
@@ -686,6 +686,7 @@ static void *ui_thread(void *arg) {
     fpvos_batt_tone goggles = { 0, 0 };
     int drawn = 0, stats_up = 0, shown_small = 0, bar_busy = 0, bind_was = 0;
     int flags_was = -1;
+    uint64_t sign_at = 0u; /* since when DJI's REC sign is wanted on the screen, 0: it is not */
     int move_us = 0; /* the HUD wants drawing again this soon, changed or not */
     uint64_t frame_us = FRAME_US, drawn_at = 0u, linked_at = 0u, values_at = 0u, second_at = 0u, slow_at = 0u, bar_until = 0u;
     uint64_t picture_at = 0u, lock_us = 0u, locked_us = 0u, pairing_beep = 0u, stats_at = 0u;
@@ -820,15 +821,23 @@ static void *ui_thread(void *arg) {
 
         const int open = is.menu.stage != FPVOS_UI_MENU_CLOSED;
         fpvos_video_claim_keys(ui->cfg.video, dji || !keys_ok ? FPVOS_KEYS_NONE : open ? FPVOS_KEYS_MENU : FPVOS_KEYS_OK);
-        fpvos_video_show_ui(ui->cfg.video, dji ? FPVOS_UI_SHOWN : FPVOS_UI_UNSEEN);
+        /* With the HUD off DJI's REC sign and its time show a recording: the preload hides all else of DJI's OSD first,
+         * so its screen comes a moment after that is asked */
+        const int sign = ui->rec_us && !on[FPVOS_ROW_HUD] && !dji && !open;
+        if (!sign) sign_at = 0u;
+        else if (!sign_at) sign_at = now;
+        fpvos_video_show_ui(ui->cfg.video, dji || (sign && now - sign_at >= 600000u) ? FPVOS_UI_SHOWN : FPVOS_UI_UNSEEN);
         const int theme = (int)on[FPVOS_ROW_THEME];
         /* what the recorder takes, the camera's stream or the screen, and Record on Arm: the preload's to act on */
         const int from = (on[FPVOS_ROW_SOURCE] != FPVOS_UI_MENU_UNSET ? on[FPVOS_ROW_SOURCE] : ui->menu.source_default) == 0 && ui->srec;
-        const int flags = from | (on[FPVOS_ROW_REC_ARM] == 1) << 1;
+        /* the fpvOS HUD draws its own REC: DJI's sign only while that HUD is not drawn */
+        const int flags = from | (on[FPVOS_ROW_REC_ARM] == 1) << 1 | (on[FPVOS_ROW_HUD] && !dji) << 2 | sign << 3;
         if (flags != flags_was) {
             flags_was = flags;
             ui_flag(ui, TG_FPVOS_REC_SOURCE_FILE, flags & 1);
             ui_flag(ui, TG_FPVOS_REC_ON_ARM_FILE, flags & 2);
+            ui_flag(ui, TG_FPVOS_HUD_REC_FILE, flags & 4);
+            ui_flag(ui, TG_FPVOS_REC_ONLY_FILE, flags & 8);
         }
         const int shrunk = ui->picture_pct < 100 && (small || (small = malloc(bytes)));
         const float scale = 0.5f * (float)(on[FPVOS_ROW_DYNAMIC] == 3 ? 6 : on[FPVOS_ROW_DYNAMIC]); /* small, medium, extreme */
@@ -984,6 +993,8 @@ static void *ui_thread(void *arg) {
     fpvos_video_claim_keys(ui->cfg.video, FPVOS_KEYS_NONE);
     ui_flag(ui, TG_FPVOS_REC_SOURCE_FILE, 0);
     ui_flag(ui, TG_FPVOS_REC_ON_ARM_FILE, 0);
+    ui_flag(ui, TG_FPVOS_HUD_REC_FILE, 0);
+    ui_flag(ui, TG_FPVOS_REC_ONLY_FILE, 0);
     free(small);
     for (int i = 0; i < 2; i++)
         if (fd[i].fd >= 0) close(fd[i].fd);
@@ -1033,7 +1044,7 @@ fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) {
     ui_read_page(ui);
     fpvos_ui_page_want(&ui->page, ui->menu.want);
     char request[320];
-    snprintf(request, sizeof request, "%s/" TG_FPVOS_STREAM_REC_FILE, cfg->run_root);
+    snprintf(request, sizeof request, "%s/fpvos/" TG_FPVOS_STREAM_REC_FILE, cfg->run_root);
     ui->srec = fpvos_srec_new(request, TG_FPVOS_CARD_MEDIA_DIR, TG_FPVOS_CARD_MOUNT, TG_FPVOS_RECORD_MAX_BYTES);
     ui->picture_pct = fpvos_ui_picture_size(cfg->data_dir);
     const size_t bytes = (size_t)FPVOS_UI_HUD_W * FPVOS_UI_HUD_H * 4u;

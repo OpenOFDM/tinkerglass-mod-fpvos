@@ -58,6 +58,8 @@
 #define TG_FPVOS_REC_REQUEST_FILE "rec_request"
 #define TG_FPVOS_REC_SOURCE_FILE "rec_source"
 #define TG_FPVOS_REC_ON_ARM_FILE "rec_on_arm"
+#define TG_FPVOS_HUD_REC_FILE "hud_rec"
+#define TG_FPVOS_REC_ONLY_FILE "rec_only"
 #define TG_FPVOS_STREAM_REC_FILE "stream_rec"
 #define TG_FPVOS_RECORD_MAX_BYTES 3758096384
 #define TG_FPVOS_CARD_MOUNT "/mnt/media_rw/sdcard0"

@@ -36,6 +36,9 @@ void record_start(const tg_host *host);
 void record_armed(int armed);
 int  record_runs(void);
 void record_step(int on);
+/* the fpvOS HUD is drawn, which has a REC of its own (any thread) */
+int  record_in_hud(void);
+int  record_only(void);    /* DJI's screen is up for its REC sign alone */
 
 /* beep.c: DJI's buzzer. play(): an FPVOS_TONE_* (fpvos_beep.h), from any thread; does not wait */
 void beep_start(const tg_host *host);

@@ -2484,6 +2484,9 @@ static void *join_ctl_worker(void *arg) {
             k->osd_bad = bad;
             /* a session shows DJI's UI all the time, without its O4 parts (preload/stock_osd.c): its menus work */
             const int osd = fpvos_osd_link_tick(&c->osd, kbps, quality);
+            /* with no flight controller no screen ever comes, and without one DJI's UI shows nothing of ours, REC included */
+            static const ar8030_osd_screen none;
+            if (c->session && !osd) fpvos_osd_link_screen(&c->osd, &none);
             __atomic_store_n(&c->ui_kbps, kbps, __ATOMIC_RELAXED);
             if (fpvos_ui_gone(c->ui)) fpvos_video_show_ui(c->vout, osd || c->session);
             if (c->session) {
