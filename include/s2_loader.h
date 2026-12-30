@@ -119,7 +119,7 @@ int s2_bridge_tx_stage(const void *iq_ci16, size_t n_samples, int timeout_ms);
 /* On USB such a slot is short: up to these words, then the telemetry and the last word */
 #define S2_WIRE_WORDS        3072u
 #define S2_WIRE_WORDS_TLM    2752u
-#define S2_WIRE_TLM_BYTES    152u
+#define S2_WIRE_TLM_BYTES    168u
 #define S2_FIQ_RAW2_BYTES    44800u      /* payload of a slot at 11.2 MS/s: the radio's rate once our DSP image runs */
 #define S2_FIQ_DDC_BYTES     22400u      /* payload of a slot our DSP image has resampled (ar8030_slot_ddc) */
 #define S2_FIQ_MAX_FRAMES    4096u       /* max continuous frames per CMD_STREAM_FIQ call */
@@ -215,6 +215,8 @@ int s2_bridge_stream_fiq(uint32_t ant_select, uint32_t n_frames,
 #define S2_FIQ_EARLY_OFF     61656u /* 2 words: the looks at a first half before its reply (ap_fpvos.c, burst_early()). Correction jobs of them (16 bits), first halves asked for
                                      * before all their pairs were through (8), of those by what a pair had left (8); replies whose header was taken away (16), bursts
                                      * with no time to unpack (8), us / 16 from the burst's begin to the last look's end (8) */
+#define S2_FIQ_ANT_DIV_OFF   61664u /* 1 word: 6R/4T diversity status (fpvos_ant_sel_pack_status) */
+#define S2_FIQ_ANT_RSSI_OFF  61668u /* 1 word: 4x uint8 calibrated dBm+128 for ANT0..3 (fpvos_ant_sel_pack_rssi) */
 #define S2_FIQ_PWR_OFF       61596u /* 1 word: FPVOS_PWR_REPORT */
 #define S2_FIQ_CORRECT_OFF   61580u /* 2 words: a wide link's correction jobs so far: their time in ticks of 122.88 MHz; their passes (20 bits) and how many (12) */
 #define S2_DUPLEX_MAX_FRAMES 65535u
@@ -329,6 +331,8 @@ int s2_bridge_tx_cal_set(uint8_t lane, uint8_t flags, int16_t c_phase, uint16_t 
 int s2_bridge_tx_loopback(uint8_t lane, uint8_t tx_gain, int fast_retrigger, int do_stop,
                           int rx_dcoc_byp, int dma_mode, int16_t cw_khz, uint16_t cw_amp,
                           int32_t rx_gain_db, struct fpvos_l1c_tx_tlm *out, int timeout_ms);
+int s2_bridge_set_ant_sw(uint32_t b2_arg, uint32_t flags, uint32_t gain_arg,
+                         struct fpvos_l1c_tx_tlm *out, int timeout_ms);
 
 #ifdef __cplusplus
 }

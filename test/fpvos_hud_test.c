@@ -69,16 +69,33 @@ static void test_params(void) {
     in.video = in.mhz = 0;
     hud_params(&in, &USUAL, &shown, &p);
     assert(!p.cvbs_ok && !p.sig_db && !p.bars[G3H_A2] && !strcmp(p.channel, "--"));
+
+    /* Goggles 3 6-antenna diversity mode: mixed rx_b2=0x01 (ANT2 nose#1 + ANT1 paddle#2 + headband H0/H1), 2T(2+1) */
+    hud_shown shown6 = { 0 };
+    fpvos_hud_in in6 = GOOD;
+    in6.levels = LEVELS(-52, -62, -45, -48); /* L0=H0(-52), L1=H1(-62), L2=A2(-45), L3=A1(-48) */
+    in6.ant_div = 1u | (3u << 2) | (1u << 4) | (3u << 6); /* rx_b2=1, tx_cm=3, tx_b2=1, mode=auto */
+    in6.ant_rssi = LEVELS(-58, -48, -45, -72); /* ANT0=-58, ANT1=-48, ANT2=-45, ANT3=-72 */
+    hud_params(&in6, &USUAL, &shown6, &p);
+    assert(p.shown == ((1u << G3H_ANTS) - 1u));
+    assert(p.used == ((1u << G3H_H0) | (1u << G3H_H1) | (1u << G3H_R0) | (1u << G3H_A3)));
+    assert(p.tx_mask == ((1u << G3H_R0) | (1u << G3H_A3)));
+    assert(p.bars[G3H_A2] == 3 && p.bars[G3H_A3] == 4 && p.bars[G3H_R0] == 4 && p.bars[G3H_R1] == 2 && p.bars[G3H_H0] == 4 && p.bars[G3H_H1] == 3);
+    assert(p.sig_db == -45 && !strcmp(g3h_ant_name(&p, G3H_A2), "A0") && !strcmp(g3h_ant_name(&p, G3H_H0), "H0"));
 }
 
 /* Each place and size: on the screen, within the buffers, and the parts of the strip clear of each other */
 static void test_places(void) {
-    for (int size = 0; size < G3H_SIZE_COUNT; size++) for (int side = FPVOS_HUD_LEFT; side <= FPVOS_HUD_CENTER; side++)
+    for (int six = 0; six < 2; six++) for (int size = 0; size < G3H_SIZE_COUNT; size++) for (int side = FPVOS_HUD_LEFT; side <= FPVOS_HUD_CENTER; side++)
         for (int vpos = 0; vpos < 3; vpos++) for (int video = 0; video < 2; video++) {
             const fpvos_hud_set set = { side, vpos, size };
             hud_shown shown = { 0 };
             g3h_params_t p;
             fpvos_hud_in in = GOOD;
+            if (six) {
+                in.ant_div = 1u | (3u << 2) | (1u << 4) | (3u << 6);
+                in.ant_rssi = LEVELS(-58, -48, -45, -72);
+            }
             in.video = video;
             hud_params(&in, &set, &shown, &p);
             p.batt_pct = 100;

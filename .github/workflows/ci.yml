@@ -131,6 +131,10 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen \
             test/fpvos_tx_tpc_test.c -o /tmp/fpvos_tx_tpc_test
           /tmp/fpvos_tx_tpc_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen \
+            service/ar8030_tx.c service/ar8030_dsp_rx.c service/ar8030_ldpc.c service/ar8030_osd.c \
+            service/open8030_mac.c service/open8030_dev.c test/fpvos_ant_sel_test.c -lm -o /tmp/fpvos_ant_sel_test
+          /tmp/fpvos_ant_sel_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_thermal_test.c -o /tmp/fpvos_thermal_test
           /tmp/fpvos_thermal_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Itinkerglass/device/sdk \

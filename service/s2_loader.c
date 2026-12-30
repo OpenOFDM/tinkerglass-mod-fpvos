@@ -1530,6 +1530,12 @@ int s2_bridge_tx_loopback(uint8_t lane, uint8_t tx_gain, int fast_retrigger, int
     return tx_pwr_rpc(FPVS_TX_PWR_OP_LOOPBACK, args, 3u, out, timeout_ms);
 }
 
+int s2_bridge_set_ant_sw(uint32_t b2_arg, uint32_t flags, uint32_t gain_arg,
+                         struct fpvos_l1c_tx_tlm *out, int timeout_ms) {
+    uint32_t args[3] = { b2_arg, flags, gain_arg };
+    return tx_pwr_rpc(FPVS_TX_PWR_OP_ANT_SW, args, 3u, out, timeout_ms);
+}
+
 #else /* Non-Android host stub */
 
 int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
@@ -1720,6 +1726,12 @@ int s2_bridge_tx_loopback(uint8_t lane, uint8_t tx_gain, int fast_retrigger, int
                           int32_t rx_gain_db, struct fpvos_l1c_tx_tlm *out, int timeout_ms) {
     (void)lane; (void)tx_gain; (void)fast_retrigger; (void)do_stop; (void)rx_dcoc_byp;
     (void)dma_mode; (void)cw_khz; (void)cw_amp; (void)rx_gain_db; (void)out; (void)timeout_ms;
+    return -1;
+}
+
+int s2_bridge_set_ant_sw(uint32_t b2_arg, uint32_t flags, uint32_t gain_arg,
+                         struct fpvos_l1c_tx_tlm *out, int timeout_ms) {
+    (void)b2_arg; (void)flags; (void)gain_arg; (void)out; (void)timeout_ms;
     return -1;
 }
 

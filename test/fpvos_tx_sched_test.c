@@ -289,12 +289,19 @@ static void test_gates(void) {
         uint32_t long_b[9] = { 0x383c0028u, 0x27u, 0x30110a8cu, 0x0000ffffu, 0x301001eau, 0xau, 0x10000000u, 1u, 1u };
         CHECK(fpvos_sched_desc_safe(long_b, 9u, 70000u));
         CHECK(!fpvos_sched_desc_safe(long_b, 9u, 60000u));
-        /* L1C authoritative gain patch updates Bank-0 0x17/0x3f only */
+        /* L1C authoritative gain patch updates Bank-0 0x17/0x3f independently */
         uint32_t spi_p[8] = { 0x0780u, 0x7c00u, 0x1715u, 0x160fu, 0x1007u, 0x166bu, 0x1000u, 0x160fu };
         CHECK(fpvos_sched_spi_patch_gain(spi_p, 8u, 0x52u) == 1u);
         CHECK(spi_p[2] == 0x1752u);
         CHECK(!fpvos_sched_spi_safe(spi_p, 8u));                  /* host cap 0x15 still rejects 0x52 */
         CHECK(fpvos_sched_spi_safe_ex(spi_p, 8u, 0x52u));         /* L1C solved cap accepts 0x52 */
+        uint32_t spi_2t[14] = { 0x0780u, 0x7c00u, 0x1715u, 0x160fu, 0x1007u, 0x166bu,
+                                0x3f15u, 0x3e0fu, 0x3807u, 0x3e6bu, 0x1000u, 0x160fu, 0x3800u, 0x3e0fu };
+        CHECK(fpvos_sched_spi_patch_gain_pair(spi_2t, 14u, 0x42u, 0x55u) == 2u);
+        CHECK(spi_2t[2] == 0x1742u && spi_2t[6] == 0x3f55u);
+        CHECK(fpvos_sched_spi_safe_pair(spi_2t, 14u, 0x42u, 0x55u));
+        CHECK(!fpvos_sched_spi_safe_pair(spi_2t, 14u, 0x41u, 0x55u));
+        CHECK(!fpvos_sched_spi_safe_pair(spi_2t, 14u, 0x42u, 0x54u));
     }
 #endif
     /* stock's second enable variant: exact words only, still must end off */
@@ -309,6 +316,33 @@ static void test_gates(void) {
     CHECK(!fpvos_sched_spi_safe(rxbank_bad, 6u));                /* RX banks may only be woken */
     uint32_t bcast[3] = { 0x0780u, 0x78c3u, 0x7c00u };
     CHECK(!fpvos_sched_spi_safe(bcast, 3u));                     /* broadcast/bank writes */
+
+    /* Dual-chain 1T (Ch0, Ch1) and 2T-CDD (Ch0+Ch1) RFC programs: TX mask, desc lane/PA match, per-chain gain patch. */
+    static const uint8_t k_cm[3]  = { 1u, 2u, 3u };
+    static const uint8_t k_b1t[3] = { 0x57u, 0xabu, 0xb7u };
+    for (int ci = 0; ci < 3; ci++) {
+        ar8030_s2_rfc_tx_fe_opts fe;
+        memset(&fe, 0, sizeof fe);
+        fe.fem_bank1_en = 1u; fe.fem_bank1_tx = k_b1t[ci]; fe.fem_bank1_rx = 0x4bu;
+        fe.fem_bank2_en = 1u; fe.fem_bank2_tx = 0x03u; fe.fem_bank2_rx = 0x03u;
+        fe.rx_off = 2u; fe.rx_mute = 1u;
+        ar8030_s2_rfc_tx_prog p2;
+        CHECK(ar8030_s2_build_rfc_tx_prog_ex(1u, k_cm[ci], 0x15u, 0x20u,
+                                             ar8030_s2_txdfe_burst_ticks(9216u), &fe, &p2) == 0);
+        CHECK(fpvos_sched_spi_tx_mask(p2.spi_words, p2.spi_count) == k_cm[ci]);
+        CHECK(fpvos_sched_spi_safe(p2.spi_words, p2.spi_count));
+        CHECK(fpvos_sched_desc_safe(p2.desc_words, p2.desc_count, AR8030_S2_MAX_TX_BURST_TICKS));
+        CHECK(fpvos_sched_desc_tx_match(p2.desc_words, p2.desc_count, AR8030_S2_TXDFE_5G_LANE, k_cm[ci]));
+        /* Cross-chain mismatch must be rejected */
+        uint32_t wrong_cm = (k_cm[ci] == 3u) ? 1u : (k_cm[ci] ^ 3u);
+        CHECK(!fpvos_sched_desc_tx_match(p2.desc_words, p2.desc_count, AR8030_S2_TXDFE_5G_LANE, wrong_cm));
+        /* Independent Ch0 (0x12) and Ch1 (0x43) calibrated gain patching & validation */
+        uint32_t want_p = ((k_cm[ci] & 1u) ? 1u : 0u) + ((k_cm[ci] & 2u) ? 1u : 0u);
+        CHECK(fpvos_sched_spi_patch_gain_pair(p2.spi_words, p2.spi_count, 0x12u, 0x43u) == want_p);
+        CHECK(fpvos_sched_spi_safe_pair(p2.spi_words, p2.spi_count, 0x12u, 0x43u));
+        if (k_cm[ci] & 2u) CHECK(!fpvos_sched_spi_safe_pair(p2.spi_words, p2.spi_count, 0x12u, 0x42u));
+        if (k_cm[ci] & 1u) CHECK(!fpvos_sched_spi_safe_pair(p2.spi_words, p2.spi_count, 0x11u, 0x43u));
+    }
 
     uint32_t d[AR8030_S2_TXDFE_DESC_WORDS];
     const uint32_t slots[2] = { 0x73100000u, 0x7311e000u };

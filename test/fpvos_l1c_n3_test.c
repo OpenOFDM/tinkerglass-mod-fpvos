@@ -372,11 +372,82 @@ static void test_bypass_trim(void)
 static void test_goggles3_pins(void)
 {
     reset();
+    rfic_init_fem_defaults();
+    memset(g_lna_byp_trim, 0, sizeof(g_lna_byp_trim));
     start(0x0fu, 20);
     CHECK(*slot(BANK1_REG) == 0x4bu && *slot(BANK2_REG) == 0x03u);
-    check_seq(0x21030001u, 0x21030001u, 0x294b0001u);
+    check_seq(0x2a030001u, 0x00000001u, 0x294b0001u);
+
+    /* Entering bypass: external LNA is bypassed BEFORE RFIC gain rises (+18 dB), avoiding ADC saturation. */
+    n_wrs = 0;
     set_all(-11);
-    CHECK(*slot(BANK1_REG) == 0xd8u && gain_write(0)->val == byte_of(-11 + 18)); /* amplifiers bypassed: the RF chip makes up for them */
+    CHECK(*slot(BANK1_REG) == 0xd8u);
+    for (uint32_t a = 0; a < 4u; a++) {
+        const struct wr *w = gain_write(a);
+        CHECK(w && w->val == byte_of(-11 + 18) && w->amps == 0xd8u);
+    }
+    check_seq(0x2a030001u, 0x00000001u, 0x29d80001u);
+
+    /* Exiting bypass: RFIC gain drops FIRST while LNA is still bypassed, then LNA re-enables. */
+    n_wrs = 0;
+    set_all(11);
+    CHECK(*slot(BANK1_REG) == 0x4bu);
+    for (uint32_t a = 0; a < 4u; a++) {
+        const struct wr *w = gain_write(a);
+        CHECK(w && w->val == byte_of(11) && w->amps == 0xd8u);
+    }
+
+    /* SPI timeout while exiting bypass leaves external LNAs safely bypassed. */
+    set_all(-11);
+    spi_fail = 1;
+    uint8_t s_hi[4] = { step_of(11), step_of(11), step_of(11), step_of(11) };
+    CHECK(rfic_set_gain_steps(0x0fu, s_hi) == FPVOS_L1C_TIMEOUT);
+    CHECK(*slot(BANK1_REG) == 0xd8u);
+    spi_fail = 0;
+    CHECK(rfic_set_gain_steps(0x0fu, s_hi) == FPVOS_L1C_OK);
+    CHECK(*slot(BANK1_REG) == 0x4bu);
+
+    /* amt.bin LNA-bypass trims apply when bypassed, LNA-on trims when ON. */
+    const int8_t tr_on[4]  = { -1, 0, 1, -2 };
+    const int8_t tr_byp[4] = { -4, -3, -2, -5 };
+    rfic_set_rx_trim(tr_on);
+    rfic_set_lna_byp_trim(tr_byp);
+    n_wrs = 0;
+    set_all(-3);
+    CHECK(*slot(BANK1_REG) == 0xd8u);
+    for (uint32_t a = 0; a < 4u; a++) {
+        uint8_t want_idx = fpvos_l1c_vstep_to_lut(step_of(-3), tr_byp[a], 0u);
+        CHECK(gain_write(a) && gain_write(a)->val == fpvos_l1c_gain_lut_byte(want_idx));
+    }
+    n_wrs = 0;
+    set_all(11);
+    CHECK(*slot(BANK1_REG) == 0x4bu);
+    for (uint32_t a = 0; a < 4u; a++) {
+        uint8_t want_idx = fpvos_l1c_vstep_to_lut(step_of(11), tr_on[a], 1u);
+        CHECK(gain_write(a) && gain_write(a)->val == fpvos_l1c_gain_lut_byte(want_idx));
+    }
+    memset(g_rx_gain_trim, 0, sizeof(g_rx_gain_trim));
+    memset(g_lna_byp_trim, 0, sizeof(g_lna_byp_trim));
+
+    /* 6-antenna physical amt.bin trim mapping follows Bank 2 SPDT bits (L0=ANT4, L1=ANT5, L2=ANT0/2, L3=ANT1/3). */
+    const int8_t tr6_on[6]  = { -1, 2, -3, 4, 1, -2 };
+    const int8_t tr6_byp[6] = { -4, -5, -2, -3, -1, -6 };
+    rfic_set_rx_trim6(tr6_on, tr6_byp);
+    g_fem_rx_b2 = 0x00u; /* fold-ups: ANT0/ANT1 */
+    rfic_sync_lane_trims_from_b2();
+    CHECK(g_rx_gain_trim[0] == 1 && g_rx_gain_trim[1] == -2 && g_rx_gain_trim[2] == -1 && g_rx_gain_trim[3] == 2);
+    CHECK(g_lna_byp_trim[0] == -1 && g_lna_byp_trim[1] == -6 && g_lna_byp_trim[2] == -4 && g_lna_byp_trim[3] == -5);
+    g_fem_rx_b2 = 0x03u; /* nose pair: ANT2/ANT3 */
+    rfic_sync_lane_trims_from_b2();
+    CHECK(g_rx_gain_trim[0] == 1 && g_rx_gain_trim[1] == -2 && g_rx_gain_trim[2] == -3 && g_rx_gain_trim[3] == 4);
+    CHECK(g_lna_byp_trim[0] == -1 && g_lna_byp_trim[1] == -6 && g_lna_byp_trim[2] == -2 && g_lna_byp_trim[3] == -3);
+    /* Retune preserves g_fem_rx_b2 (e.g. 0x00 fold-ups) rather than clobbering it. */
+    g_fem_rx_b2 = 0x00u;
+    start(0x0fu, 20);
+    CHECK(*slot(BANK2_REG) == 0x00u && g_rx_gain_trim[2] == -1 && g_rx_gain_trim[3] == 2);
+    g_rx_trim6_valid = 0u;
+    memset(g_rx_gain_trim, 0, sizeof(g_rx_gain_trim));
+    memset(g_lna_byp_trim, 0, sizeof(g_lna_byp_trim));
 }
 #endif
 

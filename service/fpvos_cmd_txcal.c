@@ -517,7 +517,7 @@ int cmd_tx_cal(int argc, char **argv) {
                     tx_tlm.valid_mask, tx_tlm.temp_flags);
             goto restore;
         }
-        uint8_t tx_ant = (fe.fem_bank2_en && fe.fem_bank2_tx == 0x01u) ? 2u : 0u;
+        uint8_t tx_ant = (fe.fem_bank2_en && (fe.fem_bank2_tx & 0x01u)) ? 2u : 0u;
         int32_t req_hdb = (int32_t)llround(tx_pwr_dbm * 2.0);
         if (req_hdb < -20) req_hdb = -20;
         if (req_hdb > 62) req_hdb = 62;

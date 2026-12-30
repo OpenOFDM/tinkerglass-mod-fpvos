@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "fpvos_session.h"
 #include "fpvos_view_internal.h"
@@ -177,7 +178,9 @@ static int lb_burst_measure(uint8_t lane, uint8_t tx_gain, int fast_ret,
 }
 
 int fpvos_tx_cal_run(uint8_t lane, int32_t rx_gain_db, int verbose, fpvos_tx_cal_result *out) {
-    if (lane != 2u) return -1;
+    const uint8_t min_lane = (uint8_t)TG_S2DSP_TXDFE_5G_LANE;
+    const uint8_t lane_cnt = TG_S2DSP_BOARD_N3 ? 1u : 2u;
+    if ((uint8_t)(lane - min_lane) >= lane_cnt) return -1;
     uint8_t *rx_buf = malloc(TXCAL_MEAS_FRAMES * 8u);
     if (!rx_buf) return -1;
 
@@ -352,14 +355,138 @@ static void print_tlm_solve(const char *tag, uint32_t freq_khz, uint8_t ant, dou
     int8_t tcomp  = (int8_t)((t->solved_word1 >> 24) & 0xffu);
     int8_t antoff = (int8_t)(t->solved_word2 & 0xffu);
     int8_t calt   = (int8_t)((t->solved_word2 >> 8) & 0xffu);
+    uint8_t spdt  = (uint8_t)((t->solved_word2 >> 16) & 0xffu);
+    uint8_t fem1  = (uint8_t)((t->solved_word2 >> 24) & 0xffu);
     int8_t pa0    = (int8_t)(t->temps_word & 0xffu);
     int8_t pa1    = (int8_t)((t->temps_word >> 8) & 0xffu);
     int16_t die   = (int16_t)((t->temps_word >> 16) & 0xffffu);
     printf("%s f=%u ant=%u req=%+.1f | rej=0x%x(%s) | cap=%+.1f eff=%+.1f off=%+.2f amt=%+.1f calT=%dC tcomp=%+.1f | "
-           "idx=%2u rfic=0x%02x dig=0x%02x res=(%02x,%02x) | THERM(PA0=%dC PA1=%dC Die=%.1fC)\n",
+           "idx=%2u rfic=0x%02x dig=0x%02x b1=0x%02x b2=0x%02x res=(%02x,%02x) | THERM(PA0=%dC PA1=%dC Die=%.1fC)\n",
            tag, freq_khz, ant, req_dbm, t->reject_mask, rbuf,
            0.5 * regcap, 0.5 * efftgt, 0.25 * antoff, 0.5 * amttrm, calt, 0.5 * tcomp,
-           idx, rfic, dgain, res45, res41, pa0, pa1, 0.1 * die);
+           idx, rfic, dgain, fem1, spdt, res45, res41, pa0, pa1, 0.1 * die);
+}
+
+static double pwr_to_db(uint32_t p) {
+    return (p > 0u) ? 10.0 * log10((double)p) : 0.0;
+}
+
+static int run_ant_probe(uint32_t freq_khz, int32_t gain_db, int sweep_all, int set_b2, int watch_s, int six_s) {
+    s2_rx_stats rst;
+    memset(&rst, 0, sizeof rst);
+    if (s2_bridge_tune_5g(freq_khz / 1000u, 0x1004u, &rst, 5000) != 0) {
+        fprintf(stderr, "ant-probe: 4-ant tune to %u MHz failed\n", freq_khz / 1000u);
+        return 1;
+    }
+    uint8_t gstep = fpvos_l1c_gain_db_to_step(gain_db, 0);
+    struct fpvos_l1c_tx_tlm tlm;
+    if (s2_bridge_set_ant_sw(0x100u, 2u, 0x80000000u | (uint32_t)gstep, &tlm, 2000) != 0) {
+        fprintf(stderr, "ant-probe: failed to lock RX gain step %u\n", gstep);
+        return 1;
+    }
+    uint32_t gpio[3] = { 0, 0, 0 }, g2c = 0;
+    (void)s2_bridge_read_shm(0x5200c810u, gpio, sizeof gpio, 1000);
+    (void)s2_bridge_read_shm(0x5200c82cu, &g2c, sizeof g2c, 1000);
+    printf("ant-probe: f=%u MHz fixed_gain=%+d dB (step=%u) PA=OFF init_gpio=[B0=0x%02x B1=0x%02x B2=0x%02x C82C=0x%02x]\n",
+           freq_khz / 1000u, gain_db, gstep, gpio[0] & 0xffu, gpio[1] & 0xffu, gpio[2] & 0xffu, g2c & 0xffu);
+
+    if (six_s > 0) {
+        printf("ant-probe: live 6-antenna monitor for %d s (alternating B2=0x00 and B2=0x03, 250 ms/state)\n", six_s);
+        printf("  time   |  L0    L1   | L2(b0=0) L2(b0=1) | L3(b1=0) L3(b1=1) | floor(L0..3)\n");
+        for (int t = 0; t < six_s * 2 && !g_stop; t++) {
+            uint32_t pk0[4] = { 0 }, pk3[4] = { 0 };
+            uint32_t mn[4] = { 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu };
+            for (int st = 0; st < 2 && !g_stop; st++) {
+                uint8_t b2 = st ? 0x03u : 0x00u;
+                uint32_t *pk = st ? pk3 : pk0;
+                (void)s2_bridge_set_ant_sw(b2, 1u, 0u, &tlm, 1000);
+                usleep(10000);
+                for (int k = 0; k < 24 && !g_stop; k++) {
+                    (void)s2_bridge_set_ant_sw(0x100u, 2u, 0u, &tlm, 1000);
+                    struct fpvos_l1c_mbox mb;
+                    if (s2_bridge_read_shm(FPVOS_L1C_MBOX_GLOBAL, &mb, sizeof mb, 1000) == 0) {
+                        for (int a = 0; a < 4; a++) {
+                            if (mb.rx_power[a] > pk[a]) pk[a] = mb.rx_power[a];
+                            if (mb.rx_power[a] < mn[a]) mn[a] = mb.rx_power[a];
+                        }
+                    }
+                    usleep(10000);
+                }
+            }
+            uint32_t l0 = pk0[0] > pk3[0] ? pk0[0] : pk3[0];
+            uint32_t l1 = pk0[1] > pk3[1] ? pk0[1] : pk3[1];
+            printf("  %4.1fs  | %5.1f %5.1f |  %5.1f    %5.1f  |  %5.1f    %5.1f  | %4.1f %4.1f %4.1f %4.1f\n",
+                   0.5 * (t + 1),
+                   pwr_to_db(l0), pwr_to_db(l1),
+                   pwr_to_db(pk0[2]), pwr_to_db(pk3[2]),
+                   pwr_to_db(pk0[3]), pwr_to_db(pk3[3]),
+                   pwr_to_db(mn[0]), pwr_to_db(mn[1]), pwr_to_db(mn[2]), pwr_to_db(mn[3]));
+            fflush(stdout);
+        }
+        return 0;
+    }
+
+    if (watch_s > 0) {
+        if (set_b2 >= 0) (void)s2_bridge_set_ant_sw((uint32_t)set_b2 & 0x3fu, 1u, 0u, &tlm, 2000);
+        printf("ant-probe: watching L0..L3 for %d s (B2=0x%02x) — cover each physical antenna to identify lane\n",
+               watch_s, (set_b2 >= 0) ? (set_b2 & 0x3f) : (int)(gpio[2] & 0x3fu));
+        for (int t = 0; t < watch_s * 4 && !g_stop; t++) {
+            uint32_t pk[4] = { 0, 0, 0, 0 }, mn[4] = { 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu };
+            for (int k = 0; k < 10 && !g_stop; k++) {
+                (void)s2_bridge_set_ant_sw(0x100u, 2u, 0u, &tlm, 1000);
+                struct fpvos_l1c_mbox mb;
+                if (s2_bridge_read_shm(FPVOS_L1C_MBOX_GLOBAL, &mb, sizeof mb, 1000) == 0) {
+                    for (int a = 0; a < 4; a++) {
+                        if (mb.rx_power[a] > pk[a]) pk[a] = mb.rx_power[a];
+                        if (mb.rx_power[a] < mn[a]) mn[a] = mb.rx_power[a];
+                    }
+                }
+                usleep(20000);
+            }
+            printf("  t=%5.2fs  peak(dB): L0=%5.1f L1=%5.1f L2=%5.1f L3=%5.1f | min: %4.1f %4.1f %4.1f %4.1f\n",
+                   0.25 * (t + 1),
+                   pwr_to_db(pk[0]), pwr_to_db(pk[1]), pwr_to_db(pk[2]), pwr_to_db(pk[3]),
+                   pwr_to_db(mn[0]), pwr_to_db(mn[1]), pwr_to_db(mn[2]), pwr_to_db(mn[3]));
+            fflush(stdout);
+        }
+        return 0;
+    }
+
+    static const uint8_t k_pats[] = {
+        0x00u, 0x01u, 0x02u, 0x03u, 0x04u, 0x08u, 0x10u, 0x20u,
+        0x05u, 0x06u, 0x09u, 0x0au, 0x0cu, 0x11u, 0x12u, 0x13u,
+        0x14u, 0x15u, 0x16u, 0x17u, 0x21u, 0x22u, 0x23u, 0x24u,
+        0x28u, 0x30u, 0x3fu,
+    };
+    uint32_t count = sweep_all ? 64u : (uint32_t)(sizeof(k_pats) / sizeof(k_pats[0]));
+    printf("  B2_wr  B0   B1   B2_rd | L0_pk L1_pk L2_pk L3_pk (dB) | L0_mn L1_mn L2_mn L3_mn (dB)\n");
+    for (uint32_t i = 0u; i < count && !g_stop; i++) {
+        uint8_t b2 = sweep_all ? (uint8_t)i : k_pats[i];
+        if (s2_bridge_set_ant_sw(b2, 1u, 0u, &tlm, 2000) != 0) {
+            fprintf(stderr, "ant-probe: SET_ANT_SW(0x%02x) failed\n", b2);
+            return 1;
+        }
+        usleep(20000);
+        uint32_t pk[4] = { 0, 0, 0, 0 }, mn[4] = { 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu };
+        for (int k = 0; k < 12 && !g_stop; k++) {
+            (void)s2_bridge_set_ant_sw(0x100u, 2u, 0u, &tlm, 1000);
+            struct fpvos_l1c_mbox mb;
+            if (s2_bridge_read_shm(FPVOS_L1C_MBOX_GLOBAL, &mb, sizeof mb, 1000) == 0) {
+                for (int a = 0; a < 4; a++) {
+                    if (mb.rx_power[a] > pk[a]) pk[a] = mb.rx_power[a];
+                    if (mb.rx_power[a] < mn[a]) mn[a] = mb.rx_power[a];
+                }
+            }
+            usleep(3000);
+        }
+        (void)s2_bridge_read_shm(0x5200c810u, gpio, sizeof gpio, 1000);
+        printf("  0x%02x  0x%02x 0x%02x 0x%02x  | %5.1f %5.1f %5.1f %5.1f      | %5.1f %5.1f %5.1f %5.1f\n",
+               b2, gpio[0] & 0xffu, gpio[1] & 0xffu, gpio[2] & 0xffu,
+               pwr_to_db(pk[0]), pwr_to_db(pk[1]), pwr_to_db(pk[2]), pwr_to_db(pk[3]),
+               pwr_to_db(mn[0]), pwr_to_db(mn[1]), pwr_to_db(mn[2]), pwr_to_db(mn[3]));
+        fflush(stdout);
+    }
+    return 0;
 }
 
 int cmd_tx_safe(int argc, char **argv) {
@@ -367,8 +494,12 @@ int cmd_tx_safe(int argc, char **argv) {
     const char *reg_str = "auto";
     double cap_dbm = 12.5, req_dbm = 10.0;
     uint32_t freq_khz = 5839000u;
-    uint8_t ant = 2u, mode = 2u, mimo = 0u;
-    int32_t rx_gain = 0;
+    const uint8_t tx_lane_base = (uint8_t)TG_S2DSP_TXDFE_5G_LANE;
+    const uint8_t tx_lane_cnt  = TG_S2DSP_BOARD_N3 ? 1u : 2u;
+    uint8_t ant = TG_S2DSP_BOARD_N3 ? 0u : 2u, mode = 2u, mimo = 0u;
+    int cal_lane_opt = -1;
+    int32_t rx_gain = 0, probe_gain = 15;
+    int sweep_all = 0, set_b2 = -1, watch_s = 0, six_s = 0;
 
     for (int i = 2; i < argc; i++) {
         if (!strncmp(argv[i], "--region=", 9)) reg_str = argv[i] + 9;
@@ -376,9 +507,15 @@ int cmd_tx_safe(int argc, char **argv) {
         else if (!strncmp(argv[i], "--pwr-dbm=", 10)) req_dbm = atof(argv[i] + 10);
         else if (!strncmp(argv[i], "--freq=", 7)) freq_khz = (uint32_t)strtoul(argv[i] + 7, NULL, 0);
         else if (!strncmp(argv[i], "--ant=", 6)) ant = (uint8_t)strtoul(argv[i] + 6, NULL, 0);
+        else if (!strncmp(argv[i], "--lane=", 7)) cal_lane_opt = atoi(argv[i] + 7);
         else if (!strncmp(argv[i], "--mode=", 7)) mode = (uint8_t)strtoul(argv[i] + 7, NULL, 0);
         else if (!strcmp(argv[i], "--mimo")) mimo = 1u;
         else if (!strncmp(argv[i], "--rx-gain=", 10)) rx_gain = atoi(argv[i] + 10);
+        else if (!strncmp(argv[i], "--gain=", 7)) probe_gain = atoi(argv[i] + 7);
+        else if (!strcmp(argv[i], "--all")) sweep_all = 1;
+        else if (!strncmp(argv[i], "--b2=", 5)) set_b2 = (int)strtoul(argv[i] + 5, NULL, 0);
+        else if (!strncmp(argv[i], "--watch=", 8)) watch_s = atoi(argv[i] + 8);
+        else if (!strncmp(argv[i], "--six=", 6)) six_s = atoi(argv[i] + 6);
     }
 
     uint32_t reg_blk = FPVOS_TX_REGION_CE;
@@ -419,11 +556,15 @@ int cmd_tx_safe(int argc, char **argv) {
                                    0u, 1, &tlm, 2000);
         print_tlm_solve("tx-safe:", freq_khz, ant, req_dbm, &tlm);
         rc = (tlm.reject_mask == 0u) ? 0 : 1;
+    } else if (!strcmp(sub, "ant-probe")) {
+        rc = run_ant_probe(freq_khz, probe_gain, sweep_all, set_b2, watch_s, six_s);
     } else if (!strcmp(sub, "cal")) {
+        uint8_t cal_lane = (cal_lane_opt >= 0) ? (uint8_t)cal_lane_opt
+                                               : (uint8_t)(tx_lane_base + (ant & 1u));
         s2_rx_stats rst;
-        if (s2_bridge_tune_5g(freq_khz / 1000u, 0x04u, &rst, 5000) == 0) {
+        if (s2_bridge_tune_5g(freq_khz / 1000u, 1u << cal_lane, &rst, 5000) == 0) {
             fpvos_tx_cal_result cres;
-            rc = fpvos_tx_cal_run(2u, rx_gain, 1, &cres);
+            rc = fpvos_tx_cal_run(cal_lane, rx_gain, 1, &cres);
         }
     } else {
         /* Full zero-emission dry-run audit (PA strictly disarmed: 0x5200c814 == 0x00). */
@@ -475,16 +616,20 @@ int cmd_tx_safe(int argc, char **argv) {
             }
         }
 
-        /* Zero-emission PA-OFF internal TX->RX loopback IQMC + LO-leakage calibration */
-        s2_rx_stats rst;
-        fpvos_tx_cal_result cres;
-        int ok5 = (s2_bridge_tune_5g(5839u, 0x04u, &rst, 5000) == 0 &&
-                   fpvos_tx_cal_run(2u, rx_gain, 1, &cres) == 0 &&
-                   cres.irr_after_db > 35.0);
-        printf("[audit 5/5] %s PA-OFF loopback TX cal (IRR %.1f->%.1f dB, LO %.1f->%.1f dBc)\n",
-               ok5 ? "PASS" : "FAIL", cres.irr_before_db, cres.irr_after_db,
-               cres.lo_before_dbc, cres.lo_after_dbc);
-        if (!ok5) errs++;
+        /* Zero-emission PA-OFF internal TX->RX loopback IQMC + LO-leakage calibration (all TX lanes). */
+        for (uint8_t li = 0u; li < tx_lane_cnt; li++) {
+            uint8_t ln = (uint8_t)(tx_lane_base + li);
+            s2_rx_stats rst;
+            fpvos_tx_cal_result cres;
+            memset(&cres, 0, sizeof cres);
+            int ok5 = (s2_bridge_tune_5g(5839u, 1u << ln, &rst, 5000) == 0 &&
+                       fpvos_tx_cal_run(ln, rx_gain, 1, &cres) == 0 &&
+                       cres.irr_after_db > 35.0);
+            printf("[audit 5/5] %s PA-OFF loopback lane=%u TX cal (IRR %.1f->%.1f dB, LO %.1f->%.1f dBc)\n",
+                   ok5 ? "PASS" : "FAIL", (unsigned)ln, cres.irr_before_db, cres.irr_after_db,
+                   cres.lo_before_dbc, cres.lo_after_dbc);
+            if (!ok5) errs++;
+        }
 
         printf("tx-safe: === AUDIT COMPLETE: %s (errors=%d) ===\n", errs ? "FAIL" : "ALL PASS", errs);
         rc = errs ? 1 : 0;

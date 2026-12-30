@@ -119,6 +119,18 @@ static void test_gain_and_amt_trims(void) {
     amt[0x608u + 3u * 30u + 11u * 2u] = (uint8_t)(int8_t)(-30); /* clamp -> -12 */
     CHECK(fpvos_l1c_parse_amt_trims(amt, 5839u, tr) == 1);
     CHECK(tr[0] == -3 && tr[1] == 4 && tr[2] == 12 && tr[3] == -12);
+
+    /* 6-antenna Band-4 RX amt.bin trims (ANT0..5, LNA-on & LNA-bypass) */
+    amt[0x7cu + 4u] = 20u; amt[0x7cu + 5u] = 20u;
+    amt[0x608u + 4u * 30u + 11u * 2u]      = (uint8_t)(int8_t)(1);
+    amt[0x608u + 4u * 30u + 11u * 2u + 1u] = (uint8_t)(int8_t)(-4);
+    amt[0x608u + 5u * 30u + 11u * 2u]      = (uint8_t)(int8_t)(2);
+    amt[0x608u + 5u * 30u + 11u * 2u + 1u] = (uint8_t)(int8_t)(-3);
+    int8_t tr6_on[6], tr6_byp[6];
+    CHECK(fpvos_l1c_parse_amt_trims_n(amt, 5839u, 0, 6u, tr6_on) == 1);
+    CHECK(fpvos_l1c_parse_amt_trims_n(amt, 5839u, 1, 6u, tr6_byp) == 1);
+    CHECK(tr6_on[0] == -3 && tr6_on[4] == 1 && tr6_on[5] == 2);
+    CHECK(tr6_byp[4] == -4 && tr6_byp[5] == -3);
 }
 
 static void test_rxdfe_rates_and_tags(void) {
@@ -289,16 +301,45 @@ static void test_txdfe_flush_rfc_and_safety(void) {
     CHECK(fpvos_l1c_vstep_to_lut(23u, -2, 0u) == 12u); /* amt.bin trim + bypass comp */
     CHECK(fpvos_l1c_vstep_to_lut(43u, 0, 0u) == 34u);
     CHECK(fpvos_l1c_vstep_to_lut(0u, -5, 1u) == 0u);
-    /* Cold-switching RFC descriptor preserves per-antenna FEM bypass across TX and passes safety check */
+    /* Cold-switching RFC descriptor preserves per-antenna FEM bypass & Bank 2 RX routing across TX */
     uint32_t byp_desc[32];
     memcpy(byp_desc, prog.desc_words, prog.desc_count * 4u);
     fpvos_l1c_rfc_patch_fem_rx(byp_desc, prog.desc_count, 0xd8u);
+    fpvos_l1c_rfc_patch_fem_rx_b2(byp_desc, prog.desc_count, 0xc3u); /* high bits 0xc0 masked -> 0x03 */
     CHECK(fpvos_l1c_tx_safety_check_ex(solved_spi, prog.spi_count, byp_desc, prog.desc_count, b_ticks, 0x55u) == 1);
-    int saw_byp_rx = 0;
+    int saw_byp_rx = 0, saw_b2_tx = 0, saw_b2_rx = 0;
     for (uint32_t i = 0u; i < prog.desc_count; i++) {
         if ((byp_desc[i] >> 24) == 0x29u && ((byp_desc[i] >> 16) & 0xffu) == 0xd8u) saw_byp_rx = 1;
+        if ((byp_desc[i] >> 24) == 0x2au) {
+            uint32_t v = (byp_desc[i] >> 16) & 0xffu;
+            if (v == 0x01u) saw_b2_tx = 1; /* pre-TX SPDT untouched */
+            if (v == 0x03u) saw_b2_rx = 1; /* post-TX SPDT restored to live Bank 2 (masked) */
+        }
     }
-    CHECK(saw_byp_rx == 1);
+    CHECK(saw_byp_rx == 1 && saw_b2_tx == 1 && saw_b2_rx == 1);
+
+    /* Ch1-only (0xab) and dual 2T (0xb7) cold-switching descriptors patch cleanly and pass safety checks */
+    for (uint8_t cm = 2u; cm <= 3u; cm++) {
+        ar8030_s2_rfc_tx_fe_opts fe2 = fe;
+        fe2.fem_bank1_tx = (cm == 2u) ? 0xabu : 0xb7u;
+        ar8030_s2_rfc_tx_prog p2;
+        CHECK(ar8030_s2_build_rfc_tx_prog_ex(1u, cm, 0x15u, 0x20u, b_ticks, &fe2, &p2) == 0);
+        uint32_t d2[32];
+        memcpy(d2, p2.desc_words, p2.desc_count * 4u);
+        fpvos_l1c_rfc_patch_fem_rx(d2, p2.desc_count, 0xd8u);
+        fpvos_l1c_rfc_patch_fem_rx_b2(d2, p2.desc_count, 0x03u);
+        CHECK(fpvos_sched_desc_safe(d2, p2.desc_count, FPVOS_L1C_MAX_BURST_TICKS) == 1);
+        int saw_pa = 0, saw_rx = 0;
+        uint8_t want_pa = (cm == 2u) ? 0xb8u : 0xb4u;
+        for (uint32_t i = 0u; i < p2.desc_count; i++) {
+            if ((d2[i] >> 24) == 0x29u) {
+                uint8_t v = (uint8_t)((d2[i] >> 16) & 0xffu);
+                if (v == want_pa) saw_pa = 1;
+                if (v == 0xd8u) saw_rx = 1;
+            }
+        }
+        CHECK(saw_pa == 1 && saw_rx == 1);
+    }
 
     /* TXDFE2 64-tap raised-cosine ramp LUT: monotonic 0x7ff -> 0x000, symmetric */
     CHECK(fpvos_l1c_tx_ramp_tap(0u) == 0x7ffu);

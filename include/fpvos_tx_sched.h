@@ -197,7 +197,7 @@ static inline uint32_t fpvos_sched_hold(uint32_t lat_total, uint32_t w, uint32_t
 #define FPVOS_SCHED_TX_GAIN_MAX 0x15u
 #endif
 
-static inline int fpvos_sched_spi_safe_ex(const uint32_t *spi, uint32_t n, uint8_t max_gain) {
+static inline int fpvos_sched_spi_safe_pair(const uint32_t *spi, uint32_t n, uint8_t max_ch0, uint8_t max_ch1) {
     uint32_t bank = 0u, tx_on = 0u, bcast = 0u, rx_off = 0u;
     for (uint32_t i = 0u; i < n; i++) {
         uint32_t w = spi[i];
@@ -234,8 +234,10 @@ static inline int fpvos_sched_spi_safe_ex(const uint32_t *spi, uint32_t n, uint8
             continue;
         }
         if (bank != 0u || bcast != 0u) return 0;
-        if (reg == 0x17u || reg == 0x3fu) {
-            if (val > (uint32_t)max_gain) return 0;
+        if (reg == 0x17u) {
+            if (val > (uint32_t)max_ch0) return 0;
+        } else if (reg == 0x3fu) {
+            if (val > (uint32_t)max_ch1) return 0;
         } else if (reg == 0x16u || reg == 0x3eu) {
             if (val != 0x0fu && val != 0x6bu && val != 0x7bu) return 0;
         } else if (reg == 0x11u || reg == 0x39u) {
@@ -259,13 +261,18 @@ static inline int fpvos_sched_spi_safe_ex(const uint32_t *spi, uint32_t n, uint8
     return tx_on == 0u && rx_off == 0u && bcast == 0u && bank == 0u;
 }
 
+static inline int fpvos_sched_spi_safe_ex(const uint32_t *spi, uint32_t n, uint8_t max_gain) {
+    return fpvos_sched_spi_safe_pair(spi, n, max_gain, max_gain);
+}
+
 static inline int fpvos_sched_spi_safe(const uint32_t *spi, uint32_t n) {
     return fpvos_sched_spi_safe_ex(spi, n, FPVOS_SCHED_TX_GAIN_MAX);
 }
 
-/* Patch every Bank-0 5.8 GHz TX gain write (0x17 / 0x3f) in a validated SPI FIFO buffer
- * to L1C's solved RFIC gain code. Returns number of gain words patched. */
-static inline uint32_t fpvos_sched_spi_patch_gain(uint32_t *spi, uint32_t n, uint8_t gain_code) {
+/* Patch Bank-0 5.8 GHz TX gain writes (0x17 = Ch0, 0x3f = Ch1) in a validated SPI FIFO buffer
+ * to L1C's per-chain solved RFIC gain codes. Returns number of gain words patched. */
+static inline uint32_t fpvos_sched_spi_patch_gain_pair(uint32_t *spi, uint32_t n,
+                                                       uint8_t gain_ch0, uint8_t gain_ch1) {
     uint32_t bank = 0u, bcast = 0u, patched = 0u;
     for (uint32_t i = 0u; i < n; i++) {
         uint32_t w = spi[i];
@@ -274,12 +281,16 @@ static inline uint32_t fpvos_sched_spi_patch_gain(uint32_t *spi, uint32_t n, uin
         uint32_t reg = w >> 8, val = w & 0xffu;
         if (reg == 0x7cu) { bank = val; continue; }
         if (reg == 0x78u) { bcast = val; continue; }
-        if (bank == 0u && bcast == 0u && (reg == 0x17u || reg == 0x3fu)) {
-            spi[i] = (reg << 8) | (uint32_t)gain_code;
-            patched++;
+        if (bank == 0u && bcast == 0u) {
+            if (reg == 0x17u) { spi[i] = (reg << 8) | (uint32_t)gain_ch0; patched++; }
+            else if (reg == 0x3fu) { spi[i] = (reg << 8) | (uint32_t)gain_ch1; patched++; }
         }
     }
     return patched;
+}
+
+static inline uint32_t fpvos_sched_spi_patch_gain(uint32_t *spi, uint32_t n, uint8_t gain_code) {
+    return fpvos_sched_spi_patch_gain_pair(spi, n, gain_code, gain_code);
 }
 
 /* RFC descriptor cold-switching & hardware-timed PA-OFF safety validator:
@@ -397,6 +408,49 @@ static inline int fpvos_sched_n3_quiet(const uint32_t *spi, uint32_t sc, const u
     return 1;
 }
 
+/* Inspect a validated SPI FIFO buffer and return the bitmask of 5G TX chains turned ON
+ * (bit 0 = Ch0 reg 0x10=0x07, bit 1 = Ch1 reg 0x38=0x07). */
+static inline uint32_t fpvos_sched_spi_tx_mask(const uint32_t *spi, uint32_t n) {
+    uint32_t bank = 0u, bcast = 0u, cm = 0u;
+    for (uint32_t i = 0u; i < n; i++) {
+        uint32_t w = spi[i];
+        if (w > 0xffffu) { i++; continue; }
+        if (w == 0x0780u) continue;
+        uint32_t reg = w >> 8, val = w & 0xffu;
+        if (reg == 0x7cu) { bank = val; continue; }
+        if (reg == 0x78u) { bcast = val; continue; }
+        if (bank == 0u && bcast == 0u) {
+            if (reg == 0x10u && val == 0x07u) cm |= 1u;
+            else if (reg == 0x38u && val == 0x07u) cm |= 2u;
+        }
+    }
+    return cm;
+}
+
+/* Verify that an RFC descriptor's TXDFE lane strobes and Bank 1 PA-ON words match `tx_cm`
+ * (bit 0 = base_lane / FEM#0, bit 1 = base_lane+1 / FEM#1). */
+static inline int fpvos_sched_desc_tx_match(const uint32_t *desc, uint32_t n,
+                                            uint32_t base_lane, uint32_t tx_cm) {
+    if (!desc || n < 5u || n > 32u || tx_cm == 0u || (tx_cm & ~3u) != 0u) return 0;
+    const uint32_t want_lanes = tx_cm << base_lane;
+    for (uint32_t i = 0u; i < n; i++) {
+        uint32_t w = desc[i];
+        uint32_t op = w >> 24;
+        if (op == 0x29u) {
+            uint32_t val = (w >> 16) & 0xffu;
+            uint32_t f0 = (val >> 2) & 0x07u;
+            uint32_t f1 = (val >> 5) & 0x07u;
+            uint32_t pa = ((f0 == 5u) ? 1u : 0u) | ((f1 == 5u) ? 2u : 0u);
+            if (pa != 0u && pa != tx_cm) return 0;
+        } else if ((w & 0xff800000u) == 0x38800000u ||
+                   (w & 0xff030000u) == 0x30010000u ||
+                   (w & 0xff030000u) == 0x30000000u) {
+            uint32_t lanes = (w >> 18) & 0x0fu;
+            if (lanes != want_lanes) return 0;
+        }
+    }
+    return 1;
+}
 /* A slot's 36-word TXDFE descriptor must DMA exactly that slot: qword offset (words 33/34)
  * relative to 0x73100000, sample count (word 35 low 18 bits) and 1024-sample symbols
  * (word 1 bits 14..23). */

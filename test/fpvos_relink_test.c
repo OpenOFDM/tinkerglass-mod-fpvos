@@ -85,6 +85,7 @@ int s2_radio_load_volatile(const s2_load_plan *p, const volatile int *stop) {
 }
 int s2_radio_stock(int wait) { (void)wait; T.on = 0; T.stocks++; return 0; }
 int s2_bridge_tune_5g(uint32_t mhz, uint32_t bw, s2_rx_stats *out, int ms) { (void)mhz; (void)bw; (void)out; (void)ms; return T.on ? 0 : -1; }
+int s2_bridge_set_ant_sw(uint32_t b2, uint32_t flags, uint32_t gain, struct fpvos_l1c_tx_tlm *out, int ms) { (void)b2; (void)flags; (void)gain; (void)out; (void)ms; return T.on ? 0 : -1; }
 uint32_t s2_detect_region_block(char cc[4]) { memcpy(cc, "DE", 3); return 0; }
 int s2_bridge_tx_pwr_stage_region(uint32_t r, int ms) { (void)r; (void)ms; return 0; }
 int s2_bridge_tx_pwr_init(uint32_t r, int32_t cap, struct fpvos_l1c_tx_tlm *out, int ms) { (void)r; (void)cap; (void)out; (void)ms; T.inited = T.on; return T.on ? 0 : -1; }

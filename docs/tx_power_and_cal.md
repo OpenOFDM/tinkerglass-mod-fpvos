@@ -37,7 +37,7 @@ Users can explicitly select a region block on the CLI (`--region=auto|ce|fcc|0..
 
 `fpvos_tx_pwr_solve()` is pure freestanding C (zero libc, zero floating-point, zero 64-bit division) shared between L1C (`dsp/m7/l1c/txdfe.c`), host tools, and host unit tests (`test/fpvos_tx_pwr_test.c`). For each target `(freq_khz, ant_idx, pwr_mode, mimo_2tx, papr_backoff_hdb, req_pwr_hdb)`:
 
-1. **Topology & band validation:** Restricts 5.8 GHz TX strictly to `ant_idx ∈ {0, 1, 2, 3}` (rejecting RX-only antennas) and frequencies inside Band 3 (`5470–5724 MHz`), Band 4 (`5725–5874 MHz`), or Band 5 (`5875–5924 MHz`). Maps `ANT0/2 → RFIC1 Ch0 / TXDFE Lane 2 / FEM#0 (0x14)` and `ANT1/3 → RFIC1 Ch1 / TXDFE Lane 3 / FEM#1 (0xa0)`, with SPDT Bank 2 `0x02` (ANT0/1 fold-up) or `0x01` (ANT2/3 forehead).
+1. **Topology & band validation:** Restricts 5.8 GHz TX strictly to `ant_idx ∈ {0, 1, 2, 3}` (rejecting RX-only headband antennas `ANT4/5`) and frequencies inside Band 3 (`5470–5724 MHz`), Band 4 (`5725–5874 MHz`), or Band 5 (`5875–5924 MHz`). Maps `ANT0/2 → RFIC1 Ch0 / TXDFE Lane 2 / FEM#0 (0x14)` and `ANT1/3 → RFIC1 Ch1 / TXDFE Lane 3 / FEM#1 (0xa0)`, with independent SPDT Bank 2 switches (`bit 0`: `0 = ANT0` fold-up / `1 = ANT2` nose; `bit 1`: `0 = ANT1` fold-up / `1 = ANT3` nose).
 2. **Regulatory ceiling & forbidden-channel lockout:** Looks up `pwr.bin[band_off + mode * band_nch + ch_idx]` in 0.5 dB steps. Any `0x9c` (`-100` = `-50 dBm`) sentinel or `< -20` entry hard-rejects with `FPVOS_TX_REJ_FORBIDDEN_CH`.
 3. **Dynamic safety backoffs & caps:** Applies stock MIMO `-3.0 dB` (`-6` hdb), live thermal throttle `-6.0 dB` (`-12` hdb), and `min(req_pwr_hdb, user_cap_hdb, pwr_bin_cap_hdb)`.
 4. **Unit calibration & temperature compensation:**

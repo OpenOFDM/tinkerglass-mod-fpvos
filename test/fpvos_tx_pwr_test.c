@@ -210,7 +210,18 @@ static void test_solver_chain(void) {
     q.pwr_mode    = 2u;
     q.req_pwr_hdb = 20; /* +10.0 dBm */
 
-    /* Normal Band-4 solve */
+    /* Normal Band-4 solve across all 4 Goggles 3 TX antennas (independent Bank 2 SPDT bits) */
+    static const uint8_t want_lane[4] = { 2u, 3u, 2u, 3u };
+    static const uint8_t want_b1[4]   = { 0x14u, 0xa0u, 0x14u, 0xa0u };
+    static const uint8_t want_b2[4]   = { 0x00u, 0x00u, 0x01u, 0x02u };
+    for (uint8_t a = 0u; a < 4u; a++) {
+        q.ant_idx = a;
+        fpvos_tx_pwr_solve(&q, pwr, rf, amt, 0x07u, 25, &t_ok, &sol);
+        CHECK(sol.reject_mask == 0u);
+        CHECK(sol.band == 4u && sol.tx_lane == want_lane[a] &&
+              sol.spdt_b2 == want_b2[a] && sol.fem_tx_b1 == want_b1[a]);
+    }
+    q.ant_idx = 2u;
     fpvos_tx_pwr_solve(&q, pwr, rf, amt, 0x07u, 25, &t_ok, &sol);
     CHECK(sol.reject_mask == 0u);
     CHECK(sol.band == 4u && sol.tx_lane == 2u && sol.spdt_b2 == 0x01u && sol.fem_tx_b1 == 0x14u);

@@ -320,13 +320,16 @@ static void rxdfe_fire_start_seq(uint32_t ant_mask)
     uint32_t fem[3];
     n3_fem_cmds(fem); /* the amplifiers as rfic.c last chose them */
 #else
-    /* Preserve live per-antenna FEM LNA bypass state from rfic.c (0x4b all-ON .. 0xd8 all-bypass; zero TX PA bits!). */
-    uint32_t fem_b1 = g_fem_rx_b1 ? g_fem_rx_b1 : 0x4bu, fem_b2 = 0u;
-    if (ant_mask & 0x03u) fem_b2 |= 0x02u;
-    if (ant_mask & 0x0cu) fem_b2 |= 0x01u;
+    /* Preserve live per-antenna FEM LNA bypass (Bank 1) and SPDT routing (Bank 2, opcode 0x2a) from rfic.c. */
+    uint32_t fem_b1 = g_fem_rx_b1 ? g_fem_rx_b1 : 0x4bu;
+    uint32_t fem_b2 = g_fem_rx_b2 & 0x3fu;
+    if (!fem_b2) {
+        if (ant_mask & 0x03u) fem_b2 |= 0x02u;
+        if (ant_mask & 0x0cu) fem_b2 |= 0x01u;
+    }
     const uint32_t fem[3] = {
-        0x21000001u | (fem_b2 << 16),
-        0x21000001u | (fem_b2 << 16),
+        0x2a000001u | (fem_b2 << 16),
+        0x00000001u,
         0x29000001u | (fem_b1 << 16),
     };
 #endif
