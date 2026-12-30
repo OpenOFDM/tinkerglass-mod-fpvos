@@ -127,9 +127,9 @@ def required_distance(producer: str, consumer: str, strict: bool = True) -> int:
             return 1
         return 2
     if producer == "vm_vxor":
-        if consumer == "vstdw":
-            return 1
-        return 3 if strict else 2
+        # Hardware-verified on Goggles 3 silicon (2026-12-30): VM.vxor has 4-cycle latency
+        # to VB (dist=3 fails 100%, dist=4 passes 1450/1450) and >1-cycle latency to LS0.vstdw.
+        return 4
     if producer == "va_add":
         return 1 if consumer == "vstdw" else 5
     if producer == "vlddw":
@@ -1045,9 +1045,11 @@ class CevaSim:
                     self.vlbf[fld] = w1 & 0xFF
                 return i + 2
 
-            # SC.mov12 #imm12, REG
+            # SC.mov12 #imm12, REG (signed 12-bit immediate)
             if (v_np & 0xFFFE) == 0xB3B4:
                 val = ((v & 1) << 11) | (w1 >> 5)
+                if val & 0x800:
+                    val = (val - 0x1000) & M32
                 reg = w1 & 0x1F
                 self.sc[reg] = val
                 self._record_write(f"sc{reg}", pc, "sc_mov_imm")
@@ -1469,6 +1471,11 @@ class CevaSim:
                         self._check_read(f"a{8 + k}", pc, "vb")
                         self.vreg[4][8 + k] = self.a[8 + k] & M32
                     self._record_write("v4", pc, "vb_alu")
+                    return i + 2
+                if (w1 & 0xFC1F) == 0x541C:
+                    vd = (w1 >> 5) & 0xF
+                    self.vreg[vd] = [0] * 16
+                    self._record_write(f"v{vd}", pc, "vb_alu")
                     return i + 2
 
             # Short SQ.brr (e.g., `9AA0 001F` self-halt)
