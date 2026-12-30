@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #define _DEFAULT_SOURCE
+#include "fpvos_thermal.h"
 #include "fpvos_tx_cal.h"
 
 #include <math.h>
@@ -713,6 +714,30 @@ static int run_board_probe(uint32_t reg_blk, const char *cc, uint32_t freq_khz) 
     return 0;
 }
 
+/* "tx-safe temps": the sensors as the AP publishes them, once a second. Nothing is tuned and nothing is sent. */
+static int tx_safe_temps(int seconds) {
+    struct fpvos_l1c_temp t, first = { 0 };
+    int reads = 0, faults = 0;
+    for (int i = 0; i < seconds && !g_stop; i++) {
+        sleep(1);
+        if (s2_bridge_read_shm(FPVOS_L1C_TEMP_GLOBAL, &t, sizeof t, 1000) != 0 || t.magic != FPVOS_L1C_TEMP_MAGIC) {
+            printf("temps: %3d s: no reading\n", i + 1);
+            faults++;
+            continue;
+        }
+        if (!reads++) first = t;
+        if (t.pa_ch0_c == FPVOS_THERM_FAULT_PA_C || t.pa_ch1_c == FPVOS_THERM_FAULT_PA_C || t.soc_die_d10 == FPVOS_THERM_FAULT_DIE_D10) faults++;
+        printf("temps: %3d s: PA0=%dC PA1=%dC die=%.1fC seq=(%u,%u,%u) raw=[", i + 1, (int)t.pa_ch0_c, (int)t.pa_ch1_c,
+               0.1 * t.soc_die_d10, t.pa0_seq, t.pa1_seq, t.die_seq);
+        for (int c = 0; c < 12; c++) printf("%s%u", c ? "," : "", t.adc_raw[c]);
+        printf("] tsen=[%u,%u,%u,%u]\n", t.tsen_raw[0], t.tsen_raw[1], t.tsen_raw[2], t.tsen_raw[3]);
+        fflush(stdout);
+    }
+    const int moving = reads > 1 && t.pa0_seq != first.pa0_seq && t.pa1_seq != first.pa1_seq && t.die_seq != first.die_seq;
+    printf("temps: %d readings, %d faults, counters %s\n", reads, faults, moving ? "advance" : "DO NOT advance");
+    return moving && !faults ? 0 : 1;
+}
+
 int cmd_tx_safe(int argc, char **argv) {
     const char *sub = (argc > 2 && argv[2][0] != '-') ? argv[2] : "audit";
     const char *reg_str = "auto";
@@ -724,6 +749,7 @@ int cmd_tx_safe(int argc, char **argv) {
     int cal_lane_opt = -1;
     int32_t rx_gain = 0, probe_gain = 15;
     int sweep_all = 0, set_b2 = -1, watch_s = 0, six_s = 0;
+    int seconds = 60;
 
     for (int i = 2; i < argc; i++) {
         if (!strncmp(argv[i], "--region=", 9)) reg_str = argv[i] + 9;
@@ -740,6 +766,7 @@ int cmd_tx_safe(int argc, char **argv) {
         else if (!strncmp(argv[i], "--b2=", 5)) set_b2 = (int)strtoul(argv[i] + 5, NULL, 0);
         else if (!strncmp(argv[i], "--watch=", 8)) watch_s = atoi(argv[i] + 8);
         else if (!strncmp(argv[i], "--six=", 6)) six_s = atoi(argv[i] + 6);
+        else if (!strncmp(argv[i], "--seconds=", 10)) seconds = atoi(argv[i] + 10);
     }
 
     uint32_t reg_blk = FPVOS_TX_REGION_CE;
@@ -760,6 +787,11 @@ int cmd_tx_safe(int argc, char **argv) {
     const s2_load_plan plan = { .ap = ap, .ap_len = ap_len, .l1c = l1c, .l1c_len = l1c_len };
     int rc = 1;
     if (fpvos_radio_load(&plan, &g_stop) != 0) goto out;
+
+    if (!strcmp(sub, "temps")) {
+        rc = tx_safe_temps(seconds);
+        goto restore;
+    }
 
     /* Stage explicitly requested region if not auto-detected at boot. */
     if (!reg_auto && s2_bridge_tx_pwr_stage_region(reg_blk, 3000) != 0) {
