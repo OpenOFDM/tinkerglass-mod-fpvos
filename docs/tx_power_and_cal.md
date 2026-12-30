@@ -60,15 +60,15 @@ Users can explicitly select a region block on the CLI (`--region=auto|ce|fcc|0..
 
 ---
 
-## 3. Live `scp.img` thermal protection & duty-cycle guard
+## 3. Live Sparrow2 SARADC thermal protection & duty-cycle guard
 
-Stock `scp.img` runs continuously on the Sparrow2 SCP core and updates live thermistors in shared SRAM:
+The Sparrow2 AP firmware (`dsp/m7/ap_fpvos.c`) initializes and polls Sparrow2's hardware 10-bit **SARADC** (`0x48046000`, `include/fpvos_thermal.h`) directly at 20 Hz and publishes live readings with per-sensor hardware-EOC sequence counters into L1C's DTCM thermal mailbox (`FPVOS_L1C_TEMP_GLOBAL`):
 
-- `0x61000540` (`int16_t`, °C): RFIC1/FEM ch0 PA thermistor
-- `0x61000544` (`int16_t`, °C): RFIC1/FEM ch1 PA thermistor
-- `0x61000714` (`int16_t`, 0.1 °C): Sparrow2 SoC die TSEN
+- External scan `ch 5` (`FPVOS_SARADC_CH_PA0`): RFIC1/FEM ch0 PA NTC thermistor (°C)
+- External scan `ch 4` (`FPVOS_SARADC_CH_PA1`): RFIC1/FEM ch1 PA NTC thermistor (°C)
+- Internal `TSEN0..4` (`SARADC + 0x88`): averaged Sparrow2 SoC die temperature (0.1 °C)
 
-L1C polls these sensors at 10 Hz (`dsp/m7/l1c_fpvos.c`) and re-checks them before every live TX fire:
+L1C polls this DTCM mailbox at 10 Hz (`dsp/m7/l1c_fpvos.c`, `fpvos_therm_watch_update()`) and re-checks freshness and limits before every live TX fire:
 
 | Condition | Action in L1C |
 |---|---|
@@ -127,6 +127,7 @@ Because every step below keeps the goggles unmodified (no dummy loads or externa
 1. **Zero-emission full safety audit (PA strictly OFF):**
    ```sh
    fpvos_view tx-safe audit
+   fpvos_view tx-safe board-probe   # zero-emission paste-safe Sparrow2 diagnostic (G3 & N3)
    ```
    Confirms all 5 checks pass:
    - `[audit 1/5]` `pwr.bin` + `rf_nvram.bin` + `amt.bin` staged and validated (`blobs=0x7`), live SCP thermistors valid (room temp ~25–45 °C).

@@ -15,9 +15,15 @@
 #include <unistd.h>
 
 #include "fpvos_session.h"
+#include "fpvos_thermal.h"
 #include "fpvos_view_internal.h"
 #include "s2_loader.h"
 #include "tg_fpvos_contract.h"
+#ifdef __ANDROID__
+#include <fcntl.h>
+#include <sys/stat.h>
+#include "tg_contract.h"
+#endif
 
 #define TXCAL_PI          3.14159265358979323846
 #define TXCAL_FS_HZ       27000000.0
@@ -489,6 +495,224 @@ static int run_ant_probe(uint32_t freq_khz, int32_t gain_db, int sweep_all, int 
     return 0;
 }
 
+static int read_shm_chunked(uint32_t addr, uint8_t *dst, size_t len) {
+    size_t off = 0u;
+    while (off < len) {
+        size_t chunk = len - off;
+        if (chunk > 4096u) chunk = 4096u;
+        if (s2_bridge_read_shm(addr + (uint32_t)off, dst + off, chunk, 2000) != 0) return -1;
+        off += chunk;
+    }
+    return 0;
+}
+
+#ifdef __ANDROID__
+static void probe_file_info(const char *label, const char *path) {
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        printf("board-probe: file %-13s exists=0\n", label);
+        return;
+    }
+    int sdrh = 0;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        uint8_t hdr[4] = { 0 };
+        if (pread(fd, hdr, 4u, 0) == 4 && memcmp(hdr, "SDRH", 4u) == 0) sdrh = 1;
+        close(fd);
+    }
+    printf("board-probe: file %-13s exists=1 size=%llu sdrh=%d\n",
+           label, (unsigned long long)st.st_size, sdrh);
+}
+#endif
+
+static int run_board_probe(uint32_t reg_blk, const char *cc, uint32_t freq_khz) {
+    printf("board-probe: === ZERO-EMISSION SPARROW2 BOARD PROBE (PA OFF, PASTE-SAFE) ===\n");
+#ifdef __ANDROID__
+    printf("board-probe: platform=%s board_n3=%d tx_live=%d tx_lane=%u fem_tx=0x%02x region=%u cc=%s\n",
+           TG_PLATFORM, (int)TG_S2DSP_BOARD_N3, (int)TG_S2DSP_TX_LIVE,
+           (unsigned)TG_S2DSP_TXDFE_5G_LANE, (unsigned)TG_S2DSP_FEM_5G_TX, reg_blk, cc);
+    probe_file_info("pwr.bin",      TG_PATH_RADIO_FIRMWARE "/pwr.bin");
+    probe_file_info("rf_nvram.bin", TG_PATH_RADIO_CALIBRATION "/rf_nvram.bin");
+    probe_file_info("amt.bin",      TG_PATH_RADIO_CALIBRATION "/amt.bin");
+    probe_file_info("cp_nvram.bin", TG_PATH_RADIO_CALIBRATION "/cp_nvram.bin");
+#else
+    printf("board-probe: platform=host board_n3=%d tx_live=%d tx_lane=%u fem_tx=0x%02x region=%u cc=%s\n",
+           (int)TG_S2DSP_BOARD_N3, (int)TG_S2DSP_TX_LIVE,
+           (unsigned)TG_S2DSP_TXDFE_5G_LANE, (unsigned)TG_S2DSP_FEM_5G_TX, reg_blk, cc);
+#endif
+
+    /* 1. Live Sparrow2 SARADC + on-die TSEN snapshot (works on both G3 and N3). */
+    struct fpvos_l1c_temp tmbox;
+    memset(&tmbox, 0, sizeof tmbox);
+    int tm_ok = 0;
+    for (int tries = 0; tries < 10 && !g_stop; tries++) {
+        if (s2_bridge_read_shm(FPVOS_L1C_TEMP_GLOBAL, &tmbox, sizeof tmbox, 1000) == 0 &&
+            tmbox.magic == FPVOS_L1C_TEMP_MAGIC && tmbox.die_seq > 0u && tmbox.pa0_seq > 0u) {
+            tm_ok = 1;
+            break;
+        }
+        usleep(50000);
+    }
+    if (tm_ok) {
+        printf("board-probe: saradc magic=0x%08x seq=(%u,%u,%u) stat=0x%08x tsen=[%u,%u,%u,%u] die=%.1fC\n",
+               tmbox.magic, tmbox.pa0_seq, tmbox.pa1_seq, tmbox.die_seq, tmbox.saradc_stat,
+               tmbox.tsen_raw[0], tmbox.tsen_raw[1], tmbox.tsen_raw[2], tmbox.tsen_raw[3],
+               0.1 * (double)tmbox.soc_die_d10);
+        for (int row = 0; row < 2; row++) {
+            printf("board-probe: saradc ch%02d..%02d:", row * 6, row * 6 + 5);
+            for (int c = row * 6; c < row * 6 + 6; c++) {
+                uint16_t raw = tmbox.adc_raw[c];
+                uint32_t mv = fpvos_saradc_raw_to_mv(raw);
+                int16_t tc = fpvos_ntc_raw_to_c(raw);
+                if (tc == (int16_t)FPVOS_THERM_FAULT_PA_C) {
+                    printf(" %d=%u(%umV,--)", c, (unsigned)raw, (unsigned)mv);
+                } else {
+                    printf(" %d=%u(%umV,%dC)", c, (unsigned)raw, (unsigned)mv, (int)tc);
+                }
+            }
+            printf("\n");
+        }
+    } else {
+        printf("board-probe: saradc UNAVAILABLE (magic=0x%08x seq=%u,%u,%u)\n",
+               tmbox.magic, tmbox.pa0_seq, tmbox.pa1_seq, tmbox.die_seq);
+    }
+
+    /* 2. Read back SHARERAM-staged calibration blobs & run structural validation in userspace. */
+    uint8_t *pwr  = calloc(1u, FPVOS_TX_PWR_BLOCK_BYTES);
+    uint8_t *rfnv = calloc(1u, FPVOS_TX_RFNV_BYTES);
+    uint8_t *amt  = calloc(1u, FPVOS_TX_AMT_BYTES);
+    int rd_pwr  = pwr  && read_shm_chunked((uint32_t)TG_S2DSP_PWR_TABLE_SHM_BASE, pwr,  FPVOS_TX_PWR_BLOCK_BYTES) == 0;
+    int rd_rfnv = rfnv && read_shm_chunked((uint32_t)TG_S2DSP_RF_NVRAM_BASE,      rfnv, FPVOS_TX_RFNV_BYTES) == 0;
+    int rd_amt  = amt  && read_shm_chunked((uint32_t)TG_S2DSP_AMT_SHM_BASE,       amt,  FPVOS_TX_AMT_BYTES) == 0;
+    uint32_t crc = 0u;
+    uint32_t vmask = fpvos_tx_pwr_validate_blobs(rd_pwr ? pwr : NULL,
+                                                 rd_rfnv ? rfnv : NULL,
+                                                 rd_amt ? amt : NULL, &crc);
+    printf("board-probe: shm_read=(pwr:%d rfnv:%d amt:%d) valid_mask=0x%x (pwr=%u rfnv=%u amt=%u) crc=0x%08x\n",
+           rd_pwr, rd_rfnv, rd_amt, vmask, vmask & 1u, (vmask >> 1) & 1u, (vmask >> 2) & 1u, crc);
+
+    if (rd_pwr) {
+        uint32_t allowed = 0u, forbidden = 0u, oob = 0u;
+        for (uint32_t ch = 0u; ch < 150u; ch++) {
+            int8_t v = (int8_t)pwr[FPVOS_TX_PWR_B4_OFF + 2u * 150u + ch];
+            if (v == FPVOS_TX_PWR_FORBIDDEN) forbidden++;
+            else if (v < -20 || v > 64) oob++;
+            else if (v > 0) allowed++;
+        }
+        printf("board-probe: pwr_b4(m2): allowed=%u forbidden=%u out_of_range=%u\n", allowed, forbidden, oob);
+        static const uint32_t k_chs[5] = { 0u, 20u, 75u, 114u, 120u };
+        static const uint32_t k_modes[3] = { 2u, 5u, 8u };
+        for (unsigned mi = 0u; mi < 3u; mi++) {
+            uint32_t m = k_modes[mi];
+            printf("board-probe: pwr_b4(m%u):", m);
+            for (unsigned ci = 0u; ci < 5u; ci++) {
+                int8_t v = (int8_t)pwr[FPVOS_TX_PWR_B4_OFF + m * 150u + k_chs[ci]];
+                if (v == FPVOS_TX_PWR_FORBIDDEN) printf(" %u=FORB", 5725u + k_chs[ci]);
+                else printf(" %u=%+.1f", 5725u + k_chs[ci], 0.5 * (double)v);
+            }
+            printf("\n");
+        }
+    }
+
+    if (rd_rfnv) {
+        const uint8_t *gtbl4 = rfnv + FPVOS_TX_RFNV_GAIN_TBL + 4u * 0x13cu;
+        uint32_t e0  = fpvos_tx_rd32(gtbl4);
+        uint32_t e78 = fpvos_tx_rd32(gtbl4 + 78u * 4u);
+        int8_t t_min = 127, t_max = -128, d_min = 127, d_max = -128;
+        for (uint32_t i = 0u; i < 23u; i++) {
+            int8_t tc = (int8_t)rfnv[FPVOS_TX_RFNV_TEMP_CURVE + 4u * 46u + i * 2u];
+            int8_t dh = (int8_t)rfnv[FPVOS_TX_RFNV_TEMP_CURVE + 4u * 46u + i * 2u + 1u];
+            if (tc < t_min) t_min = tc;
+            if (tc > t_max) t_max = tc;
+            if (dh < d_min) d_min = dh;
+            if (dh > d_max) d_max = dh;
+        }
+        printf("board-probe: rfnv_b4: off_q2=[%d,%d,%d,%d] lut0=(0x%02x,s%u) lut78=(0x%02x,s%u) temp_en=%u tcomp=[%d..%dC,%+d..%+dhdb]\n",
+               (int)(int8_t)rfnv[FPVOS_TX_RFNV_ANT_OFF + 4u * 8u + 0u],
+               (int)(int8_t)rfnv[FPVOS_TX_RFNV_ANT_OFF + 4u * 8u + 1u],
+               (int)(int8_t)rfnv[FPVOS_TX_RFNV_ANT_OFF + 4u * 8u + 2u],
+               (int)(int8_t)rfnv[FPVOS_TX_RFNV_ANT_OFF + 4u * 8u + 3u],
+               e0 & 0xffu, e0 >> 28, e78 & 0xffu, e78 >> 28,
+               (unsigned)rfnv[FPVOS_TX_RFNV_TEMP_EN + 4u],
+               (int)t_min, (int)t_max, (int)d_min, (int)d_max);
+    }
+
+    if (rd_amt) {
+        uint8_t flags = amt[FPVOS_TX_AMT_FLAGS_OFF];
+        int8_t rx_act[6] = { 0 }, rx_byp[6] = { 0 };
+        int ok_act = fpvos_l1c_parse_amt_trims_n(amt, freq_khz / 1000u, 0, 6u, rx_act);
+        int ok_byp = fpvos_l1c_parse_amt_trims_n(amt, freq_khz / 1000u, 1, 6u, rx_byp);
+        printf("board-probe: amt: flags=0x%02x(cal=%u) calT_b4=[%d(%u),%d(%u),%d(%u),%d(%u)]\n",
+               flags, (flags >> 7) & 1u,
+               (int)(int8_t)amt[FPVOS_TX_AMT_TEMP_BASE + 4u * 16u + 0u], (unsigned)amt[FPVOS_TX_AMT_TEMP_BASE + 4u * 16u + 1u],
+               (int)(int8_t)amt[FPVOS_TX_AMT_TEMP_BASE + 4u * 16u + 2u], (unsigned)amt[FPVOS_TX_AMT_TEMP_BASE + 4u * 16u + 3u],
+               (int)(int8_t)amt[FPVOS_TX_AMT_TEMP_BASE + 4u * 16u + 4u], (unsigned)amt[FPVOS_TX_AMT_TEMP_BASE + 4u * 16u + 5u],
+               (int)(int8_t)amt[FPVOS_TX_AMT_TEMP_BASE + 4u * 16u + 6u], (unsigned)amt[FPVOS_TX_AMT_TEMP_BASE + 4u * 16u + 7u]);
+        printf("board-probe: amt_rx(%uMHz): ok=(%d,%d) lna_on=[%d,%d,%d,%d,%d,%d] lna_byp=[%d,%d,%d,%d,%d,%d]\n",
+               freq_khz / 1000u, ok_act, ok_byp,
+               rx_act[0], rx_act[1], rx_act[2], rx_act[3], rx_act[4], rx_act[5],
+               rx_byp[0], rx_byp[1], rx_byp[2], rx_byp[3], rx_byp[4], rx_byp[5]);
+    }
+
+    if (vmask == 0x07u) {
+        struct fpvos_tx_temps synth_t;
+        int16_t die_d10 = (tm_ok && tmbox.soc_die_d10 > -300 && tmbox.soc_die_d10 < 1200)
+                              ? (int16_t)tmbox.soc_die_d10 : 400;
+        fpvos_tx_temps_eval(40, 40, die_d10, &synth_t);
+        static const uint32_t k_freqs[3] = { 5745000u, 5800000u, 5839000u };
+        for (unsigned fi = 0u; fi < 3u; fi++) {
+            for (uint8_t a = 0u; a < 4u; a++) {
+                struct fpvos_tx_pwr_query q;
+                memset(&q, 0, sizeof q);
+                q.freq_khz = k_freqs[fi];
+                q.ant_idx = a;
+                q.pwr_mode = 2u;
+                q.req_pwr_hdb = 20; /* +10.0 dBm dry-run */
+                struct fpvos_tx_pwr_solution sol;
+                fpvos_tx_pwr_solve(&q, pwr, rfnv, amt, vmask, 60, &synth_t, &sol);
+                char rbuf[96];
+                fpvos_tx_fmt_reject(sol.reject_mask, rbuf, sizeof rbuf);
+                printf("board-probe: dry_solve f=%u ant=%u | rej=0x%x(%s) cap=%+.1f eff=%+.1f off=%+.2f amt=%+.1f calT=%dC idx=%2u rfic=0x%02x dig=0x%02x\n",
+                       k_freqs[fi], (unsigned)a, sol.reject_mask, rbuf,
+                       0.5 * (double)sol.pwr_bin_cap_hdb, 0.5 * (double)sol.eff_target_hdb,
+                       0.25 * (double)sol.rfnv_ant_off_q2, 0.5 * (double)sol.amt_trim_hdb,
+                       (int)sol.cal_temp_c, (unsigned)sol.gain_idx,
+                       (unsigned)sol.rfic_tx_gain, (unsigned)sol.txdfe_dig_gain);
+            }
+        }
+    }
+    free(pwr);
+    free(rfnv);
+    free(amt);
+
+    /* 3. RX-only 4-antenna tune & RF GPIO / L1C mailbox snapshot (zero TX). */
+    s2_rx_stats rst;
+    memset(&rst, 0, sizeof rst);
+    if (s2_bridge_tune_5g(freq_khz / 1000u, 0x1004u, &rst, 5000) == 0) {
+        usleep(50000);
+        uint32_t gpio[3] = { 0, 0, 0 }, g2c = 0u;
+        (void)s2_bridge_read_shm(0x5200c810u, gpio, sizeof gpio, 1000);
+        (void)s2_bridge_read_shm(0x5200c82cu, &g2c, sizeof g2c, 1000);
+        struct fpvos_l1c_mbox mb;
+        memset(&mb, 0, sizeof mb);
+        (void)s2_bridge_read_shm(FPVOS_L1C_MBOX_GLOBAL, &mb, sizeof mb, 1000);
+        printf("board-probe: rx_tune f=%uMHz gpio=[B0=0x%02x B1=0x%02x B2=0x%02x C82C=0x%02x] rc=(%u,%u)\n",
+               freq_khz / 1000u, gpio[0] & 0xffu, gpio[1] & 0xffu, gpio[2] & 0xffu, g2c & 0xffu,
+               mb.rc_port[0], mb.rc_port[1]);
+        printf("board-probe: rx_mbox trim=[%d,%d,%d,%d] gstep=[%u,%u,%u,%u] pwr=[%.1f,%.1f,%.1f,%.1f]dB\n",
+               mb.rx_trim[0], mb.rx_trim[1], mb.rx_trim[2], mb.rx_trim[3],
+               mb.gain_idx[0], mb.gain_idx[1], mb.gain_idx[2], mb.gain_idx[3],
+               pwr_to_db(mb.rx_power[0]), pwr_to_db(mb.rx_power[1]),
+               pwr_to_db(mb.rx_power[2]), pwr_to_db(mb.rx_power[3]));
+    } else {
+        printf("board-probe: rx_tune f=%uMHz FAILED\n", freq_khz / 1000u);
+    }
+
+    printf("board-probe: === PROBE COMPLETE (zero RF emitted, safe to share) ===\n");
+    fflush(stdout);
+    return 0;
+}
+
 int cmd_tx_safe(int argc, char **argv) {
     const char *sub = (argc > 2 && argv[2][0] != '-') ? argv[2] : "audit";
     const char *reg_str = "auto";
@@ -540,6 +764,12 @@ int cmd_tx_safe(int argc, char **argv) {
     /* Stage explicitly requested region if not auto-detected at boot. */
     if (!reg_auto && s2_bridge_tx_pwr_stage_region(reg_blk, 3000) != 0) {
         fprintf(stderr, "tx-safe: failed to stage pwr.bin region=%u\n", reg_blk);
+        goto restore;
+    }
+
+    /* Zero-emission Sparrow2 board diagnostic (works on both G3 and N3; bypasses G3-only L1C TX_PWR_INIT). */
+    if (!strcmp(sub, "board-probe")) {
+        rc = run_board_probe(reg_blk, cc, freq_khz);
         goto restore;
     }
 
