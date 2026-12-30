@@ -157,6 +157,18 @@ static void bridge(void) {
     assert(bridge_open(&in, &out) < 0 && g_nodes == 1); /* a plain file cannot be claimed */
 }
 
+/* "FCC power" selects the FCC block only when the settings say it is on. */
+static void fcc_power(void) {
+    static const struct { const char *text; int on; } u[] = {
+        { "", 0 }, { "fcc_power=0\n", 0 }, { "fcc_power_x=1\n", 0 }, { "low_power=1\nfcc_power=1\n", 1 } };
+    setenv("FPVOS_SETTINGS", "fcc.conf", 1);
+    for (size_t i = 0; i < sizeof u / sizeof *u; i++) {
+        put("fcc.conf", u[i].text);
+        assert(fcc_power_set() == u[i].on);
+    }
+    assert(s2_detect_region_block(NULL) == FPVOS_TX_REGION_FCC);
+}
+
 static const char *receiver_args(int pair, unsigned fps) {
     static char b[1024];
     int p[2], st;
@@ -232,6 +244,7 @@ int main(void) {
     assert(mkdtemp(root) && chdir(root) == 0);
     loader();
     bridge();
+    fcc_power();
     receiver_start();
     join_defaults();
     paths();

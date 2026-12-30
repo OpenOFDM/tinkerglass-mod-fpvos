@@ -22,6 +22,7 @@
 #define TG_FPVOS_VTX_FILE "vtx"
 #define TG_FPVOS_AIR_POWER_DEFAULT 25
 #define TG_FPVOS_LOW_POWER_KEY "low_power"
+#define TG_FPVOS_FCC_POWER_KEY "fcc_power"
 #define TG_FPVOS_VIDEO_FILE "video"
 #define TG_FPVOS_UNIT_FILE "unit"
 #define TG_FPVOS_MAX_MCS_KEY "max_mcs"
@@ -149,8 +150,6 @@
 #define TG_S2DSP_TX_SLOT1_BASE 1930551296
 #define TG_S2DSP_TX_SCHED_BASE 1933542656
 #define TG_S2DSP_TX_SAFE_GAIN_MAX 21
-#define TG_S2DSP_HAM_CFG_SD_FILE "/mnt/media_rw/sdcard0/ham_cfg_support"
-#define TG_S2DSP_HAM_CFG_FACTORY_FILE "/factory_data/ham_cfg_support"
 #define TG_S2DSP_TX_WATCHDOG_MAX_MS 500
 #define TG_S2DSP_RF_NVRAM_BASE 1929390080
 #define TG_S2DSP_AMT_SHM_BASE 1929400320

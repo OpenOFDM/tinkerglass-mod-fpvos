@@ -115,9 +115,16 @@ static int read_pwr_region_slice(uint32_t region_blk, uint8_t out[FPVOS_TX_PWR_B
     return 0;
 }
 
-/* DJI's own switch for radio amateurs, which its app looks for in these two places. */
-static int ham_cfg_present(void) {
-    return access(TG_S2DSP_HAM_CFG_SD_FILE, F_OK) == 0 || access(TG_S2DSP_HAM_CFG_FACTORY_FILE, F_OK) == 0;
+/* The "FCC power" setting (mod.json "config"): off unless the file says it is on. */
+static int fcc_power_set(void) {
+    const char *path = getenv("FPVOS_SETTINGS"); /* tests */
+    FILE *f = fopen(path && *path ? path : TG_PATH_CONFIG "/" TG_FPVOS_SETTINGS_FILE, "re");
+    char line[128];
+    int on = 0;
+    while (f && fgets(line, sizeof line, f))
+        if (!strncmp(line, TG_FPVOS_FCC_POWER_KEY "=", sizeof TG_FPVOS_FCC_POWER_KEY)) on = line[sizeof TG_FPVOS_FCC_POWER_KEY] == '1';
+    if (f) fclose(f);
+    return on;
 }
 
 uint32_t s2_detect_region_block(char cc_out[4]) {
@@ -157,8 +164,8 @@ uint32_t s2_detect_region_block(char cc_out[4]) {
         cc_out[2] = 0;
         cc_out[3] = 0;
     }
-    if (ham_cfg_present()) {
-        fprintf(stderr, "s2_loader: ham_cfg_support present: FCC power block\n");
+    if (fcc_power_set()) {
+        fprintf(stderr, "s2_loader: \"FCC power\" is on: FCC power block\n");
         return FPVOS_TX_REGION_FCC;
     }
     return fpvos_tx_region_from_cc(cc);
