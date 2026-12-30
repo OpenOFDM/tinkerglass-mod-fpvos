@@ -59,6 +59,8 @@
     "rec_request_file": "rec_request",
     "rec_source_file": "rec_source",
     "rec_on_arm_file": "rec_on_arm",
+    "hud_rec_file": "hud_rec",
+    "rec_only_file": "rec_only",
     "stream_rec_file": "stream_rec",
     "record_max_bytes": 3758096384,
     "card_mount": "/mnt/media_rw/sdcard0",

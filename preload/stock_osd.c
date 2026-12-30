@@ -13,7 +13,9 @@
  *                               own modem, zeros without an O4 link, are dropped meanwhile
  *   sleep, screensaver          are put off, as with a connected aircraft
  *   the goggles' battery        goes while the HUD (service/fpvos_hud.c) is on the screen with a value of its own
- *   REC sign                    shows while the goggles record (record.c); the card of an aircraft is hidden
+ *   REC sign                    shows while the goggles record (record.c), unless the fpvOS HUD shows its own;
+ *                               the card of an aircraft is hidden. With the fpvOS UI and its HUD off, DJI's screen is
+ *                               up while a recording runs, with that sign and nothing else of the OSD
  *
  * All of that for as long as a session runs or the OSD is on.
  *
@@ -175,8 +177,7 @@ static int is_link(void *v) {
     return __atomic_load_n(&g_link, __ATOMIC_RELAXED) && (vmt_of(v) == L.bitrate || vmt_of(v) == L.signal);
 }
 
-static void hide(void *v, int on) {
-    for (int k = 0; k < NKEEP; k++) if (vmt_of(v) == g_keep[k]) return;
+static void hide_any(void *v, int on) {
     const int image = is_a(v, U.image);
     if (!image && !is_a(v, U.group)) return; /* gestures, accessibility: nothing drawn */
     int i = 0;
@@ -193,9 +194,28 @@ static void hide(void *v, int on) {
     else if (!on && !now && g_gone[i].saved) set(v, g_gone[i].saved);
 }
 
+/* one of KEEP that was hidden for the REC sign alone: back, and forgotten */
+static void show_kept(void *v) {
+    for (int i = 0; i < g_ngone; i++)
+        if (g_gone[i].view == v) {
+            hide_any(v, 0);
+            g_gone[i] = g_gone[--g_ngone];
+            return;
+        }
+}
+
+static void hide(void *v, int on) {
+    for (int k = 0; k < NKEEP; k++) if (vmt_of(v) == g_keep[k]) { show_kept(v); return; }
+    hide_any(v, on);
+}
+
 #define REC_OF_GOGGLES 0x5e0            /* the sign's text, after __vmt_DuOSDRecStateGroup */
 static void recorder(void *osd, int on) {
-    void *signs = child(child(osd, R.record), R.indicators);
+    /* the fpvOS HUD has its own REC: nothing of DJI's beside it */
+    const int ours = on && record_in_hud() && record_runs();
+    void *const box = child(osd, R.record);
+    if (box) hide_any(box, ours);
+    void *signs = child(box, R.indicators);
     if (!signs || !R.flicker) return;
     void *card = NULL;                  /* the second card shown is the aircraft's */
     for (int i = 0, k = 0, n = U.count(signs); i < n; i++) {
@@ -203,7 +223,7 @@ static void recorder(void *osd, int on) {
         if (vmt_of(v) == R.card && k++) card = v;
     }
     if (card) hide(card, on);
-    const int rec = on && record_runs();
+    const int rec = on && record_runs() && !ours;
     if (rec == g_rec) return;
     g_rec = rec;
     if (rec) R.flicker(signs, R.load_str((char *)R.literals + REC_OF_GOGGLES), 0);
@@ -214,10 +234,17 @@ static void hide_all(void *root, void *osd, int on) {
     void *const groups[] = { osd, child(root, U.oa_layer) };
     /* A pilot never has none: under a menu, where the HUD goes, DJI's comes back */
     const int battery = on && __atomic_load_n(&g_battery, __ATOMIC_RELAXED) && g_overlay && g_overlay->overlay_shown();
+    /* DJI's screen is up for the REC sign alone (service/fpvos_ui.c): all else of it goes */
+    const int only = on && record_only();
+    void *const box = child(osd, R.record);
     for (int i = 0; i < g_ngone; i++) g_gone[i].seen = 0;
     for (int g = 0; g < 2; g++)
         for (int i = 0, n = groups[g] ? U.count(groups[g]) : 0; i < n; i++) {
             void *v = U.at(groups[g], i);
+            if (only && v != box) {
+                hide_any(v, 1);
+                continue;
+            }
             hide(v, vmt_of(v) == U.battery ? battery : on && !is_link(v));
         }
     recorder(osd, on);
