@@ -322,11 +322,7 @@ static void rxdfe_fire_start_seq(uint32_t ant_mask)
 #else
     /* Preserve live per-antenna FEM LNA bypass (Bank 1) and SPDT routing (Bank 2, opcode 0x2a) from rfic.c. */
     uint32_t fem_b1 = g_fem_rx_b1 ? g_fem_rx_b1 : 0x4bu;
-    uint32_t fem_b2 = g_fem_rx_b2 & 0x3fu;
-    if (!fem_b2) {
-        if (ant_mask & 0x03u) fem_b2 |= 0x02u;
-        if (ant_mask & 0x0cu) fem_b2 |= 0x01u;
-    }
+    uint32_t fem_b2 = g_fem_rx_b2 & 0x3fu; /* 0: both fold-up antennas */
     const uint32_t fem[3] = {
         0x2a000001u | (fem_b2 << 16),
         0x00000001u,

@@ -208,6 +208,18 @@ static inline uint8_t fpvos_ant_primary_tx(const struct fpvos_ant_sel *s) {
     return ch0_ant;
 }
 
+/* The RX lane whose last 200 ms power control may go by, for TX antenna `tx_ant` (0..3). `b2`: Bank 2 during that time;
+ * `probed`: the lane that was away on a probe then, or FPVOS_ANT_LANE_NONE. HIDDEN: it was the TX antenna's own, whose
+ * level is not known this time; NONE: the TX antenna is on no lane. */
+#define FPVOS_ANT_LANE_NONE         0xffu
+#define FPVOS_ANT_LANE_HIDDEN       0xfeu
+static inline uint32_t fpvos_ant_tpc_lane(uint32_t tx_ant, uint32_t b2, uint32_t probed) {
+    if (tx_ant > 3u) return FPVOS_ANT_LANE_NONE;
+    const uint32_t lane = 2u + (tx_ant & 1u);
+    if (fpvos_ant_phys(lane, b2) == tx_ant) return lane;
+    return lane == probed ? FPVOS_ANT_LANE_HIDDEN : FPVOS_ANT_LANE_NONE;
+}
+
 /* Pick best physical antenna for a given TX chain ch (0 -> ANT0|2, 1 -> ANT1|3) with hysteresis. */
 static inline uint8_t fpvos_ant_pick_chain(const struct fpvos_ant_sel *s, uint32_t ch) {
     uint8_t a_lo = (uint8_t)ch;        /* ANT0 (fold-up#1) or ANT1 (fold-up#2) */
@@ -248,8 +260,8 @@ static inline void fpvos_ant_sel_tick(struct fpvos_ant_sel *s,
             s->rssi_q4[pa] = r;
             s->rssi_known |= (uint8_t)(1u << pa);
         } else if (s->probing && a == (2u + s->probe_ch)) {
-            /* Fast 1/2 EMA during 200 ms probe window for crisp standby estimate. */
-            s->rssi_q4[pa] = (s->rssi_q4[pa] + r) / 2;
+            /* The last value is seconds old, and a probe gives one new one: averaged, a better antenna took several probes. */
+            s->rssi_q4[pa] = r;
         } else {
             /* Steady 1/4 EMA. */
             s->rssi_q4[pa] = (s->rssi_q4[pa] * 3 + r) / 4;
