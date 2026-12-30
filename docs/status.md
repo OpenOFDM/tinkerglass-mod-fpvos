@@ -41,8 +41,9 @@ Not tried yet:
 6. Record: the REC sign, a file on the card, and that it is closed when the session ends. And by itself (`recording: armed` in tinkerglass's log):
    from arming to 3 s after disarming, one file through a loss of the link, none with DJI's setting off, and one started by hand goes on after disarming.
    And that it lasts as long as it took ("A recording's times" below).
-   The tones (2026-12-29, host tests only): one as it starts, two as it ends, three without a card. **Listen whether DJI's UI beeps for a recording too**: it has a
-   sound for it, and we do not know if it plays it during a session.
+   The tones (2026-12-29, host tests only): one as it starts, two as it ends, three without a card. Static analysis of
+   `libapp_util.so` (`BuzzerManager::initAudioFile2EffectMappings`) shows only 9 UI WAV cues (navigation, connect,
+   and low-battery/sleep warnings) with no recording-start/stop WAV, though still worth a quick listen on hardware.
 7. The row next to OPENOFDM.
 8. Air unit power and Low power while disarmed: that the air unit takes them, the message, and arming, when its signal gets up to
    9 dB stronger at once. The P1 cannot pretend to be armed: it takes its flight controller, props off.
@@ -62,7 +63,7 @@ python3 test/bench_eval.py --attach --serial SERIAL --tg-dir /path/to/tinkerglas
 ```
 
 - Live TX uses stock-calibrated power limits, AP-side closed-loop dynamic TX power control (`--tx-power=auto` default),
-  live `scp.img` thermal protection, cold-switching RFC order, and PA-OFF internal-loopback TX IQMC/LO calibration
+  live AP SARADC thermal protection, cold-switching RFC order, and PA-OFF internal-loopback TX IQMC/LO calibration
   ([tx_power_and_cal.md](tx_power_and_cal.md)); `--region=auto|ce|fcc|0..14`, `--tx-power=auto|DBM`, `--tx-min=DBM`,
   `--tx-cap=DBM`, and `--no-tx-cal` override the defaults.
 
@@ -71,7 +72,7 @@ python3 test/bench_eval.py --attach --serial SERIAL --tg-dir /path/to/tinkerglas
 - Without `--live-tx` nothing is transmitted. The other defaults are what the menu uses, but for the width.
 - `--ant=1` is the default: on the bench antennas 0 and 2 clip the converter. It is what the search for the rhythm from samples listens to; once
   the DSP runs, antennas 0 and 1 are added up. `--no-both` keeps to the one.
-- At 20 and 40 MHz the channel follows the pilots within a burst ("Open items"; flown at 20 and 40 MHz). With `--quad` across **10, 20, and 40 MHz**, standalone `fpvos_cp.bin` on Sparrow2's 416 MHz CP Cortex-M7 upgrades combining to per-subcarrier 4-antenna MRC + regularized 4x4 MMSE-IRC with per-antenna pilot tracking (`FPVOS_NO_CP_MRC=1` forces wideband fallback; `FPVOS_NO_IRC=1` disables off-diagonal interference nulling). On 40 MHz, software-pipelined CEVA-XC radix-4 FFTs + fused post-FFT `sub_mrc_side` + 24-symbol `CP_STASH` (`0x731c0000`) run at ~48.5 us/sym on silicon (matching the 48.57 us/sym on-air symbol rate) with zero post-lock ring overruns.
+- At 20 and 40 MHz the channel follows the pilots within a burst ("Open items"; flown at 20 and 40 MHz). With `--quad` across **10, 20, and 40 MHz**, standalone `fpvos_cp.bin` on Sparrow2's Cortex-M7 CP (boosted to stock 624 MHz via `PMU 0x40004114`, up from LK's 416 MHz default) upgrades combining to per-subcarrier 4-antenna MRC + regularized 4x4 MMSE-IRC with per-antenna pilot tracking (`FPVOS_NO_CP_MRC=1` forces wideband fallback; `FPVOS_NO_IRC=1` disables off-diagonal interference nulling). On 40 MHz, software-pipelined CEVA-XC radix-4 FFTs + fused post-FFT `sub_mrc_side` + 24-symbol `CP_STASH` (`0x731c0000`) run at ~48.5 us/sym on silicon (matching the 48.57 us/sym on-air symbol rate) with zero post-lock ring overruns.
   - Offline moving-multipath benchmark (`ar8030_burst_fade 4 20 8 -10 100 30 40 0 20`, 4-ant 20 MHz MCS 8, 100 ns delay spread, 20 m/s): wideband `by pilots` loses 32.5 / 47.5 % of half-bursts (2.75 passes), oracle wideband `known` loses 0.0 / 2.5 % (1.29 passes), while per-subcarrier CP-MRC loses **0.0 / 0.0 %** (0.90 passes). Under a +12 dB co-channel interferer (`fpvos_cp_mrc_test` & `build_fpvos_burst.py --cp-mrc`), pure MRC fails all 64..96 words while 4x4 MMSE-IRC recovers **0 failed words** (+17.1 dB SINR gain).
   - Live DJI Goggles 3 bench (CH 15, P1 air unit, `--live-tx --quad`, 2026-12-26): CP boots at 416 MHz (`ver=1`, zero faults), completes header 4x4 MMSE-IRC + weights in **439–530 us** and scattered-pilot updates in **284 us**, sustaining 0 missed bursts / 0 picture errors / `duty_rej=0` across all widths:
     - **10 MHz CP-MRC+IRC:** `2,452` halves (`1,218` bursts, `missed=0`, `over=0`, `longest=153 us`), CP `10,219/10,219` jobs (`hdr=439 us`), `468/468` pictures (0 errors).
@@ -352,7 +353,7 @@ That is about 170,000 of a 40 MHz burst's 1.6 million, which some ten more passe
 `--no-follow` is gone with it: the 20/40 MHz program always follows the pilots. Left to do, by size: the header's sums, the pilots' sum, the nodes and the division in `emit_follow()`, `emit_pack`.
 
 **No waiting for the DMA** (2026-12-25, numbers from the simulator, never run on the goggles): every fetch was waited for, about 600 us a burst with four antennas at 40 MHz. The packets alone
-did not tell: with 2.25 GB/s in, 3.3 out and 832 M packets/s they give what the logs have (four symbols: 152 us with two antennas, 186 with four). Now the next antenna's window comes while one is added
+did not tell: the simulator models 2.25 GB/s in, 3.3 out and 832 M packets/s (silicon DSP PLL runs at 819 MHz = 63 × 26 MHz / 2) and matches what the logs have (four symbols: 152 us with two antennas, 186 with four). Now the next antenna's window comes while one is added
 up, the next symbol's first two while a symbol is at work (if the job has another one), and the next pair's table while a pair is corrected. No job ends with a DMA at work.
 The products' packets also take the load, the store or the shift that the SDK's transforms have beside theirs (`Sched.beside`), and `still_seek` was written anew for that. Bit for bit as before.
 The simulator's DMA takes its time now, and what is not there yet reads as something else; the check runs one to four symbols a job, as the bridge does.

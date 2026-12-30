@@ -3529,7 +3529,9 @@ again: /* here for every link of a session */
                 printf("join: cp magic=0x%08x ver=%u rdy=%u hb=%u seq=%u/%u wgen=%u wslot=%u hdr=%u pil=%u cyc(hdr=%.1fus max=%.1fus pil=%.1fus) irc=%u last(sgn=%d rate=%d along=%d/%d pwr=%d sh=%u/%u/%u/%u) fault=(0x%08x,0x%08x)\n",
                        cpc.magic, cpc.version, cpc.ready, cpc.heartbeat, cpc.req_seq, cpc.ack_seq,
                        cpc.w_gen, cpc.w_slot, cpc.header_cnt, cpc.pilot_cnt,
-                       cpc.last_header_cyc / 416.0, cpc.max_header_cyc / 416.0, cpc.last_pilot_cyc / 416.0,
+                       cpc.last_header_cyc / (double)FPVOS_CP_CLK_MHZ,
+                       cpc.max_header_cyc / (double)FPVOS_CP_CLK_MHZ,
+                       cpc.last_pilot_cyc / (double)FPVOS_CP_CLK_MHZ,
                        cpc.irc_used_cnt, cpc.out_signs, cpc.out_rate, cpc.out_along, cpc.out_all,
                        cpc.out_power_sum, cpc.out_share_q8[0], cpc.out_share_q8[1],
                        cpc.out_share_q8[2], cpc.out_share_q8[3], cpc.fault_cfsr, cpc.fault_hfsr);

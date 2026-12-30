@@ -1,8 +1,10 @@
 /*
  * beep.c — a session's tones (fpvos_beep.h) on the goggles' buzzer.
  *
- * A thread of its own plays them through DJI's BuzzerManager, as tinkerglass's sounds mod does: nothing is opened or written that DJI's UI does not
- * already, and its mute and that mod's volume still count. One tone waits at a time, a newer one takes its place. The setting is read for each.
+ * A thread of its own plays them through DJI's BuzzerManager::playBack, as tinkerglass's sounds mod does: nothing is
+ * opened or written that DJI's UI does not already, and DJI's own mute and that mod's volume still count (note:
+ * playBack routes straight to SoundWithBuzzerPolicy -> gs_buzzer_playback -> pwmchip0/pwm1, bypassing buzzer_play).
+ * One tone waits at a time, a newer one takes its place. The setting is read for each.
  *
  * From the N3 fork (apoorv1in).
  *

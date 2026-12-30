@@ -4,7 +4,7 @@
  *
  * Boots from cold reset with zero stock l1c.img (only bootarea.img + scp.img), publishes
  * struct fpvos_l1c_mbox at L1C DTCM 0x20000000 (AP global 0x71200000), and runs:
- *   - 247 MHz AFE PLL + 4x RX ADC + AFE_TX2 gate + 780 MHz DSP PLL
+ *   - 247 MHz AFE PLL + 4x RX ADC + AFE_TX2 gate + 819 MHz DSP PLL
  *   - Per-port live MEASURE_RC (RFIC0 + RFIC1) + factory amt.bin Band 4 trims (0x73005000)
  *   - Fast <15 ms Band 4 retune across all 42 fpvOS channels (5470..5970 MHz)
  *   - Configurable RXDFE rate (15.36 / 11.2 / 22.4 / 44.8 / 27.0 / 17.0 MS/s) & 2-ant/4-ant mask
@@ -555,7 +555,7 @@ int main(void)
     g_mbox.rc_port[0] = 16u;
     g_mbox.rc_port[1] = 16u;
 
-    /* Cold-boot AFE 247 MHz PLL + 4x RX ADC + 780 MHz DSP PLL + RF GPIO reset
+    /* Cold-boot AFE 247 MHz PLL + 4x RX ADC + 819 MHz DSP PLL + RF GPIO reset
      * (matches silicon-verified l1c_ofdm.c cold boot; MEASURE_RC/BB_TIMER_0/TXDFE2 run on first TUNE). */
     g_mbox.afe_locked = (uint32_t)rfic_init_afe_clocks();
 #if !defined(S2_BOARD_N3)

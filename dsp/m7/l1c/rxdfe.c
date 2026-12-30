@@ -175,6 +175,7 @@ static void rxdfe_init_lane(unsigned lane, const struct fpvos_l1c_rxdfe_cfg *rc,
                             uint32_t nco_step, uint32_t resamp_step)
 {
     uint32_t rst_bit = 1u << (lane + 1u);
+    S2_REG32(MDM_RST_BASE + 0x08u) = 0x00736867u;
     S2_REG32(MDM_RST_BASE + 0xf0u) = rst_bit;
     S2_REG32(MDM_RST_BASE + 0xf4u) = rst_bit;
     S2_REG32(MDM_RST_BASE + 0xe4u) = 0x1bffu;
@@ -277,6 +278,7 @@ static void rxdfe_arm_dump_dma(uint32_t ring_base, uint32_t ring_len)
     for (uint32_t off = 0x4cu; off <= 0xb4u; off += 4u) {
         S2_REG32(BUS_QOS_BASE + off) = 0x00040060u;
     }
+    S2_REG32(MDM_RST_BASE + 0x08u) = 0x00736867u;
     S2_REG32(MDM_RST_BASE + 0x120u) = 3u;
     S2_REG32(MDM_RST_BASE + 0x124u) = 3u;
     cm7_dsb();

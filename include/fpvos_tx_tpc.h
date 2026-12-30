@@ -25,7 +25,7 @@
  *     (-1 dB per 500 ms after 2 s link-up hold-off and 1 s sustained margin).
  *   - Thermal respect & defense-in-depth: while L1C's live thermal throttle is active,
  *     TPC suppresses upward steps while still permitting cool-down step-downs. L1C
- *     independently enforces pwr.bin, user_cap, amt.bin, live scp.img thermal throttle /
+ *     independently enforces pwr.bin, user_cap, amt.bin, live SARADC thermal throttle /
  *     cutoff, and the 100 ms duty-cycle guard on every update.
  */
 #ifndef FPVOS_TX_TPC_H

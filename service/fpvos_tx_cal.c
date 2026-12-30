@@ -532,6 +532,7 @@ static int run_board_probe(uint32_t reg_blk, const char *cc, uint32_t freq_khz) 
     printf("board-probe: platform=%s board_n3=%d tx_live=%d tx_lane=%u fem_tx=0x%02x region=%u cc=%s\n",
            TG_PLATFORM, (int)TG_S2DSP_BOARD_N3, (int)TG_S2DSP_TX_LIVE,
            (unsigned)TG_S2DSP_TXDFE_5G_LANE, (unsigned)TG_S2DSP_FEM_5G_TX, reg_blk, cc);
+    probe_file_info("set/pwr.bin",  TG_PATH_RADIO_FIRMWARE_SET "/pwr.bin");
     probe_file_info("pwr.bin",      TG_PATH_RADIO_FIRMWARE "/pwr.bin");
     probe_file_info("rf_nvram.bin", TG_PATH_RADIO_CALIBRATION "/rf_nvram.bin");
     probe_file_info("amt.bin",      TG_PATH_RADIO_CALIBRATION "/amt.bin");

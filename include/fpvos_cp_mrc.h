@@ -10,7 +10,7 @@
  */
 /*
  * fpvos_cp_mrc.h — Per-subcarrier 4-antenna MRC + regularized 4x4 MMSE-IRC weight engine
- *                  and lock-free AP <-> CP (416 MHz Cortex-M7) shared-memory protocol.
+ *                  and lock-free AP <-> CP (624 MHz Cortex-M7) shared-memory protocol.
  *
  * Pure freestanding C (no libc; uses single-precision float with hardware FPv5-SP on CP
  * and compiles identically on host C11 for unit tests and fade benchmarks).
@@ -46,11 +46,12 @@
 
 #define FPVOS_CP_MRC_MAGIC        0x4d435046u /* 'FPCM' */
 #define FPVOS_CP_MRC_VERSION      1u
+#define FPVOS_CP_CLK_MHZ          624u        /* 1248 MHz / 2 via PMU 0x40004114 (stock cp_bllk 0xb8cc) */
 #define FPVOS_CP_MRC_MAX_ANTS     4u
 #define FPVOS_CP_MRC_MAX_TONES    (4u * FPVOS_BURST_TONES)  /* 1728 */
 #define FPVOS_CP_MRC_MAX_PILOTS   (4u * FPVOS_BURST_PILOTS) /* 96 */
 
-/* Uncached AP <-> CP control block in CP DTCM (416 MHz Cortex-M7 CP has 440 KiB DTCM). */
+/* Uncached AP <-> CP control block in CP DTCM (624 MHz Cortex-M7 CP has 440 KiB DTCM). */
 #define FPVOS_CP_CTRL_LOCAL       0x20000100u
 #define FPVOS_CP_CTRL_GLOBAL      0x70200100u
 
@@ -103,7 +104,7 @@ struct fpvos_cp_ctrl {
     volatile uint32_t w_gen;            /* +0x18: CP increments after cleaning W_BUF[w_slot] */
     volatile uint32_t w_slot;           /* +0x1c: 0 or 1: active W_BUF slot for CEVA-XC */
 
-    /* CP timing & health counters (416 MHz DWT cycles) */
+    /* CP timing & health counters (624 MHz DWT cycles) */
     volatile uint32_t header_cnt;       /* +0x20 */
     volatile uint32_t pilot_cnt;        /* +0x24 */
     volatile uint32_t last_header_cyc;  /* +0x28 */
@@ -1355,7 +1356,7 @@ static inline void fpvos_cp_said_hop(uint32_t m, const fpvos_cp_ci16 *const y1[4
 
 /* Internal helper: run channel estimation for one sym0 sign table (0 or 1).
  * For ants==4, operates strictly on the 864 active sym0 tones (even below DC, odd above DC)
- * for LEAD[0..2], BPSK voting, and 3-tap step-4 channel smoothing (~1.0 ms total on 416 MHz CP). */
+ * for LEAD[0..2], BPSK voting, and 3-tap step-4 channel smoothing (~0.5 ms total on 624 MHz CP). */
 static inline void fpvos_cp_est_header_once(struct fpvos_cp_mrc_state *st,
                                             const fpvos_cp_ci16 *const y_raw[3][FPVOS_CP_MRC_MAX_ANTS],
                                             const uint32_t lead[3],

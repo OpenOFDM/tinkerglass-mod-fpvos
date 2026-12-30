@@ -6,7 +6,7 @@ This document describes how `fpvos` reproduces the stock DJI Goggles 3 Sparrow2 
 
 1. **Volatile RAM only, zero proprietary blobs in git:** No DJI firmware images, `pwr.bin`, `rf_nvram.bin`, or `amt.bin` dumps are ever committed. All calibration tables are read read-only from the goggles' own partitions at boot and staged into volatile Sparrow2 SHARERAM. Nothing is ever written to `/system`, `/vendor`, or `/cali`.
 2. **Stock parity as the safety boundary:** Rather than relying on an uncalibrated static RFIC register clamp (`0x15`), L1C runs the same regulatory table lookup, unit-specific factory calibration interpolation, temperature compensation curve, resonator/LPF tuning, and cold-switching sequence as DJI's stock O4 L1C firmware. Operating inside the stock calibration envelope keeps the external PA, SPDT switches, and spectral mask inside the certified operating area without requiring invasive RF hardware modifications.
-3. **Fail-closed calibration and thermal gates:** Live TX is strictly refused if any of the three on-device calibration blobs fails structural validation, if the factory calibration bit (`amt[8] & 0x80`) is unset, if the channel is marked forbidden (`0x9c`) in `pwr.bin`, or if any live `scp.img` thermistor reading is invalid or over limit.
+3. **Fail-closed calibration and thermal gates:** Live TX is strictly refused if any of the three on-device calibration blobs fails structural validation, if the factory calibration bit (`amt[8] & 0x80`) is unset, if the channel is marked forbidden (`0x9c`) in `pwr.bin`, or if any live AP SARADC thermistor reading (`ap_fpvos.c` → `FPVOS_L1C_TEMP_GLOBAL`) is invalid, stale, or over limit.
 4. **L1C-authoritative gain control:** The host never programs RFIC TX gain codes above the legacy `0x15` cap in host-built RFC SPI buffers. Both AP (`ap_fpvos.c`) and L1C (`l1c_fpvos.c`) enforce `gain <= 0x15` on host-supplied SPI programs; only L1C overwrites Bank-0 `0x17`/`0x3f` (in its local stack copy) and TXDFE `d[16]` with the stock-solved `(rfic_tx_gain, txdfe_dig_gain)` right before firing.
 
 ---
@@ -17,7 +17,7 @@ During volatile radio boot (`service/s2_loader.c`), the host stages three read-o
 
 | Blob | Device source | Volatile SHARERAM | Size staged | Role |
 |---|---|---|---|---|
-| `pwr.bin` (active region slice) | Firmware partition (`+0x160 + region * 8192`) | `0x73000000` | 8 KiB | Per-region, per-mode, per-channel regulatory caps & `0x9c` forbidden-channel lockouts |
+| `pwr.bin` (active region slice) | Pinned personality set (`za530_pro/pwr.bin`, fallback top-level `pwr.bin`; `+0x160 + region * 8192`) | `0x73000000` | 8 KiB | Per-region, per-mode, per-channel regulatory caps & `0x9c` forbidden-channel lockouts |
 | `rf_nvram.bin` | Calibration partition | `0x73002800` | 10 KiB | Antenna path offsets (`+0x000c`), 79-entry monotonic RFIC+TXDFE gain LUTs (`+0x0914`), 23-point PA temperature compensation curves (`+0x12fc`) |
 | `amt.bin` | Calibration partition | `0x73005000` | 24 KiB | Per-unit factory calibration flag (`+0x0008`), frequency calibration grid (`+0x0d28`/`+0x1138`/`+0x1390`), calibration reference temperatures (`+0x009c`) |
 
@@ -25,8 +25,8 @@ During volatile radio boot (`service/s2_loader.c`), the host stages three read-o
 
 With `--region=auto` (the default for `join`, `tx-cal`, and `tx-safe`), `s2_detect_region_block()` determines the active `pwr.bin` region block on-device:
 
-1. Reads the two-letter ISO country code from on-device `cp_nvram.bin` (`+0x52`, after the `0x50`-byte `SDRH` header and 2-byte prefix), if readable and valid ASCII.
-2. Falls back to Android system properties (`persist.dji.country_code`, `dji.country_code`, `ro.boot.country_code`, `persist.sys.country`).
+1. Reads the two-letter ISO country code from on-device `cp_nvram.bin` (`+0x52`, after the `0x50`-byte `SDRH` header and 2-byte prefix), falling back to `nvram_za530_pro/cp_nvram.bin` and `nvram_za530_lite/cp_nvram.bin` if the active top-level `cp_nvram.bin` has zeroed region bytes (e.g. `wa520` active).
+2. Falls back to Android system properties (`persist.sys.country`, `ro.boot.country`, `ro.product.locale.region`; note `ro.product.locale` is intentionally ignored because UI language does not indicate RF jurisdiction).
 3. Maps explicit FCC jurisdictions (`US`, `CA`, `PR`) to region block `0` (FCC); **all other or unknown values safely default to region block `1` (CE, `+12.5 dBm` cap)**.
 
 The "FCC power" setting (off unless chosen) selects FCC ahead of these, on both goggles, at the next session start. Whether you may send at that power is for your licence to say.
@@ -132,7 +132,7 @@ Because every step below keeps the goggles unmodified (no dummy loads or externa
    fpvos_view tx-safe board-probe   # zero-emission paste-safe Sparrow2 diagnostic (G3 & N3)
    ```
    Confirms all 5 checks pass:
-   - `[audit 1/5]` `pwr.bin` + `rf_nvram.bin` + `amt.bin` staged and validated (`blobs=0x7`), live SCP thermistors valid (room temp ~25–45 °C).
+   - `[audit 1/5]` `pwr.bin` + `rf_nvram.bin` + `amt.bin` staged and validated (`blobs=0x7`), live SARADC PA/die thermistors valid (room temp ~25–45 °C).
    - `[audit 2/5]` Forbidden channels (`5725 MHz`, `5845 MHz`) rejected with `FORBIDDEN_CH`.
    - `[audit 3/5]` RX-only `ANT4` and out-of-band `5400 MHz` rejected (`BAD_ANT`, `BAD_FREQ`).
    - `[audit 4/5]` All 4 TX antennas × 3 channels solve cleanly with monotonic gain indices and sensible `amt_trim` / `tcomp`.
@@ -146,7 +146,7 @@ Because every step below keeps the goggles unmodified (no dummy loads or externa
    ```
    Verify `ce` clamps `eff=+12.5 dBm` even when requesting `+24 dBm`, while `fcc` respects `pwr.bin`'s FCC channel cap.
 
-3. **Staged live bring-up (monitoring live SCP PA thermistors):**
+3. **Staged live bring-up (monitoring live SARADC PA thermistors):**
    ```sh
    # Step 1: low-power bench link (+4 dBm), confirm clean join + exit thermal telemetry
    fpvos_view join --assets=DIR --live-tx --tx-power=4 --seconds=15
@@ -158,7 +158,7 @@ Because every step below keeps the goggles unmodified (no dummy loads or externa
 
 ### Verified on Goggles 3 (`zv902`, fw `01.00.1600`)
 
-- `tx-safe audit`: **5/5 PASS (`errors=0`)** — auto-detected `region=0 (cc=US)` from `cp_nvram.bin +0x52`, validated real `pwr.bin` + `rf_nvram.bin` + `amt.bin` (`blobs=0x7`), live `scp.img` sensors `PA0=54°C / PA1=52°C / Die=53.6°C`, forbidden-channel lockouts (`5725`/`5845 MHz`), RX-only/OOB rejections, 4-antenna × 3-channel solver matrix, and PA-OFF internal loopback TX cal (**IRR 28.9 → 76.6 dB, LO −40.9 → −63.0 dBc**).
+- `tx-safe audit`: **5/5 PASS (`errors=0`)** — auto-detected `region=0 (cc=US)` from `cp_nvram.bin +0x52`, validated real `pwr.bin` + `rf_nvram.bin` + `amt.bin` (`blobs=0x7`), live SARADC sensors `PA0=54°C / PA1=52°C / Die=53.6°C`, forbidden-channel lockouts (`5725`/`5845 MHz`), RX-only/OOB rejections, 4-antenna × 3-channel solver matrix, and PA-OFF internal loopback TX cal (**IRR 28.9 → 76.6 dB, LO −40.9 → −63.0 dBc**).
 - `tx-safe solve`: verified `--region=ce` hard-clamps a `+24.0 dBm` request down to `eff=+12.5 dBm` (`idx=45, rfic=0x41`), while `--region=fcc` solves `eff=+24.0 dBm` (`idx=22, rfic=0xc2`, capped by `pwr.bin` `+29.0 dBm`).
 - `join --live-tx --width=auto:20 --quad --seconds=15` (paired air unit on CH 15, `+12.5 dBm` fixed, full stock RF GPIO IOMUX active): PA-OFF TX cal converged (**IRR 30.4 → 66.5 dB, LO −39.5 → −53.9 dBc**), **2,656/2,656** cold-switching uplink replies fired (`misses=0, late=0, wd=0, duty_rej=0`), 20 MHz MCS 10 (17.9 Mbps) decoded **3,794/3,794** halves and **865/865** 1080p60 pictures with 0 drops/errors, `PA=54/52°C Die=53.6°C`, and stock O4 restored cleanly on exit.
 - **AP-side TPC under frequent downlink block errors (`FPVOS_HURT=0`, `--width=auto:20 --quad --seconds=18`, FCC):** 36 forced downlink bad half-bursts (~1 every 0.4 s, `link=83%`, `36/36` replies spoilt and resent +3 blocks later) produced **`lost_rep=0`**; AP TPC ignored all downlink errors and walked smoothly down `−1 dB / 500 ms` to **`+2.0 dBm`** (`idx=67, rfic=0x03, dig=0x40`, `pl=40 dB`, **3,180/3,180** replies, `misses=0, late=0, wd=0, duty_rej=0`, `PA=49/48°C`).

@@ -74,8 +74,8 @@
 #define PMU_DSP_CLK_DIV     (PMU_BASE + 0x114u)
 
 /* Sparrow2 SARADC (PA0/PA1 NTC thermistors + CHIP0..4 TSEN) -> L1C DTCM thermal mailbox */
+#define SYSREG_BASE         ((uint32_t)TG_S2DSP_SYSREG_BASE)
 #define SARADC_BASE         ((uint32_t)TG_S2DSP_SARADC_BASE)
-#define OTP_ADC_TRIM_ADDR   ((uint32_t)TG_S2DSP_OTP_ADC_TRIM_ADDR)
 #define L1C_TEMP            ((volatile struct fpvos_l1c_temp *)(uintptr_t)FPVOS_L1C_TEMP_GLOBAL)
 #define SARADC_PCLK_HZ      104000000u
 #define SARADC_POLL_MS      50u
@@ -268,18 +268,21 @@ static void ap_thermal_init(void) {
     }
     REG32(SARADC_BASE + 0xd4u) = 0u;
 
-    /* Channel timing, scan config, analog power-up, and OTP trim nibble. */
+    /* Channel timing, scan config, analog power-up, and chip ADC trim nibble.
+     * Compute chip_adc_sel directly from SYSREG (matching LK 0x611017e0: SYSREG+0x3c bit 25
+     * gates SYSREG+0x38[15:12], else fallback 8) because LK only copies it to SRAM 0x61001002
+     * during fastboot flash:modem-sparrow-l1c, which standalone boot skips. */
     REG32(SARADC_BASE + 0x9cu) = 0x008100f1u;
     for (uint32_t i = 0u; i < 12u; i++) REG32(SARADC_BASE + 0x10u + i * 4u) = 0x00050001u;
     for (uint32_t i = 0u; i < FPVOS_SARADC_TSEN_COUNT; i++) REG32(SARADC_BASE + 0x70u + i * 4u) = 0x025401c6u;
     REG32(SARADC_BASE + 0x40u) = 0x00ffffaau;
     REG32(SARADC_BASE + 0x84u) = 0x02ff0000u;
     REG32(SARADC_BASE + 0xd8u) |= 0x05u;
-    uint8_t trim = S2_REG8(OTP_ADC_TRIM_ADDR) & 0x0fu;
-    if (trim != 0u) {
-        uint32_t v = REG32(SARADC_BASE + 0xd8u);
-        REG32(SARADC_BASE + 0xd8u) = (v & ~0xf0000u) | ((uint32_t)trim << 16);
-    }
+    uint32_t trim = (REG32(SYSREG_BASE + 0x3cu) & (1u << 25))
+                  ? ((REG32(SYSREG_BASE + 0x38u) >> 12) & 0x0fu)
+                  : 8u;
+    uint32_t v = REG32(SARADC_BASE + 0xd8u);
+    REG32(SARADC_BASE + 0xd8u) = (v & ~0xf0000u) | (trim << 16);
     cm7_delay_cycles(cpm / 5u); /* ~200 us analog settle */
 
     /* One-shot calibration conversion. */
@@ -997,7 +1000,7 @@ static uint32_t ring_next(uint32_t base, uint32_t *end_bb28) {
 #define DSP_CTL(o)          REG32((uint32_t)TG_S2DSP_DSP_CTL_BASE + (o))
 #define DSP_CRG(o)          REG32((uint32_t)TG_S2DSP_DSP_CRG_BASE + (o))
 #define DSP_DMEM(o)         REG32((uint32_t)TG_S2DSP_DSP_DMEM_AXI + (o))
-#define DSP_PLL_MULT_780    63u         /* stock 780 MHz DSP_PLL multiplier (0x8524203f) */
+#define DSP_PLL_MULT_819    63u         /* stock 819 MHz DSP_PLL (63 * 26 MHz / 2, 0x8524203f) */
 #define DSP_BOOT_TIMEOUT    614400u     /* 5 ms at 122.88 MHz */
 #define DSP_MB              0x100u
 #define DSP_MB_MAGIC        ((uint32_t)TG_S2DSP_DSP_MAGIC)
@@ -1055,14 +1058,14 @@ static void dsp_wr(uint32_t addr, uint32_t val, uint32_t wait) {
 static void dsp_clk_init(void) {
     dsp_wr(PMU_UNLOCK_REG, PMU_UNLOCK_MAGIC, 0u);
     uint32_t pll = REG32(PMU_DSP_PLL_CTRL), want = pll | (1u << 24);
-    if ((want & 0xfffu) < DSP_PLL_MULT_780) want = (want & ~0xfffu) | DSP_PLL_MULT_780;
+    if ((want & 0xfffu) < DSP_PLL_MULT_819) want = (want & ~0xfffu) | DSP_PLL_MULT_819;
     if (want != pll) dsp_wr(PMU_DSP_PLL_CTRL, want & ~0x80000000u, 1u);
     uint32_t t0 = bb_now(), c0 = cm7_cycles();
     while ((REG32(PMU_DSP_PLL_CTRL) & 0x80000000u) == 0u &&
            bb_since(t0) < 245760u && (uint32_t)(cm7_cycles() - c0) < 1200000u) {
         (void)s2_dwc3_poll(&g_usb);
     }
-    dsp_wr(PMU_DSP_CLK_DIV, 0xf0001000u, 0u); /* stock full speed (/1) */
+    dsp_wr(PMU_DSP_CLK_DIV, 0xf0001000u, 0u); /* stock /2 divider (1638 / 2 = 819 MHz) */
     dsp_wr(PMU_DSP_CLK_SEL, 0x00c00080u, 0u); /* select DSP_PLL */
     dsp_wr(PMU_UNLOCK_REG, 0u, 0u);           /* relock PMU */
 }
@@ -1072,10 +1075,11 @@ static void dsp_boot(void) {
     const uint32_t crg = (uint32_t)TG_S2DSP_DSP_CRG_BASE;
     const uint32_t mb  = (uint32_t)TG_S2DSP_DSP_DMEM_AXI + DSP_MB;
     g_dsp_at_bb = bb_now();
+    dsp_wr(crg + 0x08u, PMU_UNLOCK_MAGIC, 0u); /* ensure MDM_CRG_RST is unlocked */
     dsp_wr(ctl + 8u, 1u, 1u);               /* stall */
     dsp_wr(crg + 0x18u, 0x40u, 1u);         /* assert reset 0 */
     dsp_wr(crg + 0x1cu, 0x40u, 1u);         /* assert reset 1 */
-    dsp_clk_init();                         /* guarantee 780 MHz DSP_PLL locked while in reset */
+    dsp_clk_init();                         /* guarantee 819 MHz DSP_PLL locked while in reset */
     dsp_wr(ctl + 4u, g_dsp_boot, 0u);       /* boot vector */
     dsp_wr(ctl + 8u, 1u, 1u);               /* hold stall */
     dsp_wr(crg + 0x90u, 3u, 1u);            /* release reset 0 */
