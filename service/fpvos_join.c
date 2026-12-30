@@ -2583,6 +2583,11 @@ static void *join_ctl_worker(void *arg) {
                          " div=rx:0x%x(%u/%u) tx:%s(%u) a:%d/%d/%d/%d",
                          rb2, rsw, prb, tlbl, tsw, r0, r1, r2, r3);
             }
+            if (c->live_tx && TG_S2DSP_BOARD_N3 && c->tx_tlm_w[3]) { /* temp_flags: valid 1, throttle 2, cutoff 4 */
+                const size_t n = c->tx_tlm_w[0] ? strlen(txstr) : 0u;
+                snprintf(txstr + n, sizeof txstr - n, " die=%dC%s", (int16_t)(c->tx_tlm_w[2] >> 16) / 10,
+                         !(c->tx_tlm_w[3] & 1u) ? " TX OFF: sensors not read" : (c->tx_tlm_w[3] & 4u) ? " TX OFF: hot" : (c->tx_tlm_w[3] & 2u) ? " TX power down: hot" : "");
+            }
             printf("join: t=%3llus %s seq=%u | fire=%u miss=%u late=%u wd=%u wait=%u slots=%u/%u | "
                    "ul=%.1f au=%u bcn=%u peer=%08x mac=%u %s T=%.2fus rms=%.2fus ovf=%u logins=%u bursts=%llu/%llu miss=%llu vbytes=%llu shown=%u vdrop=%u verr=%u peak=%.0f gain=%s sum=%s bad=%llu/%llu,%llu/%llu,%llu/%llu,%llu/%llu,%llu/%llu passes=%.1f base=%llu/%llu,%llu/%llu gaps=%llu late=%llu again=%llu mended=%llu bins=%llu words=%llu/%llu track=%u%s link=%dkbps/%d%% ask=%u falls=%u air=%s ch=%d/%u%s\n",
                    (unsigned long long)((now - k->t0) / 1000000u), login ? "LOGIN" : "LINK",
@@ -2744,7 +2749,7 @@ static int join_tx_setup(join_ctx *c, const join_radio *r) {
                 tx_tlm.valid_mask, tx_tlm.temp_flags);
         return 0;
     }
-    if (r->do_tx_cal) {
+    if (r->do_tx_cal && !TG_S2DSP_BOARD_N3) { /* the loopback calibration is the Goggles 3's */
         for (uint8_t ci = 0u; ci < 2u; ci++) {
             if (!(cal_cm & (1u << ci))) continue;
             uint8_t ln = (uint8_t)(TG_S2DSP_TXDFE_5G_LANE + ci);
@@ -2811,7 +2816,7 @@ static int join_radio_up(join_ctx *c, const join_radio *r, int *loaded, int leve
     *loaded = r->plan.ap && r->plan.l1c && fpvos_radio_load(&r->plan, &g_stop) == 0;
     if (!*loaded || s2_bridge_tune_5g(open8030_channel_freq_khz(c->channel) / 1000u, 0x104u, &rst, 5000) != 0) return 0;
     if (r->rx_b2 >= 0) (void)s2_bridge_set_ant_sw((uint32_t)r->rx_b2 & 0x3fu, 1u, 0u, NULL, 1000);
-    if (r->live && !TG_S2DSP_BOARD_N3 && !join_tx_setup(c, r)) return 0; /* the N3 sends at --tx-gain: its power tables are not known */
+    if (r->live && !join_tx_setup(c, r)) return 0;
     if (levels && r->live && !c->pairing && (c->session || getenv("FPVOS_AIR")) && fpvos_ch_row(c->channel) >= 0 && fpvos_ch_load(c->data) == FPVOS_CH_AUTO) join_levels(c);
     return 1;
 }
@@ -3505,7 +3510,7 @@ again: /* here for every link of a session */
                              ls.rfc_sample[3], ls.ap_tx_ok, ls.ap_tx_err);
             printf("\n");
         }
-        if (live && !TG_S2DSP_BOARD_N3) {
+        if (live) {
             struct fpvos_l1c_tx_tlm tx_fin;
             if (s2_bridge_tx_pwr_query(&tx_fin, 1000) == 0 && tx_fin.magic == FPVOS_L1C_TX_TLM_MAGIC) {
                 printf("join: tx-safety final PA=%d/%dC Die=%.1fC tflags=0x%x duty_rej=%u duty_ticks=%u idx=%u rfic=0x%02x dig=0x%02x\n",

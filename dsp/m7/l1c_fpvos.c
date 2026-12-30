@@ -282,7 +282,7 @@ static enum fpvos_l1c_status handle_tune(uint32_t freq_arg, uint32_t mode_arg, i
     sync_gain_mbox();
     /* Re-solve TX power & resonator/LPF for the new frequency so a channel change
      * can never inherit an old channel's gain or transmit on a forbidden channel. */
-#if !defined(S2_BOARD_N3)
+#if RF_TX_BUILT
     tx_pwr_recheck_on_retune(lo_khz, &g_tx_tlm);
 #endif
 
@@ -453,7 +453,7 @@ static uint32_t dispatch_cmd(uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2)
         return FPVOS_L1C_OK;
     }
 
-#if !defined(S2_BOARD_N3) /* the N3 has no power tables here: BAD_CMD */
+#if RF_TX_BUILT
     case FPVOS_L1C_CMD_TX_PWR_INIT:
         return tx_pwr_init(a0, (int32_t)a1, &g_tx_tlm);
 
@@ -462,6 +462,8 @@ static uint32_t dispatch_cmd(uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2)
         return tx_pwr_set(fkhz, a1, a2, &g_tx_tlm);
     }
 
+#endif
+#if !defined(S2_BOARD_N3) /* loopback calibration: the Goggles 3 only */
     case FPVOS_L1C_CMD_TX_CAL_SET:
         return tx_cal_set(a0, a1, a2, &g_tx_tlm);
 
@@ -559,6 +561,8 @@ int main(void)
 #if !defined(S2_BOARD_N3)
     tx_read_temps(0);
     tx_publish_tlm(&g_tx_tlm);
+#elif RF_TX_BUILT
+    tx_read_temps(0); /* nothing is published yet, so the cutoff stands until the sensors are read */
 #endif
 
     cm7_dmb();

@@ -51,8 +51,11 @@ static uint32_t *slot(uint32_t addr)
     return &regs[n_regs++].val;
 }
 
+static int temps_alive; /* the AP converts: each read of a sensor's counter finds a new one */
+
 static uint32_t *mock32(uint32_t addr)
 {
+    if (temps_alive && addr >= 0x200001c4u && addr <= 0x200001ccu) (*slot(addr))++; /* FPVOS_L1C_TEMP_LOCAL + 4..0xc */
     if (addr >= 0x52080000u && addr <= 0x5209ffffu) tx_window_touched = 1;
     /* what belongs to TX lanes 1..3 */
     if ((addr >= 0x52084000u && addr <= 0x5208cfffu) || (addr >= 0x480580a4u && addr <= 0x480580acu) ||
@@ -524,6 +527,53 @@ static void arm(uint32_t txdfe_en)
     c->arm_magic = L1C_RFC_ARM_MAGIC;
 }
 
+/* What the AP writes: both amplifiers, and the chip in 0.1 C. */
+static void temps(int pa0, int pa1, int die_d10)
+{
+    *slot(FPVOS_L1C_TEMP_LOCAL + 0x00u) = FPVOS_L1C_TEMP_MAGIC;
+    *slot(FPVOS_L1C_TEMP_LOCAL + 0x10u) = (uint32_t)pa0;
+    *slot(FPVOS_L1C_TEMP_LOCAL + 0x14u) = (uint32_t)pa1;
+    *slot(FPVOS_L1C_TEMP_LOCAL + 0x18u) = (uint32_t)die_d10;
+}
+
+static void wr32(uint8_t *p, uint32_t v)
+{
+    for (uint32_t i = 0; i < 4u; i++) p[i] = (uint8_t)(v >> (8u * i));
+}
+
+/* Tables in the stock format, where the loader puts them. Band 4's gain codes go as the N3's do: 0x41 at +12.5 dBm,
+ * then 0x15 down to 0x00 from +12 to +6, and shifted down digitally below that. */
+static void tables(void)
+{
+    static int mapped;
+    if (!mapped) {
+        void *p = mmap((void *)(uintptr_t)FPVOS_TX_PWR_TABLE_ADDR, 0xb000u, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+        CHECK(p == (void *)(uintptr_t)FPVOS_TX_PWR_TABLE_ADDR);
+        if (p != (void *)(uintptr_t)FPVOS_TX_PWR_TABLE_ADDR) return;
+        mapped = 1;
+    }
+    uint8_t *pwr = (uint8_t *)(uintptr_t)FPVOS_TX_PWR_TABLE_ADDR;
+    uint8_t *rf  = (uint8_t *)(uintptr_t)FPVOS_TX_RF_NVRAM_ADDR;
+    uint8_t *amt = (uint8_t *)(uintptr_t)FPVOS_TX_AMT_TABLE_ADDR;
+    memset(pwr, 53, 8192u); /* +26.5 dBm */
+    for (uint32_t i = 0; i < 79u; i++) {
+        const uint32_t code  = i <= 45u ? 0xc0u - i * (0xc0u - 0x41u) / 45u : i <= 58u ? (58u - i) * 0x15u / 12u : 0x10u;
+        const uint32_t shift = i <= 58u ? 0u : i < 70u ? 1u : 2u;
+        wr32(rf + FPVOS_TX_RFNV_GAIN_TBL + 4u * 0x13cu + 4u * i, (shift << 28) | code);
+    }
+    for (uint32_t i = 0; i < 23u; i++) rf[FPVOS_TX_RFNV_TEMP_CURVE + 4u * 46u + 2u * i] = (uint8_t)(int8_t)(-50 + 5 * (int)i);
+    amt[FPVOS_TX_AMT_FLAGS_OFF] = 0x80u;
+}
+
+/* What join asks for: the block, then a power in half dBm on antenna 0 at 5800 MHz. */
+static void power(uint32_t region, int32_t req_hdb)
+{
+    static struct fpvos_l1c_tx_tlm t;
+    CHECK(tx_pwr_init(region, 62, &t) == FPVOS_L1C_OK);
+    CHECK(tx_pwr_set(5800000u, (2u << 4) | ((uint32_t)(uint8_t)req_hdb << 16), 0u, &t) == FPVOS_L1C_OK);
+}
+
 /* A receiving goggles with nothing on the air. */
 static void oneshot_reset(volatile struct fpvos_l1c_mbox *mb, uint32_t mask, int32_t db)
 {
@@ -531,6 +581,16 @@ static void oneshot_reset(volatile struct fpvos_l1c_mbox *mb, uint32_t mask, int
     memset((void *)mb, 0, sizeof *mb);
     memset((void *)(uintptr_t)0x733f8000u, 0, 0x1000u);
     g_tx_active = g_tx_inited = g_tx_from_sched = 0u;
+    g_tx_hot = 0u;
+    memset(&g_tx_therm_watch, 0, sizeof g_tx_therm_watch);
+    temps_alive = 1;
+    temps(45, 44, 500);
+    tx_read_temps(0);
+    tables();
+    fpvos_tx_duty_reset(&g_tx_duty);
+    g_tx_held = 0u;
+    g_tx_thermal_ms = 0u;
+    power(FPVOS_TX_REGION_CE, 24); /* +12 dBm: the code 0x15 */
     start(mask, db);
     g_rx_timer_started = 1;
     *slot(BANK1_REG) = g_fem_rx_b1;
@@ -573,7 +633,10 @@ static void test_n3_oneshot(void)
 
         /* what the sequencer got: the printed program, with the present receive pins at its end */
         uint32_t on = 0u, n = 0u, prog = 0u;
-        for (uint32_t i = 0u; i < 20u; i++) CHECK(*slot(MDM_SEQ0_SPI + 4u * i) == k_spi[i]);
+        for (uint32_t i = 0u; i < 20u; i++) { /* the gain is the solved one */
+            const int gain = k_spi[i] >> 8 == 0x17u || k_spi[i] >> 8 == 0x3fu;
+            CHECK(*slot(MDM_SEQ0_SPI + 4u * i) == (gain ? (k_spi[i] & ~0xffu) | 0x15u : k_spi[i]));
+        }
         for (uint32_t i = 0u; i < 19u; i++) {
             const uint32_t w = *slot(SEQ_RAM + 4u * i);
             const uint32_t want = i == 0u ? 0x28u : i == 14u ? FPVOS_SCHED_BANK1(rx) : k_desc[i];
@@ -749,6 +812,167 @@ static void test_n3_watchdog(void)
     }
     munmap(shm, 0x1000u);
 }
+
+/* The gain writes, ch0 and ch1, among what the sequencer got. */
+static int sent_gain(uint32_t gain)
+{
+    uint32_t n = 0u;
+    for (uint32_t i = 0u; i < 20u; i++) {
+        const uint32_t w = *slot(MDM_SEQ0_SPI + 4u * i);
+        if (w >> 8 != 0x17u && w >> 8 != 0x3fu) continue;
+        if ((w & 0xffu) != gain) return 0;
+        n++;
+    }
+    return n >= 1u;
+}
+
+/* The AP's reading, then the 100 ms in which the monitor acts on it, as on the Goggles 3. */
+static void heat(volatile struct fpvos_l1c_mbox *mb, int pa0, int pa1, int die_d10)
+{
+    temps(pa0, pa1, die_d10);
+    for (uint32_t ms = 0u; ms < 100u; ms++) tx_on_1khz_tick(mb, NULL);
+    tx_dac_touched = 0; /* the monitor's safe-off writes it */
+}
+
+/* Heat, and sensors that cannot be read: nothing is sent, and what was wrong has to be gone again first. */
+static void test_n3_heat(void)
+{
+    static struct fpvos_l1c_mbox box;
+    static struct fpvos_l1c_tx_tlm tlm;
+    volatile struct fpvos_l1c_mbox *mb = &box;
+    struct fpvos_sched *sc = SCHED_SHM;
+    void *shm = mmap((void *)(uintptr_t)0x733f8000u, 0x1000u, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    CHECK(shm == (void *)(uintptr_t)0x733f8000u);
+    if (shm != (void *)(uintptr_t)0x733f8000u) return;
+
+    /* one shot: each sensor at its limit, a sensor at fault, no mailbox */
+    static const int bad[6][3] = { { 85, 44, 500 }, { 45, 85, 500 }, { 45, 44, 950 },
+                                   { -99, 44, 500 }, { 45, -99, 500 }, { 45, 44, -999 } };
+    for (uint32_t i = 0u; i < 7u; i++) {
+        oneshot_reset(mb, 0x03u, 45);
+        if (i < 6u) {
+            heat(mb, bad[i][0], bad[i][1], bad[i][2]);
+        } else {
+            *slot(FPVOS_L1C_TEMP_LOCAL) = 0u;
+            for (uint32_t ms = 0u; ms < 100u; ms++) tx_on_1khz_tick(mb, NULL);
+            tx_dac_touched = 0;
+        }
+        arm(1u);
+        check_refused(mb, 0xe000002au);
+    }
+    oneshot_reset(mb, 0x03u, 45);
+    heat(mb, 84, 84, 949); /* just under */
+    arm(1u);
+    tx_poll_oneshot(mb);
+    CHECK(SHM_CMD->status == 1u && mb->tx_fires == 1u && sent_gain(0u));
+
+    /* the step before the cutoff: at 80 C 6 dB under the power sent, at the cap or far below it, for one shots and replies */
+    for (uint32_t far = 0u; far < 2u; far++) {
+    uint32_t cool = 0u;
+    for (uint32_t hot = 0u; hot < 2u; hot++) {
+        for (uint32_t reply = 0u; reply < 2u; reply++) {
+            if (reply) sched_start(mb, FPVOS_SCHED_F_LIVE | FPVOS_SCHED_F_WAIT);
+            else oneshot_reset(mb, 0x03u, 45);
+            power(FPVOS_TX_REGION_FCC, far ? 24 : 53);
+            heat(mb, 79 + (int)hot, 44, 500);
+            if (reply) {
+                tx_poll_sched(mb, &g_no_hop);
+                CHECK(sc->fires == 1u);
+            } else {
+                arm(1u);
+                tx_poll_oneshot(mb);
+                CHECK(SHM_CMD->status == 1u);
+            }
+            if (!hot) cool = g_tx_sol.gain_idx;
+            CHECK(g_tx_sol.gain_idx == cool + 12u * hot && sent_gain(g_tx_sol.rfic_tx_gain));
+        }
+    }
+    }
+
+    /* replies: none while hot, the rhythm goes on, and they come back below the lower limit by themselves */
+    sched_start(mb, FPVOS_SCHED_F_LIVE | FPVOS_SCHED_F_WAIT);
+    temps(85, 44, 500);
+    for (uint32_t ms = 0u; ms < 100u; ms++) tx_on_1khz_tick(mb, &tlm);
+    CHECK(tlm.magic == FPVOS_L1C_TX_TLM_MAGIC && tlm.temp_flags == 7u && (tlm.temps_word & 0xffu) == 85u);
+    const uint32_t next = sc->next_tx;
+    tx_poll_sched(mb, &g_no_hop);
+    CHECK(sc->fires == 0u && !g_tx_active && *slot(DAC_REG) == 0u && sc->enable == FPVOS_SCHED_MAGIC);
+    CHECK(sc->next_tx != next && sc->consume_seq == 0u && sc->slot[0].state == FPVOS_SLOT_READY && mb->tx_rejects == 1u); /* the monitor's one, for the hold */
+    temps(82, 44, 500); /* under the cutoff, not yet under 80 */
+    sc->heartbeat++;
+    for (uint32_t ms = 0u; ms < 100u; ms++) tx_on_1khz_tick(mb, &tlm);
+    sc->anchor_tx = PLAY_AT + 60000u;
+    sc->anchor_gen++;
+    tx_poll_sched(mb, &g_no_hop);
+    CHECK(sc->fires == 0u && !g_tx_active);
+    temps(79, 44, 500);
+    sc->heartbeat++;
+    for (uint32_t ms = 0u; ms < 100u; ms++) tx_on_1khz_tick(mb, &tlm);
+    sc->anchor_tx = PLAY_AT + 60000u;
+    sc->anchor_gen++;
+    tx_poll_sched(mb, &g_no_hop);
+    CHECK(sc->fires == 1u && g_tx_active == 1u && (tlm.temp_flags & 4u) == 0u);
+
+    /* the AP stops converting: off after a second, whatever the last reading said */
+    sched_start(mb, FPVOS_SCHED_F_LIVE | FPVOS_SCHED_F_WAIT);
+    temps_alive = 0;
+    for (uint32_t ms = 0u; ms < 1200u; ms++) {
+        if (ms % 50u == 0u) sc->heartbeat++;
+        tx_on_1khz_tick(mb, &tlm);
+    }
+    sc->anchor_tx = PLAY_AT + 60000u;
+    sc->anchor_gen++;
+    tx_poll_sched(mb, &g_no_hop);
+    CHECK(sc->fires == 0u && !g_tx_active && sc->enable == FPVOS_SCHED_MAGIC && (tlm.temp_flags & 5u) == 4u);
+    tx_dac_touched = 0; /* the monitor's safe-off wrote it */
+    arm(1u);
+    check_refused(mb, 0xe000002au);
+    munmap(shm, 0x1000u);
+}
+#endif
+
+#ifdef N3_TX_LIVE
+/* The solver on the N3, as on the Goggles 3: the block's cap and the table decide the gain, and what was solved goes out. */
+static void test_n3_solver(void)
+{
+    static struct fpvos_l1c_mbox box;
+    volatile struct fpvos_l1c_mbox *mb = &box;
+    void *shm = mmap((void *)(uintptr_t)0x733f8000u, 0x1000u, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    CHECK(shm == (void *)(uintptr_t)0x733f8000u);
+    if (shm != (void *)(uintptr_t)0x733f8000u) return;
+
+    for (uint32_t v = 0u; v < 2u; v++) { /* +12 dBm, then all the tables allow */
+        const int32_t req = v ? 53 : 24;
+        oneshot_reset(mb, 0x03u, 45);
+        power(FPVOS_TX_REGION_FCC, req);
+        const uint32_t code = g_tx_sol.rfic_tx_gain;
+        CHECK(v ? code > 0x41u : code == 0x15u);
+        arm(1u);
+        tx_poll_oneshot(mb);
+        CHECK(SHM_CMD->status == 1u && sent_gain(code));
+        sched_start(mb, FPVOS_SCHED_F_LIVE | FPVOS_SCHED_F_WAIT);
+        power(FPVOS_TX_REGION_FCC, req);
+        tx_poll_sched(mb, &g_no_hop);
+        CHECK(SCHED_SHM->fires == 1u && sent_gain(code));
+    }
+
+    /* nothing solved, or tables that do not pass: nothing is sent */
+    for (uint32_t v = 0; v < 2u; v++) {
+        oneshot_reset(mb, 0x03u, 45);
+        if (v) g_tx_blobs_mask = 0x03u;
+        else g_tx_pwr_solved = 0u;
+        arm(1u);
+        check_refused(mb, 0xe000002au);
+        sched_start(mb, FPVOS_SCHED_F_LIVE | FPVOS_SCHED_F_WAIT);
+        if (v) g_tx_blobs_mask = 0x03u;
+        else g_tx_pwr_solved = 0u;
+        tx_poll_sched(mb, &g_no_hop);
+        CHECK(SCHED_SHM->fires == 0u && !g_tx_active && SCHED_SHM->enable == 0u);
+    }
+    munmap(shm, 0x1000u);
+}
 #endif
 
 /* The radio's own power limit: 0x15, on the N3 as on the Goggles 3. */
@@ -774,6 +998,8 @@ int main(void)
     test_n3_tx();
     test_n3_oneshot();
     test_n3_watchdog();
+    test_n3_heat();
+    test_n3_solver();
     test_tx_gain_limit();
 #endif
 #else
