@@ -160,6 +160,8 @@
     "tx_slot1_base": 1930551296,
     "tx_sched_base": 1933542656,
     "tx_safe_gain_max": 21,
+    "ham_cfg_sd_file": "/mnt/media_rw/sdcard0/ham_cfg_support",
+    "ham_cfg_factory_file": "/factory_data/ham_cfg_support",
     "tx_watchdog_max_ms": 500,
     "rf_nvram_base": 1929390080,
     "amt_shm_base": 1929400320,
