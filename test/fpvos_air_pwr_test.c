@@ -47,7 +47,7 @@ static void run(double seconds, double sway) {
         look = now + 50000u;
         const int was = p.is, want = fpvos_pwr_step(&p, now, &seen);
         if (!want) continue;
-        assert(want == p.asked && p.is == (want < p.top ? want : p.top) && want <= p.most);
+        assert(want != FPVOS_PWR_UNSAID && want == p.asked && p.is == (want < p.top ? want : p.top) && want <= p.most);
         u.asks++;
         u.ups += want > was;
         u.downs += want < was;
@@ -64,6 +64,21 @@ int main(void) {
     assert(!memcmp(m, k16, sizeof m));
     fpvos_reply_ctl_power(m, 22);
     assert(!memcmp(m, k22, sizeof m));
+
+    /* Put together of its bits, as the modem does: right for every level that is asked for */
+    uint8_t zero[7];
+    fpvos_reply_ctl_power(zero, 0);
+    for (int level = FPVOS_PWR_LEAST; level <= 35; level++) {
+        uint8_t sum[7];
+        memcpy(sum, zero, sizeof sum);
+        for (int b = 0; b < 6; b++) {
+            if (!(level >> b & 1)) continue;
+            fpvos_reply_ctl_power(m, 1 << b);
+            for (int i = 0; i < 7; i++) sum[i] ^= m[i] ^ zero[i];
+        }
+        fpvos_reply_ctl_power(m, level);
+        assert(!memcmp(sum, m, sizeof m) == (level != FPVOS_PWR_UNSAID));
+    }
 
     for (uint32_t v = 1u; v < 1u << 31; v += v / 7u + 1u) assert(abs(fpvos_pwr_db10(v) - (int)lround(100.0 * log10(v))) <= 1);
     const int32_t burst[4] = { 1000 * 100 + 100, 100, 1500000000, 100 }, quiet[4] = { 100, 100, 1500000, 100 };
@@ -82,6 +97,18 @@ int main(void) {
     int asks = u.asks;
     run(60.0, 2.0);
     assert(u.asks == asks);
+
+    /* A GT Pro comes past the level that cannot be asked for, whichever it begins at, and may be left there by the signal */
+    for (int top = 30; top <= 33; top++) for (double s = 20.0; s <= 40.0; s += 0.5) {
+        begin(top, s);
+        run(30.0, 1.0);
+        assert(u.ups == 0 && u.level != FPVOS_PWR_UNSAID);
+        if (s >= 38.0) assert(u.level <= 27);
+    }
+    begin(33, 40.0);
+    fpvos_pwr_set(&p, 33, FPVOS_PWR_UNSAID);                /* bench */
+    run(5.0, 1.0);
+    assert(u.level == FPVOS_PWR_UNSAID - 1 && u.asks == 1);
 
     /* Far away: never less */
     begin(22, 19.0);
