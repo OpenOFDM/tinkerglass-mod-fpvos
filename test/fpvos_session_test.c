@@ -191,7 +191,7 @@ static void setting(void) {
     char dir[] = "/tmp/fpvos_power_XXXXXX", own[64]; /* the list's file goes before the old setting */
     assert(mkdtemp(dir) && setenv("TG_DATA_DIR", dir, 1) == 0);
     snprintf(own, sizeof own, "%s/" TG_FPVOS_POWER_FILE, dir);
-    static const struct { const char *text; int mw; } o[] = { { "501\n", 501 }, { "101\n", 101 }, { "7\n", 25 }, { "", 25 } };
+    static const struct { const char *text; int mw; } o[] = { { "501\n", 501 }, { "101\n", 101 }, { "200\n", 200 }, { "150\n", 150 }, { "316\n", 316 }, { "7\n", 25 }, { "", 25 } };
     for (size_t i = 0; i < sizeof o / sizeof o[0]; i++) {
         FILE *g = fopen(own, "w");
         assert(g && fputs(o[i].text, g) >= 0 && fclose(g) == 0);

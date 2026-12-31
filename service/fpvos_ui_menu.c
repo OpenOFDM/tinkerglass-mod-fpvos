@@ -171,8 +171,8 @@ static int mode_order(const void *a, const void *b) {
 /* ---- transmit power ---- */
 
 /* AUTO at a level is sent as the level plus one; 25 mW AUTO goes as 25 */
-static int pwr_top(int mw) { return mw > 0 && mw % 5 == 1 ? mw - 1 : mw; }
-static int pwr_auto(int mw) { return mw > 0 && mw % 5 == 1; }
+static int pwr_auto(int mw) { return mw == 26 || (mw > 26 && (mw & 1)); }
+static int pwr_top(int mw) { return pwr_auto(mw) ? mw - 1 : mw; }
 
 static int power_offer(const fpvos_ui_air *a, const int **out) {
     static const int lite[] = { 25, 100, 101 }, plus[] = { 25, 100, 200, 500, 501 };
