@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "ar8030_tx.h"
+#include "fpvos_l1c_lite.h"
 #include "fpvos_track.h"
 #include "fpvos_tx_sched.h"
 
@@ -515,6 +516,54 @@ static void test_n3_program(void) {
     CHECK(!fpvos_sched_n3_quiet(spi, 2u, q, 7u));
 }
 
+/* The N3's second antenna and both: each only with its own pins, lanes and chains, whichever way they are mixed up; and all three made
+ * out of the program for both, as the L1C does while it chooses the antenna. */
+static void test_n3_chains(void) {
+    static const uint8_t pins[4] = { 0u, 0x14u, 0xa0u, 0xb4u };
+    const uint32_t lane = AR8030_S2_TXDFE_5G_LANE, port = 1u, burst = 232887u;
+    ar8030_s2_rfc_tx_fe_opts fe;
+    memset(&fe, 0, sizeof fe);
+    fe.fem_bank1_en = 1u;
+    fe.fem_bank1_rx = 0x4bu;
+    fe.rx_off = 2u;
+    fe.tx_off_first = 1u;
+    ar8030_s2_rfc_tx_prog both, p;
+    fe.fem_bank1_tx = pins[3];
+    CHECK(ar8030_s2_build_rfc_tx_prog_ex((uint8_t)port, 3u, 0x10u, 0x20u, burst, &fe, &both) == 0);
+    for (uint32_t cm = 1u; cm <= 3u; cm++) {
+        fe.fem_bank1_tx = pins[cm];
+        CHECK(ar8030_s2_build_rfc_tx_prog_ex((uint8_t)port, (uint8_t)cm, 0x10u, 0x20u, burst, &fe, &p) == 0);
+        uint32_t spi[64], desc[32];
+        for (uint32_t made = 0u; made < 2u; made++) {
+            const ar8030_s2_rfc_tx_prog *src = made ? &both : &p;
+            memcpy(spi, src->spi_words, src->spi_count * 4u);
+            fpvos_l1c_rfc_prepare_standalone(src->desc_words, src->desc_count, desc);
+            if (made) fpvos_l1c_rfc_select_tx_route(spi, src->spi_count, desc, src->desc_count, lane, cm, pins[cm], 0u, 0u);
+            const uint32_t sc = src->spi_count, dc = src->desc_count;
+            CHECK(fpvos_sched_spi_tx_mask(spi, sc) == cm);
+            const uint8_t g0 = (cm & 1u) ? 0x15u : 0u, g1 = (cm & 2u) ? 0x41u : 0u;
+            CHECK(fpvos_sched_spi_patch_gain_pair(spi, sc, g0, g1) >= (cm == 3u ? 2u : 1u));
+            for (uint32_t as = 0u; as <= 4u; as++) {
+                for (uint32_t v = 0u; v < 256u; v++) {
+                    CHECK(fpvos_sched_n3_safe_cm(spi, sc, desc, dc, lane, as, port, v, 0x4bu, burst) == (as == cm && v == pins[cm]));
+                }
+            }
+            CHECK(!fpvos_sched_n3_safe_cm(spi, sc, desc, dc, lane, cm, 0u, pins[cm], 0x4bu, burst)); /* the other chip */
+            CHECK(!fpvos_sched_n3_safe_cm(spi, sc, desc, dc, lane ^ 2u, cm, port, pins[cm], 0x4bu, burst)); /* the other lanes */
+            CHECK(fpvos_sched_desc_tx_match(desc, dc, lane, cm));
+            /* whatever the receive amplifiers go back to */
+            for (uint32_t lna = 0u; lna < 16u; lna++) {
+                uint32_t d[32];
+                memcpy(d, desc, sizeof d);
+                for (uint32_t i = 0u; i < dc; i++) {
+                    if (d[i] == FPVOS_SCHED_BANK1(0x4bu)) d[i] = FPVOS_SCHED_BANK1(fpvos_l1c_fem_b1_rx(0x0fu, lna));
+                }
+                CHECK(fpvos_l1c_tx_safety_check_pair(spi, sc, d, dc, burst, g0, g1));
+            }
+        }
+    }
+}
+
 /* tx-cal's one burst: the L1C takes its length from the descriptor, which says at what rate it is sent. */
 static void test_n3_oneshot_length(void) {
     const uint32_t tail = AR8030_S2_TXDFE_TAIL_TICKS;
@@ -570,6 +619,7 @@ int main(void) {
     test_schedule_nonidle(692293.6, AR8030_S2_PRE_SLOT_ADVANCE);
     test_rx_off();
     test_n3_program();
+    test_n3_chains();
     test_n3_oneshot_length();
     test_catch_up();
     test_gates();

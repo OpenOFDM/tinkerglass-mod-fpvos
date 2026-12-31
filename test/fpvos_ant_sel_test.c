@@ -281,7 +281,8 @@ static void test_rfc_select_tx_route_matrix(void) {
                 fpvos_l1c_rfc_prepare_standalone(tpl.desc_words, tpl.desc_count, desc);
 
                 fpvos_l1c_rfc_select_tx_route(spi, tpl.spi_count, desc, tpl.desc_count,
-                                              2u /* G3 TXDFE_LANE */, want_cm, tx_b2, rx_b2);
+                                              2u /* G3 TXDFE_LANE */, want_cm,
+                                              want_cm == 1u ? 0x57u : want_cm == 2u ? 0xabu : 0xb7u, tx_b2, rx_b2);
                 fpvos_l1c_rfc_patch_fem_rx(desc, tpl.desc_count, 0x4bu);
                 fpvos_l1c_rfc_patch_fem_rx_b2(desc, tpl.desc_count, rx_b2);
 

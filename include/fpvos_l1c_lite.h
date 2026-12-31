@@ -422,13 +422,14 @@ static inline void fpvos_l1c_rfc_patch_fem_rx_b2(uint32_t *desc, uint32_t n, uin
 }
 
 /* Dynamically select TX chain mask (want_cm = 1: Ch0, 2: Ch1, 3: 2T-CDD) and TX SPDT Bank 2
- * routing (tx_b2 bits [1:0]) in a 2-chain superset RFC TX program copy (Goggles 3 only).
+ * routing (tx_b2 bits [1:0]; the N3 has none) in a 2-chain superset RFC TX program copy.
+ * fem_tx: the amplifier pins for want_cm, FPVOS_FEM_5G_TX_OF().
  * Must be called BEFORE fpvos_l1c_rfc_patch_fem_rx() and BEFORE the L1C safety gate, which
  * still independently verifies SPI words, cold-switching, PA/TXDFE match, and gain caps. */
 static inline void fpvos_l1c_rfc_select_tx_route(uint32_t *spi, uint32_t sc,
                                                  uint32_t *desc, uint32_t dc,
                                                  uint32_t base_lane,
-                                                 uint32_t want_cm, uint8_t tx_b2, uint8_t rx_b2) {
+                                                 uint32_t want_cm, uint32_t fem_tx, uint8_t tx_b2, uint8_t rx_b2) {
     if (!spi || !desc || want_cm == 0u || (want_cm & ~3u) != 0u) return;
     uint32_t bank = 0u, bcast = 0u;
     for (uint32_t i = 0u; i < sc; i++) {
@@ -452,7 +453,6 @@ static inline void fpvos_l1c_rfc_select_tx_route(uint32_t *spi, uint32_t sc,
         }
     }
     const uint32_t want_lanes = (want_cm << base_lane) << 18;
-    const uint32_t b1_tx = (want_cm == 1u) ? 0x57u : ((want_cm == 2u) ? 0xabu : 0xb7u);
     const uint32_t b2_tx = ((uint32_t)(rx_b2 & 0x3fu) & ~want_cm) | ((uint32_t)tx_b2 & want_cm);
     int seen_pa = 0;
     for (uint32_t i = 0u; i < dc; i++) {
@@ -463,7 +463,7 @@ static inline void fpvos_l1c_rfc_select_tx_route(uint32_t *spi, uint32_t sc,
             uint32_t f0 = (val >> 2) & 0x07u;
             uint32_t f1 = (val >> 5) & 0x07u;
             if (f0 == 5u || f1 == 5u) {
-                desc[i] = (w & 0xff00ffffu) | (b1_tx << 16);
+                desc[i] = (w & 0xff00ffffu) | ((fem_tx & 0xffu) << 16);
                 seen_pa = 1;
             }
         } else if (op == 0x2au && !seen_pa) {

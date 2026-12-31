@@ -23,12 +23,12 @@ A [tinkerglass](https://github.com/tinkerglass-org/tinkerglass) mod that receive
 > **Early alpha.** It has flown a few short flights, with one kind of air unit. The picture can break up or freeze.
 > Fly only where losing it does no harm, and never beyond line of sight.
 >
-> **The goggles transmit on 5.8 GHz during a session**, as the air unit needs their replies. Have an antenna on every port before
-> you power them, and keep to the rules for radio where you are.
+> **The goggles transmit on 5.8 GHz during a session**, as the air unit needs their replies. Keep to the rules for radio
+> where you are.
 
 ## What works
 
-- **Goggles:** DJI Goggles 3 (`zv902`), firmware `01.00.1600`. DJI Goggles N3 (`zv300`), firmware `01.00.0900`: experimental, see [below](#goggles-n3)
+- **Goggles:** DJI Goggles 3 (`zv902`), firmware `01.00.1600`. DJI Goggles N3 (`zv300`), firmware `01.00.0900`, see [below](#goggles-n3)
 - **Air unit:** BETAFPV P1 with fpvOS. Others, such as the Caddx Ascent, are untested
 - **Video:** Flown at up to 100 pictures a second (4:3 720p). The menu offers the modes your air unit has
 - **Link:** 5 to 40 MHz wide (up to 20 unless you allow more), rate and width chosen by the signal, all four antennas
@@ -38,19 +38,15 @@ A [tinkerglass](https://github.com/tinkerglass-org/tinkerglass) mod that receive
 
 ### Goggles N3
 
-The N3 is supported as an **experimental** build. It has run on one pair of goggles, on the bench, and is not in the releases yet.
+The N3 is supported too. It has run on one pair of goggles so far, on the bench, and is not in the releases yet.
 
 | | Goggles 3 | Goggles N3 |
 |---|---|---|
 | **Firmware** | `01.00.1600` | `01.00.0900` |
 | **Package** | In the releases | Build it yourself: [Install on the N3](#on-the-goggles-n3) |
 | **HUD, unless you choose** | Reception HUD | fpvOS HUD, with the menu on the goggles' buttons |
-| **Transmit power of the goggles** | Controlled, with a stop when the amplifier gets hot | **Fixed, not measured, without that stop** |
+| **Transmit power of the goggles** | Controlled, with a stop when the amplifier gets hot | The same |
 | **Screen** | 100 Hz | 60 Hz |
-
-> [!CAUTION]
-> On the N3 nothing protects the transmitter from getting too hot. Have an antenna, or a 50 ohm load, on every port before you power
-> the goggles, and keep sessions short.
 
 What has been tried on it and what has not: [docs/n3.md](docs/n3.md).
 
@@ -152,8 +148,8 @@ kept for each air unit. What an air unit cannot do is left out.
 
 - **Short breaks at 40 MHz**, some 50 ms each, also with a good signal. That is why **Max bandwidth** is 20 MHz unless you change it.
 - **Strips** have crashed the goggles' decoder driver once and restarted them. Leave them off in flight.
-- **Goggles N3:** the transmitter's power has not been measured, and recordings may play too slowly. More in
-  [docs/n3.md](docs/n3.md).
+- **Goggles N3:** recordings may play too slowly. More in [docs/n3.md](docs/n3.md).
+- **Hot goggles:** the video stops when the transmitter gets too hot (85 °C), until it has cooled. Give the goggles air, above all on the ground.
 - Range and long flights are untested.
 
 What was tried, how, and what is open: [docs/status.md](docs/status.md). When you report a problem, add the output of `tg logs --mod=fpvos`,

@@ -14,6 +14,9 @@
  *   RXDFE Lane 3 (RFIC1 Ch1) : b2 bit 1 == 0 -> ANT1 (fold-up #2, TX+RX)
  *                              b2 bit 1 == 1 -> ANT3 (nose #2,    TX+RX)
  *
+ * Goggles N3 (S2_BOARD_N3): no switches. RXDFE lanes 0..3 are ANT0..3; ANT0 and ANT1 transmit too, ANT2 and ANT3 only
+ * receive. So there is nothing to probe, and the transmitter chooses between ANT0, ANT1 and both.
+ *
  * Design:
  *   - Per-physical-antenna RX gain memory (base, down) for ANT0..5 eliminates AGC
  *     transients whenever an SPDT switch flips on Lane 2 or Lane 3.
@@ -38,6 +41,13 @@
 #include "fpvos_tx_tpc.h"
 
 #define FPVOS_ANT_PHYS_COUNT        6u
+#if defined(S2_BOARD_N3)
+#define FPVOS_ANT_SPDT              0     /* no antenna switches */
+#define FPVOS_ANT_TX_LANES          2u    /* receive lanes that must be on to choose the transmit antenna */
+#else
+#define FPVOS_ANT_SPDT              1
+#define FPVOS_ANT_TX_LANES          4u
+#endif
 
 #define FPVOS_ANT_RX_FIXED          0u
 #define FPVOS_ANT_RX_AUTO           1u
@@ -67,6 +77,7 @@
 
 /* Physical antenna index (0..5) currently wired to RXDFE lane (0..3) at Bank 2 state `b2`. */
 static inline uint32_t fpvos_ant_phys(uint32_t lane, uint32_t b2) {
+    if (!FPVOS_ANT_SPDT) return lane & 3u;
     if (lane == 0u) return 4u;
     if (lane == 1u) return 5u;
     if (lane == 2u) return (b2 & 0x01u) ? 2u : 0u;
@@ -214,6 +225,7 @@ static inline uint8_t fpvos_ant_primary_tx(const struct fpvos_ant_sel *s) {
 #define FPVOS_ANT_LANE_NONE         0xffu
 #define FPVOS_ANT_LANE_HIDDEN       0xfeu
 static inline uint32_t fpvos_ant_tpc_lane(uint32_t tx_ant, uint32_t b2, uint32_t probed) {
+    if (!FPVOS_ANT_SPDT) return tx_ant < 2u ? tx_ant : FPVOS_ANT_LANE_NONE;
     if (tx_ant > 3u) return FPVOS_ANT_LANE_NONE;
     const uint32_t lane = 2u + (tx_ant & 1u);
     if (fpvos_ant_phys(lane, b2) == tx_ant) return lane;
@@ -222,6 +234,7 @@ static inline uint32_t fpvos_ant_tpc_lane(uint32_t tx_ant, uint32_t b2, uint32_t
 
 /* Pick best physical antenna for a given TX chain ch (0 -> ANT0|2, 1 -> ANT1|3) with hysteresis. */
 static inline uint8_t fpvos_ant_pick_chain(const struct fpvos_ant_sel *s, uint32_t ch) {
+    if (!FPVOS_ANT_SPDT) return (uint8_t)ch;
     uint8_t a_lo = (uint8_t)ch;        /* ANT0 (fold-up#1) or ANT1 (fold-up#2) */
     uint8_t a_hi = (uint8_t)(ch + 2u); /* ANT2 (nose#1)    or ANT3 (nose#2)    */
     int k_lo = (s->rssi_known & (1u << a_lo)) != 0u;
@@ -294,7 +307,7 @@ static inline void fpvos_ant_sel_tick(struct fpvos_ant_sel *s,
     if (s->link_up_us == 0u) s->link_up_us = now;
 
     /* 2. Autonomous 6R single-SPDT probing & independent Ch0/Ch1 RX selection (quad mode only). */
-    if (s->rx_mode == FPVOS_ANT_RX_AUTO && n_ant == 4u) {
+    if (FPVOS_ANT_SPDT && s->rx_mode == FPVOS_ANT_RX_AUTO && n_ant == 4u) {
         if (s->probing) {
             int abort_probe = (in->missed_streak >= 3u);
             if (abort_probe || (now - s->probe_start_us >= FPVOS_ANT_PROBE_DWELL_US)) {
@@ -363,7 +376,7 @@ static inline void fpvos_ant_sel_tick(struct fpvos_ant_sel *s,
     }
 
     /* 3. Autonomous 4T TX route & 1T/2T-CDD selection (evaluated outside probes). */
-    if (s->tx_mode != FPVOS_ANT_TX_FIXED && n_ant == 4u && !s->probing) {
+    if (s->tx_mode != FPVOS_ANT_TX_FIXED && n_ant >= FPVOS_ANT_TX_LANES && !s->probing) {
         uint8_t best_ch0 = fpvos_ant_pick_chain(s, 0u);
         uint8_t best_ch1 = fpvos_ant_pick_chain(s, 1u);
         int k0 = (s->rssi_known & (1u << best_ch0)) != 0u;

@@ -222,6 +222,14 @@ static void join_defaults(void) {
     assert(gain == 0x15u && fe.fem_bank2_en && !fe.tx_off_first && !fe.rx_off && fe.rx_mute);
     assert(fe.fem_bank1_tx == 0x57u && fe.fem_bank1_rx == 0x4bu);
 #endif
+    /* The power table's antenna: ANT0 on the N3, the nose pair ANT2/3 on the G3; --fem2 decides on either */
+    assert(fpvos_join_tx_b2(&fe, TG_S2DSP_BOARD_N3) == (TG_S2DSP_BOARD_N3 ? 0u : 3u));
+    for (uint8_t b2 = 0u; b2 < 4u; b2++) {
+        ar8030_s2_rfc_tx_fe_opts set = fe;
+        set.fem_bank2_en = 1u;
+        set.fem_bank2_tx = b2;
+        assert(fpvos_join_tx_b2(&set, TG_S2DSP_BOARD_N3) == b2);
+    }
     /* the session's --width needs this on either goggles */
     assert(fpvos_join_reply_muted(&fe, 1u, TG_S2DSP_BOARD_N3));
 }

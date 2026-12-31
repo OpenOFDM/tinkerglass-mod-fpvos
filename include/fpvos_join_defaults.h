@@ -39,4 +39,10 @@ static inline void fpvos_join_tx_defaults(ar8030_s2_rfc_tx_fe_opts *fe, uint8_t 
     }
 }
 
+/* The antenna switches while we transmit: bit 0 set is ANT2 instead of ANT0, bit 1 set is ANT3 instead of ANT1. DJI's power
+ * table is read for that antenna. The N3 leaves the switches alone and transmits on ANT0, unless --fem2 sets them. */
+static inline uint8_t fpvos_join_tx_b2(const ar8030_s2_rfc_tx_fe_opts *fe, int n3) {
+    return fe->fem_bank2_en ? (uint8_t)(fe->fem_bank2_tx & 3u) : n3 ? 0u : 3u;
+}
+
 #endif

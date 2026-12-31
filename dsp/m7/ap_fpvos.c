@@ -24,9 +24,7 @@
 
 #define FPVOS_RATE_BARE
 #include "../../include/fpvos_again.h"
-#if !defined(S2_BOARD_N3)
 #include "../../include/fpvos_ant_sel.h"
-#endif
 #include "../../include/fpvos_bend.h"
 #include "../../include/fpvos_combine.h"
 #include "../../include/fpvos_early.h"
@@ -638,8 +636,9 @@ static uint32_t sched_config(const uint32_t *p, uint32_t nwords) {
     }
     if (live && !fpvos_sched_spi_safe(spi, scnt)) return 0xe000002au;
 #if defined(S2_BOARD_N3)
-    if (live ? !TG_S2DSP_TX_LIVE || !fpvos_sched_n3_safe(spi, scnt, desc, dcnt, TG_S2DSP_TXDFE_5G_LANE, TG_S2DSP_RFIC_TX_5G_SPI_PORT,
-                                                         TG_S2DSP_FEM_5G_TX, TG_S2DSP_FEM_5G_RX, burst)
+    const uint32_t cm = fpvos_sched_spi_tx_mask(spi, scnt);
+    if (live ? !TG_S2DSP_TX_LIVE || !fpvos_sched_n3_safe_cm(spi, scnt, desc, dcnt, TG_S2DSP_TXDFE_5G_LANE, cm, TG_S2DSP_RFIC_TX_5G_SPI_PORT,
+                                                            FPVOS_FEM_5G_TX_OF(cm), TG_S2DSP_FEM_5G_RX, burst)
              : !fpvos_sched_n3_quiet(spi, scnt, desc, dcnt)) return 0xe000002bu;
 #else
     if (live && (!fpvos_sched_desc_safe(desc, dcnt, SCHED_MAX_BURST) ||
@@ -720,13 +719,13 @@ static uint32_t         g_carry, g_carry_tx, g_carry_frac, g_says, g_rate_seq; /
 static uint32_t         g_txpwr_due, g_txpwr_packed, g_txpwr_freq, g_txpwr_seq;
 static uint32_t         g_tpc_pwr_peak[4], g_ant_levels; /* the latter for the host: S2_FIQ_LEVELS_OFF */
 static uint64_t         g_tpc_tick_at;
-#if !defined(S2_BOARD_N3)
 static struct fpvos_ant_sel g_ant_sel;
 static uint8_t          g_ant_inited, g_ant_tx_route_en;
+#if !defined(S2_BOARD_N3)
 static uint8_t          g_ant_rx_due, g_ant_rx_b2, g_ant_rx_lane;
+#endif
 static uint8_t          g_ant_tx_due, g_ant_tx_cm, g_ant_tx_b2, g_ant_tx_pwr_upd;
 static int8_t           g_ant_tx_pwr_hdb;
-#endif
 #define BURST_SHIFT(mhz) g_burst_shift[(mhz) == 40u ? 2u : (mhz) == 20u ? 1u : 0u]
 
 static void duplex_reset(void) {
@@ -740,9 +739,10 @@ static void duplex_reset(void) {
     g_burst_go = g_carry = g_says = g_rate_seq = 0u;
     g_txpwr_due = g_txpwr_seq = 0u;
     g_tpc_tick_at = 0u;
-#if !defined(S2_BOARD_N3)
     g_ant_inited = g_ant_tx_route_en = 0u;
-    g_ant_rx_due = g_ant_tx_due = g_ant_tx_pwr_upd = 0u;
+    g_ant_tx_due = g_ant_tx_pwr_upd = 0u;
+#if !defined(S2_BOARD_N3)
+    g_ant_rx_due = 0u;
 #endif
     g_seek.good = 0;
     g_lite_pwr[0] = g_lite_pwr[1] = g_lite_pwr[2] = g_lite_pwr[3] = 0u;
@@ -764,7 +764,6 @@ static void txpwr_keep(void) {
         g_txpwr_seq = 0u;
     }
     if (g_rate_seq || mb->req_seq != mb->rsp_seq) return;
-#if !defined(S2_BOARD_N3)
     if (g_ant_tx_due) {
         uint32_t a0 = 0x100u
                     | (((uint32_t)g_ant_tx_cm & 0x0fu) << 12)
@@ -776,7 +775,6 @@ static void txpwr_keep(void) {
         g_txpwr_seq = l1c_lite_post(FPVOS_L1C_CMD_SET_ANT_SW, a0, a1, 0u);
         return;
     }
-#endif
     if (!g_txpwr_due) return;
     g_txpwr_due = 0u;
     g_txpwr_seq = l1c_lite_post(FPVOS_L1C_CMD_TX_PWR_SET, g_txpwr_freq, g_txpwr_packed, 0u);
@@ -1138,17 +1136,20 @@ static uint32_t burst_ants_cur(void);
 static uint32_t burst_missed_cur(void);
 
 static void reply_tpc(uint64_t now_us) {
-#if !defined(S2_BOARD_N3)
     if (g_loop.ant_mode_new) {
-        const volatile struct fpvos_l1c_mbox *mb =
-            (const volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
         uint32_t cfg = g_loop.ant_mode_cfg;
         g_loop.ant_mode_new = 0u;
-        uint8_t rx_mode = (uint8_t)(cfg & 1u);
         uint8_t tx_mode = (uint8_t)((cfg >> 1) & 3u);
         uint8_t tx_cm   = (uint8_t)((cfg >> 3) & 3u);
+#if defined(S2_BOARD_N3)
+        const uint8_t rx_mode = FPVOS_ANT_RX_FIXED, tx_b2 = 0u, rx_b2 = 0u; /* no antenna switches */
+#else
+        const volatile struct fpvos_l1c_mbox *mb =
+            (const volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
+        uint8_t rx_mode = (uint8_t)(cfg & 1u);
         uint8_t tx_b2   = (uint8_t)((cfg >> 5) & 3u);
         uint8_t rx_b2   = (uint8_t)((mb->fem_lna_mask >> 16) & 3u);
+#endif
         if (tx_cm == 0u) tx_cm = 1u;
         g_ant_tx_route_en = (uint8_t)((cfg >> 7) & 1u);
         fpvos_ant_sel_init(&g_ant_sel, rx_mode, tx_mode, rx_b2, tx_cm, tx_b2);
@@ -1156,9 +1157,6 @@ static void reply_tpc(uint64_t now_us) {
         g_loop.tpc_ant = fpvos_ant_primary_tx(&g_ant_sel);
     }
     const int need_tick = g_loop.tpc.enabled || g_ant_inited;
-#else
-    const int need_tick = g_loop.tpc.enabled;
-#endif
     if (!need_tick) return;
     if (g_tpc_tick_at && now_us - g_tpc_tick_at < FPVOS_TPC_TICK_US) return;
     g_tpc_tick_at = now_us;
@@ -1184,7 +1182,6 @@ static void reply_tpc(uint64_t now_us) {
         therm_throt = (int)((tt->temp_flags >> 1) & 1u);
     }
 
-#if !defined(S2_BOARD_N3)
     const uint8_t seen_b2 = g_ant_sel.rx_b2; /* the antennas pwr_snap is from: the tick below may change them */
     const uint32_t probed = g_ant_inited && g_ant_sel.probing ? 2u + g_ant_sel.probe_ch : FPVOS_ANT_LANE_NONE;
     if (g_ant_inited) {
@@ -1201,6 +1198,7 @@ static void reply_tpc(uint64_t now_us) {
             ain.lane_pwr[a]   = pwr_snap[a];
         }
         fpvos_ant_sel_tick(&g_ant_sel, &ain, &aout);
+#if !defined(S2_BOARD_N3)
         if (aout.rx_change && aout.rx_changed_lane >= 2u && aout.rx_changed_lane < 4u) {
             uint32_t ln = aout.rx_changed_lane;
             if (g_rxg_fix == RXGAIN_AUTO && g_rxg_on) {
@@ -1215,6 +1213,7 @@ static void reply_tpc(uint64_t now_us) {
             g_ant_rx_lane = (uint8_t)ln;
             g_ant_rx_due  = 1u;
         }
+#endif
         if (aout.tx_change && g_ant_tx_route_en) {
             g_loop.tpc_ant = fpvos_ant_primary_tx(&g_ant_sel);
             g_ant_tx_cm    = aout.new_tx_cm;
@@ -1226,27 +1225,22 @@ static void reply_tpc(uint64_t now_us) {
             }
         }
     }
-#endif
     if (!g_loop.tpc.enabled) return;
 
     uint32_t ref_ant = 0xffu;
     /* Map physical TX antenna (ANT0..3) to current RXDFE lane (2 or 3) when visible in quad mode. */
     uint32_t want_lane = g_loop.tpc_ant;
-#if !defined(S2_BOARD_N3)
-    if (g_ant_inited && n_ant == 4u && want_lane < 4u) {
+    if (g_ant_inited && n_ant >= FPVOS_ANT_TX_LANES && want_lane < 4u) {
         want_lane = fpvos_ant_tpc_lane(want_lane, seen_b2, probed);
         if (want_lane == FPVOS_ANT_LANE_HIDDEN) return; /* back at the next tick; what was lost until then still counts */
     }
-#endif
     if (want_lane < n_ant && (g_rxg_tlm[want_lane] & 0x80000000u)) {
         ref_ant = want_lane;
     } else {
         uint32_t best_down = 0xffu;
         for (uint32_t a = 0u; a < n_ant; a++) {
             if (!(g_rxg_tlm[a] & 0x80000000u)) continue;
-#if !defined(S2_BOARD_N3)
             if (a == probed) continue; /* another antenna's level: the power would jump with every probe */
-#endif
             uint32_t d = (g_rxg_tlm[a] >> 24) & 0x7fu;
             if (d < best_down) { best_down = d; ref_ant = a; }
         }
@@ -1259,7 +1253,6 @@ static void reply_tpc(uint64_t now_us) {
     if (fpvos_loop_tpc(&g_loop, now_us, gain_valid, atten_step, rx_power,
                        extra_margin, missed_streak, reg_cap, therm_throt)) {
         g_loop.tpc_new = 0u;
-#if !defined(S2_BOARD_N3)
         if (g_ant_tx_route_en) {
             g_ant_tx_cm      = g_ant_sel.tx_cm;
             g_ant_tx_b2      = g_ant_sel.tx_b2;
@@ -1268,7 +1261,6 @@ static void reply_tpc(uint64_t now_us) {
             g_ant_tx_due     = 1u;
             return;
         }
-#endif
         g_txpwr_packed = ((uint32_t)g_loop.tpc_ant & 0x0fu)
                        | (2u << 4)
                        | (((uint32_t)(uint8_t)(int8_t)g_loop.tpc.cur_hdb) << 16);
@@ -1847,12 +1839,8 @@ static void stream_tlm(uint32_t at) {
     tw[37] = g_ant_levels;
     tw[38] = (g_early.looks & 0xffffu) | (g_early.asked & 0xffu) << 16 | (g_early.guessed & 0xffu) << 24;
     tw[39] = (g_early.spoilt & 0xffffu) | (g_early.short_of & 0xffu) << 16 | (g_early.us / 16u > 255u ? 255u : g_early.us / 16u) << 24;
-#if !defined(S2_BOARD_N3)
     tw[40] = g_ant_inited ? fpvos_ant_sel_pack_status(&g_ant_sel) : 0u;
     tw[41] = g_ant_inited ? fpvos_ant_sel_pack_rssi(&g_ant_sel) : 0u;
-#else
-    tw[40] = tw[41] = 0u;
-#endif
 }
 
 static void apply_turn_words(const volatile uint32_t *v, uint32_t nwords, uint32_t *off_bytes, uint32_t done) {
