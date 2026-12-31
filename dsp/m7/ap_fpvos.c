@@ -278,11 +278,10 @@ static void ap_thermal_init(void) {
     REG32(SARADC_BASE + 0x40u) = 0x00ffffaau;
     REG32(SARADC_BASE + 0x84u) = 0x02ff0000u;
     REG32(SARADC_BASE + 0xd8u) |= 0x05u;
-    uint32_t trim = (REG32(SYSREG_BASE + 0x3cu) & (1u << 25))
-                  ? ((REG32(SYSREG_BASE + 0x38u) >> 12) & 0x0fu)
-                  : 8u;
+    uint8_t trim = fpvos_saradc_sysreg_trim(REG32(SYSREG_BASE + 0x38u),
+                                            REG32(SYSREG_BASE + 0x3cu));
     uint32_t v = REG32(SARADC_BASE + 0xd8u);
-    REG32(SARADC_BASE + 0xd8u) = (v & ~0xf0000u) | (trim << 16);
+    REG32(SARADC_BASE + 0xd8u) = (v & ~0xf0000u) | ((uint32_t)trim << 16);
     cm7_delay_cycles(cpm / 5u); /* ~200 us analog settle */
 
     /* One-shot calibration conversion. */

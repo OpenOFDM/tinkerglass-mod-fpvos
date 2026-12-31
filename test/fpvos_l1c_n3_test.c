@@ -56,7 +56,9 @@ static int temps_alive; /* the AP converts: each read of a sensor's counter find
 static uint32_t *mock32(uint32_t addr)
 {
     if (temps_alive && addr >= 0x200001c4u && addr <= 0x200001ccu) (*slot(addr))++; /* FPVOS_L1C_TEMP_LOCAL + 4..0xc */
-    if (addr >= 0x52080000u && addr <= 0x5209ffffu) tx_window_touched = 1;
+    /* TXDFE (0x52080000..0x5209ffff) and TXBRP_TOP (0x520b0000..0x520b0fff): receiver setup must not touch these. */
+    if ((addr >= 0x52080000u && addr <= 0x5209ffffu) ||
+        (addr >= 0x520b0000u && addr <= 0x520b0fffu)) tx_window_touched = 1;
     /* what belongs to TX lanes 1..3 */
     if ((addr >= 0x52084000u && addr <= 0x5208cfffu) || (addr >= 0x480580a4u && addr <= 0x480580acu) ||
         (addr >= 0x48059500u && addr <= 0x480597ffu)) tx_other_lane = 1;
@@ -986,8 +988,27 @@ static void test_tx_gain_limit(void)
     }
 }
 
+static void test_rx_tx_window_mock(void)
+{
+    reset();
+    (void)mock32(0x5207fffcu);
+    (void)mock32(0x520a0000u);
+    (void)mock32(0x520afffcu);
+    (void)mock32(0x520b1000u);
+    CHECK(!tx_window_touched);
+    (void)mock32(0x52080000u);
+    CHECK(tx_window_touched);
+    reset();
+    (void)mock32(0x520b0000u);
+    CHECK(tx_window_touched);
+    reset();
+    (void)mock32(0x520b0ffcu);
+    CHECK(tx_window_touched);
+}
+
 int main(void)
 {
+    test_rx_tx_window_mock();
     test_cold_boot();
     test_spi_ports_and_registers();
     test_other_paths();
