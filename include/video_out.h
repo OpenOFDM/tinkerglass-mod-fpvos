@@ -87,6 +87,14 @@ void fpvos_video_close(fpvos_video_out *v);
 void fpvos_video_stats(const fpvos_video_out *v, uint32_t *decoded,
                        uint32_t *pushed, uint32_t *skipped, uint32_t *errors);
 
+/* Per-window display pacing diagnostics (deltas since the last call). */
+typedef struct {
+    uint32_t pushed, skipped, early;
+    uint32_t vsyncs;
+    uint32_t vsync_min_us, vsync_avg_us, vsync_max_us;
+} fpvos_video_pacing;
+void fpvos_video_pacing_take(fpvos_video_out *v, fpvos_video_pacing *out);
+
 /* Locks the panel to a camera with `fps` pictures a second (fpvos_panel.h). It needs fpvos_video_captured() for the pictures.
  * The panel gets its own timing back in fpvos_video_close(), or from the guard process (panel_out.h). -1: not at that rate. */
 int fpvos_video_follow(fpvos_video_out *v, unsigned fps);

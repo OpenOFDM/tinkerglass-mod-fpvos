@@ -290,7 +290,7 @@ static inline int fpvos_lead_update(fpvos_lead *l, uint64_t now_us, double refre
     }
     if (g != 0) {
         l->E -= g;
-        fpvos_lead_cost(l->u, l->n, l->P, FPVOS_LEAD_CUTOFF_US, FPVOS_LEAD_DROPPED_US, fpvos_lead_mod(g, l->P), &l->wait_us, &l->late);
+        fpvos_lead_cost(l->u, l->n, l->P, FPVOS_LEAD_CUTOFF_US, l->drop_us > 0 ? l->drop_us : FPVOS_LEAD_DROPPED_US, fpvos_lead_mod(g, l->P), &l->wait_us, &l->late);
     }
     /* where the camera is on it: the last half second's captures */
     uint32_t n = 0;

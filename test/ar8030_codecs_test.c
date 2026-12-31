@@ -249,6 +249,56 @@ static void test_video_stream_records_and_framing(void) {
     ar8030_stream_push(&vs, wire + at[4], 0);
     assert(vs.bad_records == 1 && vs.records == 6 && ctx.count == 2);
     ar8030_stream_free(&vs);
+
+    /* Stale capture-stamp rejection (ported from kestrel-gnd): replayed old picture dropped, reboot adopted after AR8030_STALE_ADOPT */
+    {
+        uint8_t srec[256];
+        memset(&ctx, 0, sizeof ctx);
+        assert(ar8030_stream_init(&vs, on_au, on_damage, &ctx) == 0);
+        for (unsigned pic = 1; pic <= 3; pic++) {
+            size_t n = slice_record(srec, pic, pic == 1 ? key_pay : p_pay, pic == 1 ? kp : 27, AR8030_SLICE_LAST);
+            uint8_t *h = srec + 3u;
+            uint64_t pts = 10000000ull + (uint64_t)pic * 16667ull;
+            h[AR8030_REC_TAG] = 'K';
+            h[AR8030_REC_FEATURES] = AR8030_FEATURE_TIMES;
+            for (int b = 0; b < 8; b++) h[AR8030_REC_PTS + b] = (uint8_t)(pts >> (8 * b));
+            unsigned sum = 0u;
+            for (unsigned i = 2u; i < AR8030_REC_HEADER_LEN; i++) sum += h[i];
+            h[1] = (uint8_t)sum;
+            ar8030_stream_push(&vs, srec, n);
+        }
+        assert(ctx.count == 3 && vs.stale_pics == 0);
+        /* Replayed old picture from 2 s in the past: must be dropped */
+        {
+            size_t n = slice_record(srec, 4, p_pay, 27, AR8030_SLICE_LAST);
+            uint8_t *h = srec + 3u;
+            uint64_t pts = 8000000ull;
+            h[AR8030_REC_TAG] = 'K';
+            h[AR8030_REC_FEATURES] = AR8030_FEATURE_TIMES;
+            for (int b = 0; b < 8; b++) h[AR8030_REC_PTS + b] = (uint8_t)(pts >> (8 * b));
+            unsigned sum = 0u;
+            for (unsigned i = 2u; i < AR8030_REC_HEADER_LEN; i++) sum += h[i];
+            h[1] = (uint8_t)sum;
+            ar8030_stream_push(&vs, srec, n);
+        }
+        assert(ctx.count == 3 && vs.stale_pics == 1);
+        /* Air unit reboot: AR8030_STALE_ADOPT consecutive forward-moving pictures adopt the new clock */
+        for (unsigned j = 0; j < AR8030_STALE_ADOPT + 1u; j++) {
+            size_t n = slice_record(srec, 10u + j, j == AR8030_STALE_ADOPT - 1u ? key_pay : p_pay,
+                                    j == AR8030_STALE_ADOPT - 1u ? kp : 27, AR8030_SLICE_LAST);
+            uint8_t *h = srec + 3u;
+            uint64_t pts = 500000ull + (uint64_t)j * 16667ull;
+            h[AR8030_REC_TAG] = 'K';
+            h[AR8030_REC_FEATURES] = AR8030_FEATURE_TIMES;
+            for (int b = 0; b < 8; b++) h[AR8030_REC_PTS + b] = (uint8_t)(pts >> (8 * b));
+            unsigned sum = 0u;
+            for (unsigned i = 2u; i < AR8030_REC_HEADER_LEN; i++) sum += h[i];
+            h[1] = (uint8_t)sum;
+            ar8030_stream_push(&vs, srec, n);
+        }
+        assert(ctx.count == 5 && vs.stale_pics == AR8030_STALE_ADOPT);
+        ar8030_stream_free(&vs);
+    }
 }
 
 static uint8_t msp_crc8(const uint8_t *buf, size_t len) {
@@ -270,6 +320,7 @@ static size_t strip_record(uint8_t *out, unsigned pic, const uint8_t *pay, size_
     h[AR8030_REC_SLICE] = (uint8_t)(AR8030_SLICE_STRIP | k | (last ? AR8030_SLICE_LAST : AR8030_SLICE_MORE));
     h[AR8030_REC_STRIP_OV] = 16u;
     h[AR8030_REC_TAG] = 'K';
+    h[AR8030_REC_FEATURES] = 0u;
     unsigned sum = 0;
     for (unsigned i = 2u; i < AR8030_REC_HEADER_LEN; i++) sum += h[i];
     h[1] = (uint8_t)sum;
