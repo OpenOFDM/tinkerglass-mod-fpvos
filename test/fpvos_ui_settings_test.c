@@ -69,6 +69,10 @@ static void others(void) {
     CHECK(fpvos_ui_send(&a, &w) == FPVOS_UI_TO_PAGE && has(&w.page, TG_FPVOS_STRIPS_KEY "=3"));
     a = cmd(FPVOS_UI_CMD_POWER, 4, 101);
     CHECK(fpvos_ui_send(&a, &w) == FPVOS_UI_TO_POWER && !strcmp(w.file, "101\n"));
+    a = cmd(FPVOS_UI_CMD_POWER, 2, 200);
+    CHECK(fpvos_ui_send(&a, &w) == FPVOS_UI_TO_POWER && !strcmp(w.file, "200\n"));
+    a = cmd(FPVOS_UI_CMD_POWER, 2, 316);
+    CHECK(fpvos_ui_send(&a, &w) == FPVOS_UI_TO_POWER && !strcmp(w.file, "316\n"));
     a = (fpvos_ui_menu_act){ .type = FPVOS_ACT_SEND, .cmd = FPVOS_UI_CMD_MODE, .len = 6, .data = { 0, 0x80, 0x07, 0x38, 0x04, 60 } };
     CHECK(fpvos_ui_send(&a, &w) == FPVOS_UI_TO_VIDEO && !strcmp(w.file, "1920x1080@60\n"));
     a = cmd(0x7fu, 1, 1);

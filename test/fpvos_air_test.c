@@ -198,6 +198,12 @@ static void test_offer(void) {
     assert(fpvos_air_clamp(400, "Ascent Lite+", 1, 1) == 400 && fpvos_air_clamp(401, "Ascent Lite+", 1, 1) == 401);
     assert(fpvos_air_clamp(4000, "Ascent GT Pro 4W", 1, 1) == 4000 && fpvos_air_clamp(4001, "Ascent GT Pro 4W", 1, 1) == 4001);
     assert(fpvos_air_clamp(4000, "Ascent GT Pro 4W", 0, 0) == 500 && fpvos_air_clamp(4001, "Ascent GT Pro 4W", 0, 0) == 501);
+    assert(fpvos_air_clamp(0, "BETAFPV P1 Air", 1, 0) == 0 && fpvos_air_clamp(999, "BETAFPV P1 Air", 1, 0) == 999);
+    assert(fpvos_air_clamp(150, "BETAFPV P1 Air", 0, 0) == 100 && fpvos_air_clamp(151, "BETAFPV P1 Air", 0, 0) == 101);
+    assert(fpvos_air_clamp(200, "BETAFPV P1 Air", 0, 0) == 200 && fpvos_air_clamp(201, "BETAFPV P1 Air", 0, 0) == 101);
+    assert(fpvos_air_clamp(400, "Ascent Nexus X5", 1, 0) == 316 && fpvos_air_clamp(500, "Ascent Nexus X5", 1, 0) == 500);
+    assert(fpvos_air_clamp(400, "HGLRC Draco A2 Pro Air", 1, 1) == 400 && fpvos_air_clamp(500, "HGLRC Draco A2 Pro Air", 1, 1) == 500);
+    assert(fpvos_air_clamp(200, "", 1, 0) == 200 && fpvos_air_clamp(500, "", 1, 0) == 200 && fpvos_air_clamp(501, "", 1, 0) == 201);
     ar8030_air_report v = { .videos = 5u, .p864 = 1 };
     char note[64];
     assert(fpvos_air_note(&v, note, sizeof note) == 0);
@@ -227,6 +233,9 @@ static void test_most(void) {
     assert(fpvos_air_most(&a, &w201, &r) == 22 && !fpvos_air_most(&a, &w25, &r) && !fpvos_air_most(&a, &keep, &r));
     r.power = 200;                                                      /* a fixed one: it has not taken ours */
     assert(!fpvos_air_most(&a, &w201, &r));
+    assert(!fpvos_air_most(&a, &(fpvos_air_want){ 200, 1 }, &r));       /* fixed 200 mW: modem must not step it */
+    r.power = 150;
+    assert(!fpvos_air_most(&a, &(fpvos_air_want){ 150, 1 }, &r));       /* fixed 150 mW: modem must not step it */
     r.power = 25;
     assert(!fpvos_air_most(&a, &w25, &r));
     fresh(1, 1, 201, 50);                                               /* low power, or it does not say */

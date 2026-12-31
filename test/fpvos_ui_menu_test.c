@@ -514,10 +514,14 @@ static void test_air_units(void) {
     p.air.power = 316;
     assert(!strcmp(find(FPVOS_TAB_RADIO, "TX Power Mode")->value, "FIXED"));
     assert(!strcmp(find(FPVOS_TAB_RADIO, "TX Power")->value, "316mW"));
+    fpvos_ui_menu_list(&m, &w, FPVOS_ROW_PWR, &c);
+    assert(c.n == 6 && c.value[4] == 316 && !strcmp(c.label[4], "316mW") && c.current == 4);
     p.air.power = 317;
     assert(!strcmp(find(FPVOS_TAB_RADIO, "TX Power Mode")->value, "AUTO"));
     assert(!strcmp(find(FPVOS_TAB_RADIO, "TX Power")->value, "316mW max"));
-    /* P1 Air: switching from AUTO 200 mW (201) to FIXED sends 200 */
+    fpvos_ui_menu_list(&m, &w, FPVOS_ROW_PWR, &c);
+    assert(c.n == 6 && c.value[4] == 316 && !strcmp(c.label[4], "316mW max") && c.current == 4);
+    /* P1 Air: switching from AUTO 200 mW (201) to FIXED sends 200, and stepping to FIXED 150 sends 150 */
     start();
     w.linked = w.can_send = 1;
     p1();
@@ -526,8 +530,15 @@ static void test_air_units(void) {
     key(FPVOS_KEY_OK, 1);
     key(FPVOS_KEY_UP, 1);
     key(FPVOS_KEY_OK, 1);
-    const fpvos_ui_menu_act a = take_send();
+    fpvos_ui_menu_act a = take_send();
     assert(a.cmd == 0x22u && a.len == 2u && (a.data[0] | (a.data[1] << 8)) == 200);
+    p.air.power = 200;
+    go(1, "TX Power");
+    key(FPVOS_KEY_OK, 1);
+    key(FPVOS_KEY_UP, 1);
+    key(FPVOS_KEY_OK, 1);
+    a = take_send();
+    assert(a.cmd == 0x22u && a.len == 2u && (a.data[0] | (a.data[1] << 8)) == 150);
 }
 
 int main(void) {
