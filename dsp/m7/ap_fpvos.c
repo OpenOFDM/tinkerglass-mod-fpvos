@@ -2165,15 +2165,14 @@ static void ring_begin(uint32_t ant) {
 #define BURST_ASIDES        6u
 #define BURST_HOP           4096u       /* samples */
 #define BURST_AHEAD_BB      30720u      /* 250 us ahead of symbol 0: the noise is measured there */
-#define BURST_PASS_US       10          /* a pass of the error correction with its check, as the bridge sees it in a job: 8.6 at MCS 6, 8.9 at MCS 8, 8.4 at
-                                         * MCS 10 (the jobs of a half burst run alone on the goggles, 2026-12-29; 11.6 to 11.8 on links of 2026-12-25, before the
-                                         * decoder's arrays were spread over the memory's blocks) */
+#define BURST_PASS_US       8           /* a pass of the error correction with its check: 6.6-6.8 us at MCS 10, 7.0-7.2 at MCS 8, 7.3-7.7 at MCS 6
+                                         * with 0 DMEM block stalls on Pass 2 (VA.vabs16 + pass_first + 4-block layout, 2026-12-29); leaves ~1 us margin */
 #define BURST_AHEAD_LATE_BB 52838u      /* 430 us: the CP takes 520 for a header */
 #define BURST_EARLY_KEPT_US 112         /* four symbols unpacked: 97 to 104 in the trace of 2026-12-28 */
 #define BURST_EARLY_KEEP_US 2          /* how much faster than they come the second half's symbols are to be kept, each, for the look to count on it */
 #define BURST_EARLY_SPARE_US 45        /* what a look leaves of the ring's time: the weights are loaded again (17), the bridge's own steps, and a margin */
-#define BURST_PAIR_US       9           /* a pair without any, two a job: 7.1 to 7.7 there at MCS 6 and 8, and 1.4 from one job to the next */
-#define BURST_PAIR10_US     11          /* at MCS 10: 8.7 to 9.4 */
+#define BURST_PAIR_US       8           /* a pair without any, two a job (gather 1 pkt/word + pack 2 pkts/vec) */
+#define BURST_PAIR10_US     9           /* at MCS 10: ~7.3 us with DMA in simulator (480 us for 24 pairs + 45 passes) */
 #define BURST_SWAY_HEAD     76695       /* 400 Hz at 20 MHz */
 #define BURST_SWAY          7670        /* 40 Hz: less is not worth new turns */
 #define BURST_HALF_US       500         /* the second half's symbols */

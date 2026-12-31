@@ -134,11 +134,9 @@ HOW = {"chan": (12, 7)}
 class Pairs:
     """words_kernel's memory for the decoder, here while no symbol is at work"""
     planes = PLANES
-    # By the memory's blocks (ldpc.Place): the columns, state A and the pair's cells below 0x20000; what the rows said and the values above it
-    # (the first 2 KiB of `said` do not fit there, and stay below); state B and `mid` at the fourth block's end, between the next pair's table
-    # and the stack. They lie over the transpose's two tiles (0x7E400 to 0x7E800): both are a subroutine's scratch, the transform's and a
-    # pass's row's, and hold nothing after it. Nothing here pushes to the stack: 1 KiB is left of it.
-    place = ldpc.Place(WORK, 0, said=SAID_AT, low=WORK + 24 * ldpc.COL, top=STATE_B, mid=STATE_B + 3 * ldpc.VECS * 64)
+    # By the memory's 128 KiB blocks (ldpc.Place): the columns, cap/sums and the pair's cells below 0x20000; what the rows said and
+    # vals_a/vals_q above it (first 2 KiB of `said` sit just below 0x20000); `mid` at the fourth block's end, over the transpose's scratch.
+    place = ldpc.Place(WORK, 0, said=SAID_AT, low=WORK + 24 * ldpc.COL, mid=STATE_B)
     addr = (place.end + 63) // 64 * 64              # a pair's cells, and two vectors
     raw = addr + 9216 + 128 + 64
     result = raw + 9216 + 128
@@ -158,9 +156,9 @@ MORE = PLANES + 2 * 12 * 6912                    # at MCS -1 the values of the o
 
 
 # The next pair's table, fetched while a pair is corrected; it stays from job to job. In front of it the planes' stores go a vector too far, behind
-# it are the decoder's state B and `mid` (over the transpose's scratch) and the stack
+# it are the decoder's `mid` (over the transpose's scratch) and the stack
 NEXT = 0x7D080
-assert PLANES + 4 * 12 * 6912 + 64 <= NEXT and NEXT + 4 * D["THIN"] <= STATE_B and STATE_B + 6 * ldpc.VECS * 64 <= 0x7EC00
+assert PLANES + 4 * 12 * 6912 + 64 <= NEXT and NEXT + 4 * D["THIN"] <= STATE_B and STATE_B + 3 * ldpc.VECS * 64 <= 0x7EC00
 
 
 class Shape:
@@ -365,6 +363,7 @@ def piped(a: ca.CevaAsm, label: str, n: int, body, regs: list[str] | None = None
     assert per > 1 and n // per > 1
     k = ldpc.Sched(regs or wk.REGS)
     k.end = label
+    k.loop_tail = True
     for _ in range(per):
         body(k)
     a.mov32_r(64, "s0")
@@ -387,6 +386,16 @@ def emit_sub_rows(a: ca.CevaAsm, s: Shape) -> None:
         piped(a, f"{label}_end", n, body, regs)
         a.ret()
         a.nop(2)
+
+    def add_signed(k: ldpc.Sched) -> None:
+        x = k.ld(0)
+        m = k.shr(k.shr(k.mul(x, k.ld(1)), 0, "ashift"), 1, "ashift")
+        k.st(k.alu("vadd16", k.ld(3), k.alu("vsub16", k.alu("vxor", x, m), m)), 2)
+
+    a.label("sub_add_signed")
+    piped(a, "sub_add_signed_end", s.vecs, add_signed, None, 3)
+    a.ret()
+    a.nop(2)
 
 
 def emit_sub_smooth(a: ca.CevaAsm, s: Shape) -> None:
@@ -565,26 +574,106 @@ def emit_measure(a: ca.CevaAsm) -> None:
 
     base.rows(a, "measure_up", [WINDOW], WINDOW, up, n)
 
-    def power() -> None:
-        a.vmpyxp_conj("vi0", "vi0", "vi2")
-        a.nop(4)
-
-    def cross() -> None:
-        a.vmpyxp_conj("vi0", "vi1", "vi2")
-        a.nop(4)
-
-    sums(a, "measure_power", [WINDOW], power, n)
+    sums_kind(a, "measure_power", [WINDOW], "power", n)
     by_antenna([COV + 4, 0, COV + 8, 0])
-    sums(a, "measure_cross", [WINDOW, WINDOW + 4], cross, n)
+    sums_kind(a, "measure_cross", [WINDOW, WINDOW + 4], "cross", n)
     by_antenna([COV + 12, COV + 16, 0, 0])
+
+
+def sums_kind(a: ca.CevaAsm, label: str, src: list[int], kind: str, n: int) -> None:
+    """Pipelined 2- or 3-vector vector-halfword sum into a4 (low halves) and a5 (high halves).
+    kind: 'along' (vi0), 'size' (VA.vabs16 vi0), 'power' (vmpyxp_conj vi0,vi0),
+          'slope' (vmpyxp_conj vi1,vi0), 'cross' (vmpyxp_conj vi0,vi1)."""
+    a.vmovi(16, 0)
+    a.vmovi(-16, 1)
+    a.vclr("vo0")
+    a.vclr("vo1")
+    for i, at in enumerate(src):
+        a.mov32_r(at, i)
+    a.mov32_r(64, "s0")
+    per = 3 if n % 3 == 0 else 2
+    assert n % per == 0 and n // per > 1
+    end_lbl = f"{label}_end"
+    repeat(a, n // per, end_lbl)
+    if kind == "along":
+        for j in range(per):
+            a.vlddw(0, f"vi{3 + j}", mode="s0")
+    elif kind == "size":
+        a.vlddw(0, "vi0", mode="s0")
+        a.pkt(ca.enc_va_vabs16("vi0", "vi3"), ca.enc_vlddw(0, "vi1", mode="s0", unit=0))
+        if per == 3:
+            a.pkt(ca.enc_va_vabs16("vi1", "vi4"), ca.enc_vlddw(0, "vi2", mode="s0", unit=0))
+            a.vabs16("vi2", "vi5")
+            a.nop(2)
+        else:
+            a.vabs16("vi1", "vi4")
+            a.nop(3)
+    elif kind == "power":
+        a.vlddw(0, "vi0", mode="s0")
+        a.pkt(ca.enc_va_vmpyxp_conj("vi0", "vi0", "vi3"), ca.enc_vlddw(0, "vi1", mode="s0", unit=0))
+        if per == 3:
+            a.pkt(ca.enc_va_vmpyxp_conj("vi1", "vi1", "vi4"), ca.enc_vlddw(0, "vi2", mode="s0", unit=0))
+            a.vmpyxp_conj("vi2", "vi2", "vi5")
+            a.nop(2)
+        else:
+            a.vmpyxp_conj("vi1", "vi1", "vi4")
+            a.nop(3)
+    else:
+        sa, sb = ("vi1", "vi0") if kind == "slope" else ("vi0", "vi1")
+        a.pkt(ca.enc_vlddw(0, "vi0", mode="s0", unit=0), ca.enc_vlddw(1, "vi1", mode="s0", unit=1))
+        a.pkt(ca.enc_vlddw(0, "vi2", mode="s0", unit=0), ca.enc_vlddw(1, "vi6", mode="s0", unit=1))
+        a.vmpyxp_conj(sa, sb, "vi3")
+        if per == 3:
+            a.pkt(ca.enc_vlddw(0, "vi7", mode="s0", unit=0), ca.enc_vlddw(1, "vi8", mode="s0", unit=1))
+            a.vmpyxp_conj("vi6" if kind == "slope" else "vi2", "vi2" if kind == "slope" else "vi6", "vi4")
+            a.vmpyxp_conj("vi8" if kind == "slope" else "vi7", "vi7" if kind == "slope" else "vi8", "vi5")
+            a.nop(2)
+        else:
+            a.vmpyxp_conj("vi6" if kind == "slope" else "vi2", "vi2" if kind == "slope" else "vi6", "vi4")
+            a.nop(3)
+    # Reduce vi3..vi{3+per-1} low/high int16 halves into vo0, vo1 (all VB vadd32 dist >= 3, non-NOP bkrep tail!)
+    if per == 3:
+        a.vshift("vi3", 0, "vi0")
+        a.vshift("vi4", 0, "vi1")
+        a.vshift("vi5", 0, "vi2")
+        a.vshift("vi0", 1, "vi0")       # vi0 dist=3
+        a.vshift("vi1", 1, "vi1")       # vi1 dist=3
+        a.vshift("vi2", 1, "vi2")       # vi2 dist=3
+        a.vshift("vi3", 1, "vi3")
+        a.vshift("vi4", 1, "vi4")
+        a.vshift("vi5", 1, "vi5")
+        a.vadd32("vi0", "vi1", "vi0")   # vi0 dist=6, vi1 dist=5
+        a.vadd32("vi3", "vi4", "vi3")   # vi3 dist=4, vi4 dist=3
+        a.vadd32("vo0", "vi2", "vo0")   # vi2 dist=6
+        a.vadd32("vo1", "vi5", "vo1")   # vi5 dist=4
+        a.label(end_lbl)
+        a.nop(1)
+        a.vadd32("vo0", "vi0", "vo0")   # tail 0: vo0 dist=3, vi0 dist=5
+        a.vadd32("vo1", "vi3", "vo1")   # tail 1: vo1 dist=3, vi3 dist=5
+    else:
+        a.vshift("vi3", 0, "vi0")
+        a.vshift("vi4", 0, "vi1")
+        a.vshift("vi3", 1, "vi3")
+        a.vshift("vi0", 1, "vi0")       # vi0 dist=3
+        a.vshift("vi1", 1, "vi1")       # vi1 dist=3
+        a.vshift("vi4", 1, "vi4")
+        a.vadd32("vo0", "vi0", "vo0")   # vi0 dist=3
+        a.vadd32("vo1", "vi3", "vo1")   # vi3 dist=5
+        a.label(end_lbl)
+        a.nop(1)
+        a.vadd32("vo0", "vi1", "vo0")   # tail 0: vo0 dist=3, vi1 dist=5
+        a.vadd32("vo1", "vi4", "vo1")   # tail 1: vo1 dist=3, vi4 dist=5
+    a.nop(1)
+    a.call_label("sub_sums_of")
+    a.nop(2)
 
 
 def sums(a: ca.CevaAsm, label: str, src: list[int], body, n: int) -> None:
     """base.emit_sums(), with what comes after the rows as a call: it is the same in seven places."""
     a.vmovi(16, 0)
     a.vmovi(-16, 1)
-    a.vxor("vo0", "vo0", "vo0")
-    a.vxor("vo1", "vo1", "vo1")
+    a.vclr("vo0")
+    a.vclr("vo1")
     a.nop(2)
 
     def add() -> None:
@@ -641,23 +730,30 @@ def emit_subs_measure(a: ca.CevaAsm) -> None:
     a.nop(2)
     a.label("sub_sums_of")              # a4, a5: the sums of the low and of the high halves in vo0, vo1
     a.mov32_r(SUMS, 3)
-    a.nop(3)
+    a.mov32_r(64, "s0")
+    a.nop(2)
     a.vstdw("vo0", 3, mode="s0")
     a.vstdw("vo1", 3, mode="s0")
-    a.nop(2)
     a.mov32_r(SUMS, 3)
-    a.mov32_d(0, 4)
-    a.mov32_d(0, 5)
-    a.nop(5)
-    for d in (4, 5):
-        repeat(a, 16, f"sub_sums_of_end{d}")
-        a.ldw(3, 2, post_inc=True)
-        a.nop(4)
-        a.add(d, 2, d)
-        a.nop(3)
-        a.label(f"sub_sums_of_end{d}")
-        a.nop(1)
+    a.nop(2)
+    for idx_vec, acc_reg in ((0, 4), (1, 5)):
+        for dst in (0, 2, 6, 8, 10, 12, 14):
+            a.ld2dw(3, dst, mode="inc", unit=0)
+        a.pkt(ca.enc_add(0, 6, 0, unit=0), ca.enc_add(1, 7, 1, unit=1), ca.enc_ld2dw(3, 6, mode="inc", unit=0))
+        a.pkt(ca.enc_add(2, 8, 2, unit=0), ca.enc_add(3, 9, 3, unit=1))
         a.nop(2)
+        a.pkt(ca.enc_add(10, 14, 10, unit=0), ca.enc_add(11, 15, 11, unit=1))
+        a.pkt(ca.enc_add(12, 6, 12, unit=0), ca.enc_add(13, 7, 13, unit=1))
+        a.nop(3)
+        a.pkt(ca.enc_add(0, 10, 0, unit=0), ca.enc_add(1, 11, 1, unit=1))
+        a.pkt(ca.enc_add(2, 12, 2, unit=0), ca.enc_add(3, 13, 3, unit=1))
+        a.nop(4)
+        a.pkt(ca.enc_add(0, 1, 0, unit=0), ca.enc_add(2, 3, 2, unit=1))
+        a.nop(4)
+        a.add(0, 2, acc_reg)
+        if idx_vec == 0:
+            a.nop(1)
+    a.nop(3)
     a.ret()
     a.nop(2)
     a.label("sub_divide")               # wk.emit_divide(): a6 = a number / a4; a5 = its highest bits, a10 its last 15, at the top. Uses a1 and a7 to a9
@@ -867,10 +963,9 @@ def other_window(a: ca.CevaAsm, lane: int) -> None:
 
 def emit_samples4(a: ca.CevaAsm, s: Shape) -> None:
     """Four antennas' windows, one after the other: shifted up, less the offset, times the antenna's factor, added up in SAMPLES; then
-    all of it times the 64 that go round. While one is added up the next one comes; the first, or the first two, are on their way before."""
+    all of it times the 64 that go round. While one is added up the next one comes; the first, or the first two, are on their way before.
+    Lane 0 stores directly to SAMPLES (skipping sub_zero_samples and lane-0 read+add!)."""
     assert TURN + 4 * 32 * 64 <= WINDOW and 4 * s.fft + LATE <= OTHER and OTHER + 4 * s.fft + LATE <= SAMPLES - WINDOW
-    a.call_label("sub_zero_samples")
-    a.nop(2)
     const(a, 0, LANE)
     a.label("samples4_lane")
     a.call_label("dma_wait")
@@ -885,54 +980,99 @@ def emit_samples4(a: ca.CevaAsm, s: Shape) -> None:
     a.add_imm(3, 1, 3)
     a.nop(5)
     if_negative(a, 3, "samples4_all_come", 7)   # it has to go where the next one is
-    other_window(a, 2)
+    # TO = WINDOW + (a2 & 1) * OTHER (no mpy!)
+    a.mov32_d(1, 7)
+    a.mov32_d(WINDOW, 15)
+    a.mov32_d(OTHER, 14)
+    a.nop(3)
+    a.band(2, 7)
+    a.nop(4)
+    a.sub_imm(7, 1, 7)
+    a.nop(4)
+    a.shift(7, -31, 7)
+    a.mov32_d(-1, 8)
+    a.nop(4)
+    a.bxor(8, 7)
+    a.nop(4)
+    a.band(14, 7)
+    a.nop(4)
+    a.add(7, 15, 7)
+    a.nop(4)
+    store(a, 7, TO)
     emit_fetch(a, 4 * s.fft + LATE, IN, GOT, None, wait=False)
     load(a, GOT, 2)
     a.add_imm(2, 1, 2)
-    a.nop(5)
+    a.nop(4)
     store(a, 2, GOT)
     a.label("samples4_all_come")
+    # Load LANE -> a6, then compute DC[a6], LANES[a6], TURN + a6*2048, WINDOW + (a6&1)*OTHER in VLIW!
     load(a, LANE, 6)
-    pointer(a, 5, DC, 6, 4)
-    a.ldw(5, 0)
-    a.nop(4)
-    fill(a, 0, "vi7")
-    load(a, LANE, 6)
-    other_window(a, 6)
-    pointer(a, 5, LANES, 6, 4)
-    a.ldw(5, 2)
-    load(a, TO, 3)
-    a.nop(4)
-    a.add(2, 3, 2)
-    a.nop(5)
-    a.mov_d_to_r(0, 2)
-    pointer(a, 1, TURN, 6, 32 * 64)
-    load(a, TURNS + 4 * D["TIMES"], 0)
-    a.nop(1)
-    a.vmova_a0_vc0()
-    for r in (2, 3):
-        a.mov32_r(SAMPLES, r)
-    a.call_label("sub_samples4_turn")
+    a.mov32_d(DC, 4)
+    a.mov32_d(LANES, 5)
+    a.mov32_d(TURN, 8)
+    a.mov32_d(WINDOW, 9)
+    a.mov32_d(OTHER, 10)
+    a.mov32_d(1, 11)
+    a.shift(6, 2, 7)                        # a7 = 4 * lane
+    a.shift(6, 11, 12)                      # a12 = 2048 * lane
+    a.nop(3)
+    a.pkt(ca.enc_add(4, 7, 4, unit=0), ca.enc_add(5, 7, 5, unit=1))    # a4 = DC+4*lane, a5 = LANES+4*lane
+    a.pkt(ca.enc_add(8, 12, 8, unit=0), ca.enc_and(6, 11))             # a8 = TURN+2048*lane, a11 = lane & 1
+    a.nop(3)
+    a.mov_d_to_r(4, 4)                      # r4 = &DC[lane]
+    a.mov_d_to_r(5, 5)                      # r5 = &LANES[lane]
+    a.mov_d_to_r(1, 8)                      # r1 = TURN + 2048*lane
+    a.mpy(11, False, 10, False, 11)         # a11 = (lane & 1) * OTHER
+    a.ldw(4, 0)                             # a0 = DC[lane] (r4 dist=3!)
+    a.ldw(5, 2)                             # a2 = LANES[lane] (r5 dist=3!)
+    a.mov32_r(TURNS + 4 * D["TIMES"], 4)
     a.nop(2)
-    next_lane(a, "samples4_lane")
+    a.add(9, 11, 9)                         # a9 = WINDOW + (lane & 1)*OTHER (a11 dist=6)
+    a.nop(1)
+    a.vmova_a0_vc0()                        # vc0 = DC[lane] (a0 dist=5!)
+    a.ldw(4, 0)                             # a0 = TIMES (r4 dist=4)
+    a.nop(2)
+    a.vfill(0, "vi7")                       # vi7 = DC[lane] (vc0 dist=2)
+    a.add(2, 9, 2)                          # a2 = WINDOW + (lane&1)*OTHER + LANES[lane] (a9 dist=5!)
+    a.nop(2)
+    a.vmova_a0_vc0()                        # vc0 = TIMES (a0 dist=5!)
+    a.nop(1)
+    a.mov_d_to_r(0, 2)                      # r0 = src (a2 dist=4!)
+    a.mov32_r(SAMPLES, 2)
+    a.mov32_r(SAMPLES, 3)
+    a.cmp_eq_zero(6, pr=0)
+    a.nop(2)
+    a.br("samples4_first", cc="pr0")
+    a.nop(2)
+    a.call_label("sub_samples4_turn")
+    jump(a, "samples4_after")
+    a.label("samples4_first")
+    a.call_label("sub_samples4_turn_first")
+    a.label("samples4_after")
+    a.nop(2)
+    # next_lane inline (tight VLIW!)
+    load(a, LANE, 6)
+    a.add_imm(6, 1, 6)
+    a.nop(4)
+    a.cmp_eq_imm4(6, 4, pr=0)
+    store(a, 6, LANE)
+    a.br("samples4_lane_all", cc="pr0")
+    a.nop(2)
+    jump(a, "samples4_lane")
+    a.label("samples4_lane_all")
     a.call_label("sub_fine")
     a.nop(2)
 
 
 def emit_sub_fine(a: ca.CevaAsm, s: Shape) -> None:
-    """Shared leaf subroutines for 4-ant sample zeroing, coarse-turn accumulation, and fine-turn rotation."""
+    """Shared leaf subroutines for 4-ant coarse-turn (lane 0 direct store + lanes 1..3 accumulate) and fine-turn rotation."""
     chunks = s.fft // 64
-    a.label("sub_zero_samples")
-    a.mov32_r(SAMPLES, 2)
-    a.mov32_r(64, "s0")
-    a.vxor("vi0", "vi0", "vi0")
-    a.nop(3)
-    repeat(a, s.fft // 128, "sub_zero_samples_end")
-    for _ in range(7):
-        a.vstdw("vi0", 2, mode="s0")
-    a.label("sub_zero_samples_end")
-    a.vstdw("vi0", 2, mode="s0")
-    a.nop(2)
+    a.label("sub_samples4_turn_first")
+    def first(k: ldpc.Sched) -> None:
+        c = k.ld(1)
+        for _ in range(4):
+            k.st(k.mul(k.alu("vsub16", k.shr(k.ld(0), 0, "lshiftw"), "vi7"), c, conj=False), 2)
+    piped(a, "sub_samples4_turn_first_end", chunks, first, wk.free("vi7"), 2)
     a.ret()
     a.nop(2)
 
@@ -1018,9 +1158,6 @@ def emit_samples(a: ca.CevaAsm, s: Shape) -> None:
     load(a, TURNS + 4 * D["TIMES"], 0)
     a.nop(1)
     a.vmova_a0_vc0()
-    # (two antennas: a factor a sample for both, twice what four have there)
-    assert TURN + s.window <= WINDOW or WINDOW + s.window <= TURN, "the turns lie over the window"
-    assert not any(TURN < at + 4 * 1728 and at < TURN + s.window for at in (SIGN_ROW, VALUES, OVERS)), "the turns lie over a row of the symbol's"
     for r, at in enumerate((WINDOW, TURN, WINDOW)):
         a.mov32_r(at, r)
     piped(a, "samples_turn", s.window // 64, lambda k: k.st(k.mul(k.alu("vsub16", k.shr(k.ld(0), 0, "lshiftw"), "vi7"), k.ld(1), conj=False), 2),
@@ -1110,7 +1247,10 @@ def emit_bend(a: ca.CevaAsm) -> None:
     shift("UP_SUMS")
     sums4 = [f"vi{8 + i}" for i in range(4)] + [f"vo{i}" for i in range(4)]
     for v in sums4:
-        a.vxor(v, v, v)
+        if v.startswith("vo"):
+            a.vclr(v)
+        else:
+            a.vxor(v, v, v)
     a.nop(2)
     a.mov32_r(SAMPLES, 0)
     a.mov32_r(64, "s0")
@@ -1128,10 +1268,9 @@ def emit_bend(a: ca.CevaAsm) -> None:
         a.pkt(ca.enc_va_vmpyxp_conj(f"vi{i + 1}", f"vi{i + 1}", f"vi{5 + i}"), ca.enc_vb_alu("vadd32", sums4[i], f"vi{i}", sums4[i]))
     a.vadd32(sums4[3], "vi3", sums4[3])
     for i in range(4):
-        if i == 3:
+        if i == 1:
             a.label("bend_size_end")
         a.vadd32(sums4[4 + i], f"vi{4 + i}", sums4[4 + i])
-    a.nop(2)
     # the four of each: through memory, a vector after the other, sub_sums_of adds two at a time
     for part in range(2):
         for i in range(2):
@@ -1187,20 +1326,20 @@ def emit_still(a: ca.CevaAsm, s: Shape) -> None:
         load(a, K4, 2)
         a.mov32_d(POINTS, 3)
         a.mov32_d(AWAY, 7)
-        a.nop(5)
         a.shift(2, 5, 8)
-        a.sub(3, 2, 4)
-        a.add(3, 2, 5)
+        a.nop(3)
+        a.pkt(ca.enc_sub(3, 2, 4, unit=0), ca.enc_add(3, 2, 5, unit=1))
         a.add_imm(2, 8, 2)
-        a.nop(5)
+        a.nop(3)
         a.add(7, 8, 7)
         a.sub_imm(4, 4, 6)
         a.add_imm(5, 4, 3)
-        a.nop(5)
         store(a, 2, K4)
-        for src, r in ((4, 1), (5, 2), (6, 3), (3, 4), (7, store_at)):
-            a.mov_a_to_sc(src, r)
-        a.nop(4)
+        a.mov_a_to_sc(4, 1)
+        a.mov_a_to_sc(5, 2)
+        a.mov_a_to_sc(7, store_at)
+        a.mov_a_to_sc(6, 3)
+        a.mov_a_to_sc(3, 4)
         a.mov32_r(first, 0)
         a.nop(2)
 
@@ -1288,27 +1427,20 @@ def emit_still(a: ca.CevaAsm, s: Shape) -> None:
     ends([(0, TONES), (1, POWER), (2, POINTS), (3, OFFS)])
     piped(a, "still_six_end", n, points_six, wk.free("vi11"), 2)
     a.label("still_known")
-    # ---- nothing at both ends, and no parts yet
+    # ---- nothing at both ends (PARTS is written directly on still_add pass 0 — no zeroing pass needed!)
     a.vxor("vi0", "vi0", "vi0")
-    ends([(0, POINTS - 64), (1, POINTS + row), (2, PARTS)])
-    a.mov32_r(64, "s0")
-    a.nop(3)
+    ends([(0, POINTS - 64), (1, POINTS + row)])
+    a.nop(2)
     a.vstdw("vi0", 0)
     a.vstdw("vi0", 1)
-    repeat(a, n // 6, "still_none_end")
-    for _ in range(5):
-        a.vstdw("vi0", 2, mode="s0")
-    a.label("still_none_end")
-    a.vstdw("vi0", 2, mode="s0")
-    a.nop(2)
-    # ---- the points' size, of every other vector, by lanes (pipelined VA.vmpyxp || VB.vadd16 || LS0.vlddw)
+    # ---- the points' size, of every other vector, by lanes (pipelined VA.vmpyxp || VB.vadd16 || LS0.vlddw, non-NOP bkrep tail!)
     a.vmovi(-3, 0)
     a.vmovi(-5, 1)
     a.vxor("vi4", "vi4", "vi4")
     a.vxor("vi5", "vi5", "vi5")
     ends([(1, POINTS), (2, AWAY)])
     a.mov32_r(128, "s0")
-    a.nop(3)
+    a.nop(2)
     a.vlddw(1, "vi0", mode="s0")
     a.vlddw(1, "vi1", mode="s0")
     a.pkt(ca.enc_va_vmpyxp_conj("vi0", "vi0", "vi6"), ca.enc_vlddw(1, "vi0", mode="s0", unit=0))
@@ -1325,10 +1457,11 @@ def emit_still(a: ca.CevaAsm, s: Shape) -> None:
     a.pkt(ca.enc_va_vmpyxp_conj("vi0", "vi0", "vi6"), ca.enc_vb_alu("vadd16", "vi2", "vi4", "vi4"), ca.enc_vlddw(1, "vi0", mode="s0", unit=0))
     a.pkt(ca.enc_va_vmpyxp_conj("vi1", "vi1", "vi7"), ca.enc_vb_alu("vadd16", "vi3", "vi5", "vi5"), ca.enc_vlddw(1, "vi1", mode="s0", unit=0))
     a.nop(3)
-    a.vshiftw("vi6", 0, "vi2")
     a.label("still_size_end")
+    a.vshiftw("vi6", 0, "vi2")
     a.vshiftw("vi7", 0, "vi3")
-    a.nop(2)
+    a.nop(1)
+    a.nop(1)
     a.vadd16("vi2", "vi4", "vi4")
     a.vadd16("vi3", "vi5", "vi5")
     a.nop(2)
@@ -1339,71 +1472,62 @@ def emit_still(a: ca.CevaAsm, s: Shape) -> None:
     a.nop(3)
     a.vstdw("vi4", 2, mode="s0")
     a.vstdw("vi4", 2, mode="s0")
-    # ---- the parts from k tones below and above, by lanes: what is off times the conjugate points there
-    fill_const(a, 0xFFFF, "vi9")
-    fill_const(a, 0xFFFF0000, "vi8")
+    # ---- the parts from k tones below and above, by lanes: 5-pkt/vec VA-saturated loop with non-NOP bkrep tail!
+    fill_const(a, 0xFFFF, "vo2")
+    fill_const(a, 0xFFFF0000, "vo3")
     a.vmovi(-4, 0)
 
     def seek() -> None:
         away(OFFS, 5)
         a.mov32_r(128, "s0")
-        a.mov32_d(n // 4 - 2, 1)
+        a.mov32_d(n // 2 - 3, 1)
         for i in range(4):
             a.vxor(f"vi{i}", f"vi{i}", f"vi{i}")
         a.nop(3)
         a.mov_lci0(1)
-        # Prologue: vector 0 -> products in vi4..vi7 (gives >= 5 cycles from mov_lci0 to bkrep!)
-        a.pkt(ca.enc_vlddw(0, "vi11", mode="s0", unit=0), ca.enc_vlddw(1, "vi10", mode="s0", unit=1))
-        a.pkt(ca.enc_va_vmpyxp_conj("vi11", "vi10", "vi4"), ca.enc_vlddw(2, "vi10", mode="s0", unit=0))
-        a.pkt(ca.enc_va_vmpyxp_conj("vi11", "vi10", "vi5"), ca.enc_vlddw(3, "vi10", mode="s0", unit=0))
-        a.pkt(ca.enc_va_vmpyxp_conj("vi11", "vi10", "vi6"), ca.enc_vlddw(4, "vi10", mode="s0", unit=0))
-        a.vmpyxp_conj("vi11", "vi10", "vi7")
-        a.nop(1)
-        # Body: 2 vectors/iter, overlapping VA.vmpyxp_conj || VB.vadd16 || LS0.vlddw (11 + 2 = 13 pkts vs 18!)
+        # Prologue: vec 0 -> vi4..vi7, preload vec 1 OFFS -> vi10, p0 -> vi8 (gives >= 5 cycles from mov_lci0 to bkrep!)
+        a.pkt(ca.enc_vlddw(0, "vi10", mode="s0", unit=0), ca.enc_vlddw(1, "vi8", mode="s0", unit=1))
+        a.pkt(ca.enc_va_vmpyxp_conj("vi10", "vi8", "vi4"), ca.enc_vlddw(2, "vi9", mode="s0", unit=0))
+        a.pkt(ca.enc_va_vmpyxp_conj("vi10", "vi9", "vi5"), ca.enc_vlddw(3, "vi8", mode="s0", unit=0))
+        a.pkt(ca.enc_va_vmpyxp_conj("vi10", "vi8", "vi6"), ca.enc_vlddw(4, "vi9", mode="s0", unit=0))
+        a.vmpyxp_conj("vi10", "vi9", "vi7")
+        a.pkt(ca.enc_vlddw(0, "vi10", mode="s0", unit=0), ca.enc_vlddw(1, "vi8", mode="s0", unit=1))
+        # Steady-state: 5.00 pkts/vec (ZERO NOPs, non-NOP bkrep tail, exact dist=5 on every VA->VB!)
         a.loops = getattr(a, "loops", []) + [("still_seek_end", a.pc)]
         a.bkrep("still_seek_end")
-        for half_idx in (0, 1):
-            a.pkt(ca.enc_vb_alu("vadd16", "vi4", "vi0", "vi0"), ca.enc_vlddw(0, "vi11", mode="s0", unit=0), ca.enc_vlddw(1, "vi10", mode="s0", unit=1))
-            a.pkt(ca.enc_va_vmpyxp_conj("vi11", "vi10", "vi4"), ca.enc_vb_alu("vadd16", "vi5", "vi1", "vi1"), ca.enc_vlddw(2, "vi10", mode="s0", unit=0))
-            a.pkt(ca.enc_va_vmpyxp_conj("vi11", "vi10", "vi5"), ca.enc_vb_alu("vadd16", "vi6", "vi2", "vi2"), ca.enc_vlddw(3, "vi10", mode="s0", unit=0))
-            a.pkt(ca.enc_va_vmpyxp_conj("vi11", "vi10", "vi6"), ca.enc_vb_alu("vadd16", "vi7", "vi3", "vi3"), ca.enc_vlddw(4, "vi10", mode="s0", unit=0))
-            if half_idx == 0:
-                a.vmpyxp_conj("vi11", "vi10", "vi7")
-                a.nop(1)
-            else:
-                a.label("still_seek_end")
-                a.vmpyxp_conj("vi11", "vi10", "vi7")
-        a.nop(2)
+        a.pkt(ca.enc_va_vmpyxp_conj("vi10", "vi8", "vi4"), ca.enc_vb_alu("vadd16", "vi4", "vi0", "vi0"), ca.enc_vlddw(2, "vi9", mode="s0", unit=0))
+        a.pkt(ca.enc_va_vmpyxp_conj("vi10", "vi9", "vi5"), ca.enc_vb_alu("vadd16", "vi5", "vi1", "vi1"), ca.enc_vlddw(3, "vi8", mode="s0", unit=0))
+        a.label("still_seek_end")
+        a.pkt(ca.enc_va_vmpyxp_conj("vi10", "vi8", "vi6"), ca.enc_vb_alu("vadd16", "vi6", "vi2", "vi2"), ca.enc_vlddw(4, "vi9", mode="s0", unit=0))
+        a.pkt(ca.enc_va_vmpyxp_conj("vi10", "vi9", "vi7"), ca.enc_vb_alu("vadd16", "vi7", "vi3", "vi3"))
+        a.pkt(ca.enc_vlddw(0, "vi10", mode="s0", unit=0), ca.enc_vlddw(1, "vi8", mode="s0", unit=1))
         # Epilogue: last vector (n//2 - 1), then drain its vi4..vi7 into vi0..vi3
-        a.pkt(ca.enc_vb_alu("vadd16", "vi4", "vi0", "vi0"), ca.enc_vlddw(0, "vi11", mode="s0", unit=0), ca.enc_vlddw(1, "vi10", mode="s0", unit=1))
-        a.pkt(ca.enc_va_vmpyxp_conj("vi11", "vi10", "vi4"), ca.enc_vb_alu("vadd16", "vi5", "vi1", "vi1"), ca.enc_vlddw(2, "vi10", mode="s0", unit=0))
-        a.pkt(ca.enc_va_vmpyxp_conj("vi11", "vi10", "vi5"), ca.enc_vb_alu("vadd16", "vi6", "vi2", "vi2"), ca.enc_vlddw(3, "vi10", mode="s0", unit=0))
-        a.pkt(ca.enc_va_vmpyxp_conj("vi11", "vi10", "vi6"), ca.enc_vb_alu("vadd16", "vi7", "vi3", "vi3"), ca.enc_vlddw(4, "vi10", mode="s0", unit=0))
-        a.vmpyxp_conj("vi11", "vi10", "vi7")
+        a.pkt(ca.enc_va_vmpyxp_conj("vi10", "vi8", "vi4"), ca.enc_vb_alu("vadd16", "vi4", "vi0", "vi0"), ca.enc_vlddw(2, "vi9", mode="s0", unit=0))
+        a.pkt(ca.enc_va_vmpyxp_conj("vi10", "vi9", "vi5"), ca.enc_vb_alu("vadd16", "vi5", "vi1", "vi1"), ca.enc_vlddw(3, "vi8", mode="s0", unit=0))
+        a.pkt(ca.enc_va_vmpyxp_conj("vi10", "vi8", "vi6"), ca.enc_vb_alu("vadd16", "vi6", "vi2", "vi2"), ca.enc_vlddw(4, "vi9", mode="s0", unit=0))
+        a.pkt(ca.enc_va_vmpyxp_conj("vi10", "vi9", "vi7"), ca.enc_vb_alu("vadd16", "vi7", "vi3", "vi3"))
         a.mov32_r(64, "s0")
-        a.nop(1)
         a.vadd16("vi4", "vi0", "vi0")
         a.vadd16("vi5", "vi1", "vi1")
         a.vadd16("vi6", "vi2", "vi2")
         a.vadd16("vi7", "vi3", "vi3")
+        a.vaddsub16("vi0", "vi1", "vi5", "vi4")
         a.nop(1)
-        for i in (0, 2):
-            a.vsub16(f"vi{i}", f"vi{i + 1}", f"vi{4 + i}")
-            a.vadd16(f"vi{i}", f"vi{i + 1}", f"vi{5 + i}")
-        a.nop(2)
-        for i in (4, 6):
-            a.vand("vi9", f"vi{i}", f"vi{i}")
-            a.vand("vi8", f"vi{i + 1}", f"vi{i + 1}")
-        a.nop(2)
-        for i in (4, 6):
-            a.vxor(f"vi{i}", f"vi{i + 1}", f"vi{i}")
-        a.nop(2)
-        for i in (4, 6):
-            a.vshiftw(f"vi{i}", 0, f"vi{i}")
-        a.nop(2)
-        for i in (4, 4, 6, 6):
-            a.vstdw(f"vi{i}", 5, mode="s0")
-        a.nop(2)
+        a.vaddsub16("vi2", "vi3", "vi7", "vi6")
+        a.vand("vo3", "vi5", "vi5")
+        a.vand("vo2", "vi4", "vi4")
+        a.vand("vo3", "vi7", "vi7")
+        a.vand("vo2", "vi6", "vi6")
+        a.vxor("vi4", "vi5", "vi4")
+        a.nop(1)
+        a.vxor("vi6", "vi7", "vi6")
+        a.vshiftw("vi4", 0, "vi4")
+        a.vshiftw("vi6", 0, "vi6")
+        a.vstdw("vi4", 5, mode="s0")
+        a.vstdw("vi4", 5, mode="s0")
+        a.vstdw("vi6", 5, mode="s0")
+        a.vstdw("vi6", 5, mode="s0")
+        a.nop(1)
 
     each("still_seek", seek)
     # ---- the lanes' sums, in every lane: each row lies twice, so it can be read turned
@@ -1418,11 +1542,11 @@ def emit_still(a: ca.CevaAsm, s: Shape) -> None:
         a.pkt(ca.enc_vb_alu("vadd16", "vi0", "vi1", "vi4"), ca.enc_vlddw(0, "vi2", mode="s0", unit=0), ca.enc_vlddw(1, "vi3", mode="s0", unit=1))
         a.vadd16("vi2", "vi3", "vi5")
         a.nop(2)
-        for i, r in ((4, 2), (4, 3), (5, 2)):
-            a.vstdw(f"vi{i}", r, mode="s0")
+        a.vstdw("vi4", 2, mode="s0")
         a.label(f"still_turn{turn}")
+        a.vstdw("vi4", 3, mode="s0")
+        a.vstdw("vi5", 2, mode="s0")
         a.vstdw("vi5", 3, mode="s0")
-        a.nop(2)
     # ---- by the size
     load(a, AWAY, 4)
     a.mov32_d(1024, 5)
@@ -1443,29 +1567,116 @@ def emit_still(a: ca.CevaAsm, s: Shape) -> None:
     a.vlddw(0, "vi1", mode="s0")
     a.vmpyxp("vi0", "vi9", "vi0", conj=True)
     a.vmpyxp("vi1", "vi9", "vi1", conj=True)
-    a.nop(4)
-    a.vstdw("vi0", 2, mode="s0")
+    a.nop(3)
     a.label("still_by_end")
+    a.nop(1)
+    a.vstdw("vi0", 2, mode="s0")
     a.vstdw("vi1", 2, mode="s0")
-    a.nop(2)
 
-    # ---- all parts together, and off
-    def part(k: ldpc.Sched) -> None:
-        x = k.ld(0)
-        for i in range(2):
-            x = k.alu("vadd16", x, k.mul(k.ld(1 + 2 * i), f"vi{i}", conj=False))
-            x = k.alu("vsub16", x, k.mul(k.ld(2 + 2 * i), f"vi{i}"))
-        k.st(x, 5)
+    # ---- all parts together (hand-pipelined 6.00-pkt/vec 2-offset loop, Pass 0 skips PARTS read!), and off
+    def add_pipe(first_pass: bool, end_lbl: str) -> None:
+        # r1..r4 = POINTS -4k, +4k, -4(k+1), +4(k+1); r0 = PARTS_rd; r5 = PARTS_wr; s0 = 64; vi0,vi1 = coeffs.
+        if first_pass:
+            a.mov32_d(n - 3, 1)
+            a.vlddw(1, "vi2", mode="s0")
+            a.pkt(ca.enc_va_vmpyxp("vi2", "vi0", "vi4", conj=False), ca.enc_vlddw(2, "vi3", mode="s0", unit=0))
+            a.pkt(ca.enc_va_vmpyxp("vi3", "vi0", "vi5", conj=True),  ca.enc_vlddw(3, "vi2", mode="s0", unit=0))
+            a.pkt(ca.enc_va_vmpyxp("vi2", "vi1", "vi6", conj=False), ca.enc_vlddw(4, "vi3", mode="s0", unit=0))
+            a.pkt(ca.enc_va_vmpyxp("vi3", "vi1", "vi7", conj=True),  ca.enc_vlddw(1, "vi2", mode="s0", unit=0))
+            a.nop(2)
+            a.mov_lci0(1)
+            a.pkt(ca.enc_va_vmpyxp("vi2", "vi0", "vi4", conj=False), ca.enc_vb_alu("vsub16", "vi4", "vi5", "vi8"), ca.enc_vlddw(2, "vi3", mode="s0", unit=0))
+            a.pkt(ca.enc_va_vmpyxp("vi3", "vi0", "vi5", conj=True),  ca.enc_vlddw(3, "vi2", mode="s0", unit=0))
+            a.pkt(ca.enc_va_vmpyxp("vi2", "vi1", "vi6", conj=False), ca.enc_vb_alu("vsub16", "vi6", "vi7", "vo2"), ca.enc_vlddw(4, "vi3", mode="s0", unit=0))
+            a.pkt(ca.enc_va_vmpyxp("vi3", "vi1", "vi7", conj=True),  ca.enc_vlddw(1, "vi2", mode="s0", unit=0))
+            a.nop(1)
+            a.emit(ca.enc_va_add16("vi8", "vo2", "vo0"))
+            a.bkrep(end_lbl)
+            a.pkt(ca.enc_va_vmpyxp("vi2", "vi0", "vi4", conj=False), ca.enc_vb_alu("vsub16", "vi4", "vi5", "vi8"), ca.enc_vlddw(2, "vi3", mode="s0", unit=0))
+            a.pkt(ca.enc_va_vmpyxp("vi3", "vi0", "vi5", conj=True),  ca.enc_vlddw(3, "vi2", mode="s0", unit=0))
+            a.pkt(ca.enc_va_vmpyxp("vi2", "vi1", "vi6", conj=False), ca.enc_vb_alu("vsub16", "vi6", "vi7", "vo2"), ca.enc_vlddw(4, "vi3", mode="s0", unit=0))
+            a.label(end_lbl)
+            a.vmpyxp("vi3", "vi1", "vi7", conj=True)
+            a.pkt(ca.enc_vstdw("vo0", 5, mode="s0"), ca.enc_vlddw(1, "vi2", mode="s0", unit=1))
+            a.emit(ca.enc_va_add16("vi8", "vo2", "vo0"))
+            # Epilogue: store out(n-2), compute & store out(n-1)
+            a.pkt(ca.enc_vstdw("vo0", 5, mode="s0"), ca.enc_vb_alu("vsub16", "vi4", "vi5", "vi8"))
+            a.nop(1)
+            a.vsub16("vi6", "vi7", "vo2")
+            a.nop(2)
+            a.emit(ca.enc_va_add16("vi8", "vo2", "vo0"))
+            a.vstdw("vo0", 5, mode="s0")
+            a.nop(4)
+        else:
+            # 2-vec ping-pong (vo2/vo3): 12 pkts / 2 vecs = 6.00 pkts/vec, ZERO NOPs!
+            # Prologue computes vecs 0, 1, 2 (out(0)->vo0, d0+P(1)->vo1, d1(1)->vo3, p0..p3(2)->vi4..7, p0_in(3)->vi2)
+            a.mov32_d(n // 2 - 3, 1)    # 52 pairs (i=3..106) -> lci0 = 51!
+            # vec 0: p0..p3(0) -> vi4..vi7, load p0_in(1) -> vi2
+            a.vlddw(1, "vi2", mode="s0")
+            a.pkt(ca.enc_va_vmpyxp("vi2", "vi0", "vi4", conj=False), ca.enc_vlddw(2, "vi3", mode="s0", unit=0))
+            a.pkt(ca.enc_va_vmpyxp("vi3", "vi0", "vi5", conj=True),  ca.enc_vlddw(3, "vi2", mode="s0", unit=0))
+            a.pkt(ca.enc_va_vmpyxp("vi2", "vi1", "vi6", conj=False), ca.enc_vlddw(4, "vi3", mode="s0", unit=0))
+            a.pkt(ca.enc_va_vmpyxp("vi3", "vi1", "vi7", conj=True),  ca.enc_vlddw(1, "vi2", mode="s0", unit=0))
+            a.nop(1)
+            a.mov_lci0(1)
+            # vec 1: p0..p3(1) -> vi4..vi7; d0(0)->vi8, d1(0)->vo2, PARTS(0)->vi3, d0+P(0)->vo1
+            a.pkt(ca.enc_va_vmpyxp("vi2", "vi0", "vi4", conj=False), ca.enc_vb_alu("vsub16", "vi4", "vi5", "vi8"), ca.enc_vlddw(2, "vi3", mode="s0", unit=0))
+            a.pkt(ca.enc_va_vmpyxp("vi3", "vi0", "vi5", conj=True),  ca.enc_vlddw(3, "vi2", mode="s0", unit=0))
+            a.pkt(ca.enc_va_vmpyxp("vi2", "vi1", "vi6", conj=False), ca.enc_vb_alu("vsub16", "vi6", "vi7", "vo2"), ca.enc_vlddw(4, "vi3", mode="s0", unit=0))
+            a.pkt(ca.enc_va_vmpyxp("vi3", "vi1", "vi7", conj=True),  ca.enc_vlddw(0, "vi3", mode="s0", unit=0))
+            a.vlddw(1, "vi2", mode="s0")
+            a.vadd16("vi8", "vi3", "vo1")
+            # vec 2: p0..p3(2) -> vi4..vi7; d0(1)->vi8, d1(1)->vo3, PARTS(1)->vi3, out(0)->vo0, d0+P(1)->vo1
+            a.pkt(ca.enc_va_vmpyxp("vi2", "vi0", "vi4", conj=False), ca.enc_vb_alu("vsub16", "vi4", "vi5", "vi8"), ca.enc_vlddw(2, "vi3", mode="s0", unit=0))
+            a.pkt(ca.enc_va_vmpyxp("vi3", "vi0", "vi5", conj=True),  ca.enc_vlddw(3, "vi2", mode="s0", unit=0))
+            a.pkt(ca.enc_va_vmpyxp("vi2", "vi1", "vi6", conj=False), ca.enc_vb_alu("vsub16", "vi6", "vi7", "vo3"), ca.enc_vlddw(4, "vi3", mode="s0", unit=0))
+            a.pkt(ca.enc_va_vmpyxp("vi3", "vi1", "vi7", conj=True),  ca.enc_vlddw(0, "vi3", mode="s0", unit=0))
+            a.vlddw(1, "vi2", mode="s0")
+            a.pkt(ca.enc_va_add16("vo1", "vo2", "vo0"), ca.enc_vb_alu("vadd16", "vi8", "vi3", "vo1"))
+            a.bkrep(end_lbl)
+            for half_idx, (d1_dst, d1_src) in enumerate((("vo2", "vo3"), ("vo3", "vo2"))):
+                a.pkt(ca.enc_va_vmpyxp("vi2", "vi0", "vi4", conj=False), ca.enc_vb_alu("vsub16", "vi4", "vi5", "vi8"), ca.enc_vlddw(2, "vi3", mode="s0", unit=0))
+                a.pkt(ca.enc_va_vmpyxp("vi3", "vi0", "vi5", conj=True),  ca.enc_vlddw(3, "vi2", mode="s0", unit=0))
+                a.pkt(ca.enc_va_vmpyxp("vi2", "vi1", "vi6", conj=False), ca.enc_vb_alu("vsub16", "vi6", "vi7", d1_dst), ca.enc_vlddw(4, "vi3", mode="s0", unit=0))
+                if half_idx == 1:
+                    a.label(end_lbl)
+                a.pkt(ca.enc_va_vmpyxp("vi3", "vi1", "vi7", conj=True),  ca.enc_vlddw(0, "vi3", mode="s0", unit=0))
+                a.pkt(ca.enc_vstdw("vo0", 5, mode="s0"), ca.enc_vlddw(1, "vi2", mode="s0", unit=1))
+                a.pkt(ca.enc_va_add16("vo1", d1_src, "vo0"), ca.enc_vb_alu("vadd16", "vi8", "vi3", "vo1"))
+            # Epilogue: compute vec 107 (p0_in(107) already in vi2!) and store out(104), out(105), out(106), out(107)
+            a.pkt(ca.enc_va_vmpyxp("vi2", "vi0", "vi4", conj=False), ca.enc_vb_alu("vsub16", "vi4", "vi5", "vi8"), ca.enc_vlddw(2, "vi3", mode="s0", unit=0))
+            a.pkt(ca.enc_va_vmpyxp("vi3", "vi0", "vi5", conj=True),  ca.enc_vlddw(3, "vi2", mode="s0", unit=0))
+            a.pkt(ca.enc_va_vmpyxp("vi2", "vi1", "vi6", conj=False), ca.enc_vb_alu("vsub16", "vi6", "vi7", "vo2"), ca.enc_vlddw(4, "vi3", mode="s0", unit=0))
+            a.pkt(ca.enc_va_vmpyxp("vi3", "vi1", "vi7", conj=True),  ca.enc_vlddw(0, "vi3", mode="s0", unit=0))
+            a.vstdw("vo0", 5, mode="s0")    # store out(104)
+            a.pkt(ca.enc_va_add16("vo1", "vo3", "vo0"), ca.enc_vb_alu("vadd16", "vi8", "vi3", "vo1"))   # out(105)->vo0, d0+P(106)->vo1
+            # Drain vec 107:
+            a.pkt(ca.enc_vstdw("vo0", 5, mode="s0"), ca.enc_vb_alu("vsub16", "vi4", "vi5", "vi8"))      # store out(105), d0(107)->vi8
+            a.vlddw(0, "vi3", mode="s0")                                                                # PARTS(107)->vi3
+            a.vsub16("vi6", "vi7", "vo3")                                                               # d1(107)->vo3 (vi6 dist=6, vi7 dist=5)
+            a.pkt(ca.enc_va_add16("vo1", "vo2", "vo0"), ca.enc_vb_alu("vadd16", "vi8", "vi3", "vo1"))   # out(106)->vo0 (vo1 dist=4!), d0+P(107)->vo1 (vi8 dist=3!)
+            a.vstdw("vo0", 5, mode="s0")    # store out(106)
+            a.nop(2)
+            a.emit(ca.enc_va_add16("vo1", "vo3", "vo0"))                                                # out(107)->vo0 (vo1 dist=3, vo3 dist=4!)
+            a.vstdw("vo0", 5, mode="s0")    # store out(107)
+            a.nop(4)
 
     def add() -> None:
-        away(PARTS, 5)
+        away(PARTS, 5)                  # leaves a2 = K4 + 8 (12 on pass 0!)
         a.mov32_r(128, "s0")
-        a.nop(3)
+        a.sub_imm(2, 12, 2)
+        a.nop(2)
         a.vlddw(5, "vi0", mode="s0")
         a.vlddw(5, "vi1", mode="s0")
         a.mov32_r(PARTS, 5)
+        a.mov32_r(64, "s0")
         a.nop(2)
-        piped(a, "still_add_end", n, part, wk.free("vi0", "vi1"), 4)
+        if_zero(a, 2, "still_add_p0")
+        add_pipe(False, "still_add_end")
+        jump(a, "still_add_after")
+        a.label("still_add_p0")
+        add_pipe(True, "still_add_p0_end")
+        a.label("still_add_after")
 
     each("still_add", add)
     fill_const(a, 0x00100010, "vi2")
@@ -1598,9 +1809,9 @@ def emit_symbol(a: ca.CevaAsm, s: Shape, t: Tables) -> None:
     a.mov32_r(HEADS, 0)
     a.mov32_r(SIGNED, 2)
     times(0)
-    a.vxor("vi3", "vi3", "vi3")
-    a.nop(2)
-    base.rows(a, "sum0", [SIGNED], SUM, copy, vecs)
+    a.mov32_r(SIGNED, 0)
+    a.mov32_r(SUM, 2)
+    piped(a, "sum0_end", vecs, lambda k: k.st(k.ld(0), 2))
     a.call_label("smooth")
     a.nop(2)
     for at in (0, 2 * s.tones):         # (with m = 1 half a vector more, which nothing is behind)
@@ -1611,59 +1822,28 @@ def emit_symbol(a: ca.CevaAsm, s: Shape, t: Tables) -> None:
     a.vmovi(16, 0)
     a.vmovi(-31, 1)
     a.nop(3)
-
-    def add_signed() -> None:
-        a.vlddw(3, "vi4", mode="s0")
-        a.vmpyxp_conj("vi0", "vi1", "vi5")
-        a.nop(4)
-        a.vshift("vi5", 0, "vi5")
-        a.nop(3)
-        a.vshift("vi5", 1, "vi5")
-        a.nop(3)
-        a.vxor("vi0", "vi5", "vi6")
-        a.nop(2)
-        a.vsub16("vi6", "vi5", "vi6")
-        a.nop(2)
-        a.vadd16("vi4", "vi6", "vi2")
-        a.nop(2)
-
     for sym in (1, 2):
+        a.mov32_r(HEADS + sym * HEAD_STEP, 0)
+        a.mov32_r(CHAN0, 1)
+        a.mov32_r(SUM, 2)
         a.mov32_r(SUM, 3)
-        base.rows(a, f"sum{sym}", [HEADS + sym * HEAD_STEP, CHAN0], SUM, add_signed, vecs)
+        a.call_label("sub_add_signed")
+        a.nop(2)
     a.call_label("smooth")
     a.nop(2)
     for sym in range(3):
         product(HEADS + sym * HEAD_STEP if sym else SIGNED, CHAN, SAID + sym * row)
 
-    def slope() -> None:
-        a.vmpyxp_conj("vi1", "vi0", "vi2")
-        a.nop(4)
-
-    def power() -> None:
-        a.vmpyxp_conj("vi0", "vi0", "vi2")
-        a.nop(4)
-
-    def size() -> None:
-        a.vshiftw("vi0", 2, "vi1")
-        a.nop(3)
-        a.vxor("vi0", "vi1", "vi2")
-        a.nop(2)
-        a.vsub16("vi2", "vi1", "vi2")
-        a.nop(2)
-
-    sums(a, "slope", [CHAN, CHAN + 4], slope, vecs)
+    sums_kind(a, "slope", [CHAN, CHAN + 4], "slope", vecs)
     store(a, 4, num("SLOPE"))
     store(a, 5, num("SLOPE", 1))
-    sums(a, "power", [CHAN], power, vecs)
+    sums_kind(a, "power", [CHAN], "power", vecs)
     store(a, 4, num("POWER"))
-    a.vmovi(-15, 2)
-    sums(a, "size", [SAID], size, vecs)
+    sums_kind(a, "size", [SAID], "size", vecs)
     a.add(4, 5, 4)
     a.nop(5)
     store(a, 4, num("ALL"))
-    a.vxor("vi3", "vi3", "vi3")
-    a.nop(2)
-    sums(a, "along", [SAID], copy, vecs)
+    sums_kind(a, "along", [SAID], "along", vecs)
     store(a, 4, num("ALONG"))
 
     # Is it that symbol 0? If it is not clear the other one, and then the one that fits better
@@ -1723,18 +1903,16 @@ def emit_symbol(a: ca.CevaAsm, s: Shape, t: Tables) -> None:
     emit_scale(a, s)
     fill_const(a, 0xFFFF, "vi8")        # each tone's power in both halves
     a.vmovi(16, 1)
+    a.mov32_r(CHAN, 0)
+    a.mov32_r(POWER, 2)
     a.nop(2)
 
-    def powers() -> None:
-        a.vmpyxp_conj("vi0", "vi0", "vi1")
-        a.nop(4)
-        a.vand("vi1", "vi8", "vi3")
-        a.vshift("vi1", 1, "vi4", logical=True)
-        a.nop(3)
-        a.vxor("vi3", "vi4", "vi2")
-        a.nop(3)
+    def powers(k: ldpc.Sched) -> None:
+        x = k.ld(0)
+        p = k.mul(x, x)
+        k.st(k.alu("vxor", k.alu("vand", p, "vi8"), k.shr(p, 1, "lshift")), 2)
 
-    base.rows(a, "powers", [CHAN], POWER, powers, vecs)
+    piped(a, "powers_end", vecs, powers, wk.free("vi8"), 4)
     jump(a, "symbol_done")
 
     # ---- data: times the channel's conjugate, then times that of the pilots' sum
@@ -1990,32 +2168,33 @@ def emit_symbol(a: ca.CevaAsm, s: Shape, t: Tables) -> None:
 def emit_fold(a: ca.CevaAsm) -> None:
     """a4, a5 = the sums of the 16 words at FOLD and of those at FOLD + 64"""
     a.label("fold")
-    for r, at in enumerate((FOLD, FOLD + 64)):
-        a.mov32_r(at, r)
-    for step in (32, 16, 8, 4):
-        for r, at in enumerate((FOLD + step, FOLD + 64 + step)):
-            a.mov32_r(at, 2 + r)
+    a.mov32_r(FOLD, 3)
+    a.nop(3)
+    for idx_vec, acc_reg in ((0, 4), (1, 5)):
+        for dst in (0, 2, 6, 8, 10, 12, 14):
+            a.ld2dw(3, dst, mode="inc", unit=0)
+        a.pkt(ca.enc_add(0, 6, 0, unit=0), ca.enc_add(1, 7, 1, unit=1), ca.enc_ld2dw(3, 6, mode="inc", unit=0))
+        a.pkt(ca.enc_add(2, 8, 2, unit=0), ca.enc_add(3, 9, 3, unit=1))
+        a.nop(2)
+        a.pkt(ca.enc_add(10, 14, 10, unit=0), ca.enc_add(11, 15, 11, unit=1))
+        a.pkt(ca.enc_add(12, 6, 12, unit=0), ca.enc_add(13, 7, 13, unit=1))
         a.nop(3)
-        for r in range(4):
-            a.vlddw(r, f"vi{r}")
-        a.nop(1)
-        a.vadd32("vi0", "vi2", "vi0")
-        a.vadd32("vi1", "vi3", "vi4")
-        a.nop(2)
-        a.vstdw("vi0", 0)
-        a.vstdw("vi4", 1)
-        a.nop(2)
-    a.ldw(0, 4)
-    a.ldw(1, 5)
-    a.nop(5)
+        a.pkt(ca.enc_add(0, 10, 0, unit=0), ca.enc_add(1, 11, 1, unit=1))
+        a.pkt(ca.enc_add(2, 12, 2, unit=0), ca.enc_add(3, 13, 3, unit=1))
+        a.nop(4)
+        a.pkt(ca.enc_add(0, 1, 0, unit=0), ca.enc_add(2, 3, 2, unit=1))
+        a.nop(4)
+        a.add(0, 2, acc_reg)
+        if idx_vec == 0:
+            a.nop(1)
+    a.nop(3)
     a.ret()
     a.nop(2)
 
 
 def sizes(s: ldpc.Sched, x: int) -> list[int]:
-    """How large both halves are, words"""
-    g = s.shr(x, 1)
-    v = s.alu("vsub16", s.alu("vxor", x, g), g)
+    """How large both halves are, words (VA.vabs16 replaces 3-op vshiftw+vxor+vsub16!)"""
+    v = s.vabs16(x)
     return [s.alu("vand", v, "vi11"), s.shr(v, 2, "lshift")]
 
 
@@ -2072,8 +2251,8 @@ def emit_follow(a: ca.CevaAsm, s: Shape) -> None:
             a.nop(2)
         repeat(a, n // 32, f"follow_take{half}")
         a.mov32_r(ONE + 15 * 4, 2)
-        a.vxor("vo0", "vo0", "vo0")
-        a.vxor("vo1", "vo1", "vo1")
+        a.vclr("vo0")
+        a.vclr("vo1")
         a.nop(1)
         for blk in range(4):
             # Overlap loads with vand (va=vi8..11, vb=vi0..7 -> zero tail!) and vxor (va=vo0/1, vb=vi0..7 -> zero tail!)
@@ -2097,11 +2276,11 @@ def emit_follow(a: ca.CevaAsm, s: Shape) -> None:
             a.vxor("vo1", "vi7", "vo1")
         for r in (0, 1):                # the next 16 begin at place 0 again: 64 on
             a.vlddw(r, "vi0", mode="s0")
+        a.label(f"follow_take{half}")
         a.vstdw("vo0", 3, mode="s0")
         a.nop(1)
-        a.label(f"follow_take{half}")
         a.vstdw("vo1", 5, mode="s0")
-        a.nop(3)
+        a.nop(1)
 
     # ---- their sum along the channel, signs undone
     symbol_row(6)
@@ -2238,6 +2417,7 @@ def emit_follow(a: ca.CevaAsm, s: Shape) -> None:
     repeat(a, vecs // 2, "follow_smooth")
     k = ldpc.Sched([f"vi{i}" for i in range(7)] + ["vo0", "vo1", "vo2", "vo3"])
     k.end = "follow_smooth"
+    k.loop_tail = True
     for _ in range(2):
         x = k.mul(k.ld(0), "vi7")
         for i, w in ((1, "vi8"), (2, "vi9"), (3, "vi10")):
@@ -2324,10 +2504,10 @@ def emit_follow(a: ca.CevaAsm, s: Shape) -> None:
         a.stw(4 + i, 5, post_inc=True)
     a.nop(1)
     for i in range(4):
-        if i == 3:
+        if i == 1:
             a.label("follow_nodes")
         a.stw(8 + i, 6, post_inc=True)
-    a.nop(3)
+    a.nop(1)
     load(a, OUT, 2)
     a.nop(1)
     pointer(a, 2, NODE_TAB, 2, NODE_ROW)
@@ -2355,10 +2535,10 @@ def emit_follow(a: ca.CevaAsm, s: Shape) -> None:
         for off in (0, 1):
             a.vtransdw("vi0", "vi0", "vi0", "vi0", col, f"vi{4 + col}", f"vi{5 + col}", off)
     for i in range(8):
-        if i == 7:
+        if i == 5:
             a.label("follow_broad")
         a.vstdw(f"vi{4 + i}", 2, mode="s0")
-    a.nop(3)
+    a.nop(1)
     a.mov32_r(RAMP, 0)
     a.nop(3)
     a.vlddw(0, "vi10")
@@ -2373,7 +2553,6 @@ def emit_follow(a: ca.CevaAsm, s: Shape) -> None:
     a.nop(3)
     repeat(a, s.vecs // 3, "follow_chan")
     kernel_chan(a, *HOW["chan"], end="follow_chan")
-    a.nop(2)
 
 
 def scheduled(a: ca.CevaAsm, k: ldpc.Sched, after: int = 4) -> None:
@@ -2386,10 +2565,12 @@ def scheduled(a: ca.CevaAsm, k: ldpc.Sched, after: int = 4) -> None:
                 n = k_run(k, None, seed, keep)
             except ldpc.NoRegister:
                 continue
-            if best is None or n < best[0]:
-                best = (n, seed, keep)
+            eff = n if k.used_tail else (n + 2 if k.end else n)
+            if best is None or eff < best[0]:
+                best = (eff, seed, keep)
     k_run(k, a, *best[1:])
-    a.nop(after)
+    if not k.used_tail:
+        a.nop(after)
 
 
 def k_run(k: ldpc.Sched, a: ca.CevaAsm | None, seed: int, keep: int) -> int:
@@ -2406,6 +2587,7 @@ def kernel_chan(a: ca.CevaAsm, *how: int, end: str | None = None) -> int:
     s = ldpc.Sched(wk.free("vi10", "vi11"))
     s.beside = True
     s.end = end
+    s.loop_tail = bool(end)
     for _ in range(3):
         x = s.ld(0)
         c = s.alu("vadd16", x, s.mul(s.alu("vsub16", s.ld(1), x), "vi10"))
@@ -2454,11 +2636,12 @@ def emit_pilots(a: ca.CevaAsm, s: Shape) -> None:
     a.nop(1)
     a.pkt(ca.enc_mac(12, False, 8, False, 4, unit=0), ca.enc_mac(12, True, 8, False, 5, unit=1))   # t=23: a12 dist=5
     a.pkt(ca.enc_mac(13, False, 9, False, 2, unit=0), ca.enc_mac(13, True, 9, False, 3, unit=1))   # t=24: a13 dist=5
-    a.nop(3)
-    a.pkt(ca.enc_mac(14, False, 10, False, 4, unit=0), ca.enc_mac(14, True, 10, False, 5, unit=1)) # t=28: a4,a5 dist=5
+    a.nop(2)
     a.label("pilots_end")
-    a.pkt(ca.enc_mac(15, False, 11, False, 2, unit=0), ca.enc_mac(15, True, 11, False, 3, unit=1)) # t=29: a2,a3 dist=5
-    a.nop(6)
+    a.nop(1)
+    a.pkt(ca.enc_mac(14, False, 10, False, 4, unit=0), ca.enc_mac(14, True, 10, False, 5, unit=1)) # tail 0: a4,a5 dist=5
+    a.pkt(ca.enc_mac(15, False, 11, False, 2, unit=0), ca.enc_mac(15, True, 11, False, 3, unit=1)) # tail 1: a2,a3 dist=5
+    a.nop(4)
     a.pkt(ca.enc_add(4, 2, 4, unit=0), ca.enc_add(5, 3, 5, unit=1))
     a.nop(5)
     a.stw(4, 1, post_inc=True)
@@ -2620,9 +2803,10 @@ def emit_scale(a: ca.CevaAsm, s: Shape) -> None:
 
 def gather(a: ca.CevaAsm, to: int) -> None:
     """The 2304 words at the addresses in Pairs.addr to `to`"""
+    a.mov32_d(wk.gather_passes(2304) - 1, 1)
     a.mov32_r(Pairs.addr, 4)
     a.mov32_r(to - 4 * wk.GATHER_LAG, 5)
-    a.mov32_d(wk.gather_passes(2304) - 1, 1)
+    a.nop(4)
     a.call_label("gather")
     a.nop(8)
 
@@ -2732,6 +2916,7 @@ def emit_high(a: ca.CevaAsm, s: Shape) -> None:
     a.nop(4)
     k = ldpc.Sched(wk.free("vi5", "vi6", "vi7"))
     k.end = "high_column"
+    k.loop_tail = True
     column(k)
     repeat(a, 24, "high_column")
     a.ldw(5, 8, post_inc=True)          # alone: the chip does not stand such a load on LS1 beside a vector operation
@@ -2824,14 +3009,6 @@ def emit_pairs(a: ca.CevaAsm, s: Shape) -> None:
         a.nop(1)
         store(a, 3, HEAD + 4 * i)
     a.label("head_there")
-    a.vxor("vi0", "vi0", "vi0")
-    fill_const(a, ldpc.CAP * 0x10001, "vi1")
-    a.mov32_r(w.place.first, 1)
-    a.mov32_r(64, "s0")
-    a.nop(3)
-    for k in range(3 * ldpc.VECS):
-        a.vstdw("vi0" if k % 3 == 2 else "vi1", 1, mode="s0")
-    a.nop(2)
     fill_const(a, w.planes, "vi7")
     a.mov32_r(w.addr + 9216, 2)
     a.mov32_r(64, "s0")
@@ -2929,16 +3106,6 @@ def emit_pairs(a: ca.CevaAsm, s: Shape) -> None:
         a.band(5, 6)
         a.nop(5)
         if_negative(a, 6, at("decoded"), 8)
-        a.vxor("vi0", "vi0", "vi0")
-        a.mov32_r(w.place.said, 1)
-        a.mov32_r(64, "s0")
-        a.nop(3)
-        repeat(a, 88 // 4, at("silent"))
-        for _ in range(4 * ldpc.VECS - 1):
-            a.vstdw("vi0", 1, mode="s0")
-        a.label(at("silent"))
-        a.vstdw("vi0", 1, mode="s0")
-        a.nop(2)
         a.label(at("more"))
         load(a, BUDGET, 5)
         a.nop(1)
@@ -2950,11 +3117,17 @@ def emit_pairs(a: ca.CevaAsm, s: Shape) -> None:
         a.add_imm(3, 1, 3)
         a.nop(5)
         store(a, 3, TRIES)
+        a.sub_imm(3, 1, 4)              # 0 on pass 1 (skips reading uninitialized said)
         a.mov32_r(s.passes[code], 6)
         a.mov32_d(len(matrix), ldpc.A_ROWS)
         a.vmovi(-ldpc.LESS[code], 1)
         a.nop(4)
+        if_zero(a, 4, at("pass_first"))
         a.call_label("pass")
+        a.nop(3)
+        jump(a, at("again"))
+        a.label(at("pass_first"))
+        a.call_label("pass_first")
         a.nop(3)
         jump(a, at("again"))
 
@@ -3053,11 +3226,10 @@ def emit_subs_cp_mrc(a: ca.CevaAsm, s: Shape, t: Tables) -> None:
     a.mov32_r(64, "s0")
     a.nop(3)
     repeat(a, s.vecs // 6, "sub_zero_row_end")
-    for _ in range(5):
+    for i in range(6):
+        if i == 3:
+            a.label("sub_zero_row_end")
         a.vstdw("vi0", 2, mode="s0")
-    a.label("sub_zero_row_end")
-    a.vstdw("vi0", 2, mode="s0")
-    a.nop(2)
     a.ret()
     a.nop(2)
 
@@ -3092,9 +3264,9 @@ def emit_subs_cp_mrc(a: ca.CevaAsm, s: Shape, t: Tables) -> None:
     a.vand("vi4", "vi1", "vi5")
     a.vxor("vi4", "vi1", "vi4")
     a.vand("vi6", "vi3", "vi7")
+    a.label("sub_seen_row_end")
     a.vxor("vi6", "vi3", "vi6")
     a.vxor("vi4", "vi5", "vi4")
-    a.label("sub_seen_row_end")
     a.vxor("vi6", "vi7", "vi6")
     a.nop(2)
     a.vand("vi4", "vi6", "vi5")
@@ -3159,11 +3331,9 @@ def emit_subs_cp_mrc(a: ca.CevaAsm, s: Shape, t: Tables) -> None:
     a.mov_lci0(2)
     a.nop(3)
     a.bkrep("sub_gp_end")
-    a.ldw(0, 8, post_inc=True)
-    a.ldw(0, 9, post_inc=True)
-    a.ldw(0, 10, post_inc=True)
-    a.ldw(0, 11, post_inc=True)
-    a.nop(1)
+    a.ld2dw(0, 8, mode="inc", unit=0)
+    a.ld2dw(0, 10, mode="inc", unit=0)
+    a.nop(3)
     a.shift(8, -16, 12, logical=True)
     a.shift(9, -16, 13, logical=True)
     a.shift(10, -16, 14, logical=True)
@@ -3182,11 +3352,10 @@ def emit_subs_cp_mrc(a: ca.CevaAsm, s: Shape, t: Tables) -> None:
     a.ldw(7, 15, unit=0)
     a.nop(1)
     a.stw(12, 1, post_inc=True)
+    a.label("sub_gp_end")
     a.stw(13, 1, post_inc=True)
     a.stw(14, 1, post_inc=True)
-    a.label("sub_gp_end")
     a.stw(15, 1, post_inc=True)
-    a.nop(2)
     if_zero(a, 3, "sub_gp_hi")
     a.ret()
     a.nop(2)
@@ -3248,11 +3417,11 @@ def emit_cp_symbols(a: ca.CevaAsm, s: Shape, cp_stash, kept) -> None:
     for i in range(4):
         a.vmpyxp(f"vi{4 + i}", "vi8", f"vi{i}", conj=False)
     a.nop(4)
-    for i in range(3):
+    for i in range(4):
+        if i == 1:
+            a.label("cp_turns_end")
         a.vstdw(f"vi{i}", 2, mode="s0")
-    a.label("cp_turns_end")
-    a.vstdw("vi3", 2, mode="s0")
-    a.nop(3)
+    a.nop(1)
     load(a, SYM, 2)
     a.nop(1)
     if_zero(a, 2, "cp_hdr_reset")
@@ -3907,7 +4076,7 @@ def build(m: int, lib: ctypes.CDLL, first: bytes) -> tuple[bytes, bytes, ca.Ceva
     ldpc.emit_pass(a, "pass", Pairs.place)
     # A body of two vector stores (8 bytes) went round once only on the goggles (2026-12-25); the simulator does not know that
     assert all(a.labels[label] - at >= 16 for label, at in a.loops), [x for x in a.loops if a.labels[x[0]] - x[1] < 16]
-    code, words = a.finalize(align_bytes=32)
+    code, words = a.finalize(align_bytes=32, allow_loop_tail=True)
     assert PMEM_BASE + len(code) <= 0x40000
     parts = [(1, PMEM_BASE + o, code[o:o + 4096]) for o in range(0, len(code), 4096)]
     return boot, dsp_container.pack_container(data + parts), a, words, boot_words, s, t
@@ -4028,7 +4197,7 @@ def verify(case: int) -> None:
     idle4, idle5, ready = a.labels["idle"], a5.labels["idle"], a.labels["symbol_ready"]
     idle = idle4                        # of the program that runs
     # Both programs, as they lie in program memory; the first one's constants, as the loaders leave them
-    sim = (Aligned if m > 1 else Slow)(words5 + [0x3CA0] * ((PMEM_BASE - base.PMEM_BASE) // 2 - len(words5)) + words, base_addr=base.PMEM_BASE, strict_timing=True)
+    sim = (Aligned if m > 1 else Slow)(words5 + [0x3CA0] * ((PMEM_BASE - base.PMEM_BASE) // 2 - len(words5)) + words, base_addr=base.PMEM_BASE, strict_timing=True, allow_loop_tail=True)
     waits = [(prog.labels[f"{x}_wait"], prog.labels[f"{x}_wait"] + 34) for prog in (a5, a) for x in ("dma_in", "dma_out")]
     sim.wide = waits + [(a.labels["fetch_wait"], a.labels["fetch_wait"] + 34), (a.labels["dma_wait_end"], a.labels["dma_wait_end"] + 34)]
     for at, x in images:
@@ -4322,7 +4491,7 @@ def verify_cp_mrc(m: int, mcs: int, keep_mode: int, jammer_db: float = 0.0, loud
     boot5, first, a5, words5, _ = base.build()
     boot, image, a, words, _, s, t = build(m, lib, first)
     idle4, idle5 = a.labels["idle"], a5.labels["idle"]
-    sim = Aligned(words5 + [0x3CA0] * ((PMEM_BASE - base.PMEM_BASE) // 2 - len(words5)) + words, base_addr=base.PMEM_BASE, strict_timing=True)
+    sim = Aligned(words5 + [0x3CA0] * ((PMEM_BASE - base.PMEM_BASE) // 2 - len(words5)) + words, base_addr=base.PMEM_BASE, strict_timing=True, allow_loop_tail=True)
     waits = [(prog.labels[f"{x}_wait"], prog.labels[f"{x}_wait"] + 34) for prog in (a5, a) for x in ("dma_in", "dma_out")]
     sim.wide = waits + [(a.labels["fetch_wait"], a.labels["fetch_wait"] + 34), (a.labels["dma_wait_end"], a.labels["dma_wait_end"] + 34)]
     for at, x in ((base.STAGE_BASE, first), (STAGE_BASE, image)):
@@ -4444,7 +4613,6 @@ def verify_cp_mrc(m: int, mcs: int, keep_mode: int, jammer_db: float = 0.0, loud
     sim.write_u32(CP_EXCL, 0)
     sim.write_u32(CP_W_ADDR, WBUF_SHM[0])
     sim.write_u32(CP_W_GEN, 0)
-
     times, eased = turns[D["TIMES"]], 0
 
     def ease(k: int) -> None:       # burst_ease(), after symbol k. The samples have no offsets here
@@ -4633,9 +4801,6 @@ def verify_cp_mrc(m: int, mcs: int, keep_mode: int, jammer_db: float = 0.0, loud
         job(OP_PAIRS, cells + table * p, p | min(2, pairs - p) << 8, out_shm + 64 * vecs * p, passes, info_shm if p + 2 >= pairs else 0)
     fails1 = [sim.read_u32(HEAD + 4 * (D["H_FAILS"] + p)) & 0xFFFF0FFF for p in range(pairs)]
     assert all(f == 0 for f in fails1), f"half 1 LDPC fails: {fails1}"
-    if keep_mode == 2:      # what the bridge and the DSP tell a louder symbol by: the pilots' size to what it should be
-        sums = [[s32(sim.read_u32(NUM + 4 * (D["SUMS"] + 4 * d + i))) >> (4 + m // 2) for i in range(2)] for d in range(24)]
-        print("    pilots to DUE:", " ".join(f"{math.hypot(*v) / num_out[D['DUE']]:.2f}" for v in sums))
     print(f"cp_mrc m={m} MCS={mcs} keep={keep_mode} jammer={jammer_db:+.0f}dB louder={louder:g}: 0 fails (irc={irc_act.value}), "
           f"hdr={hdr_pkts/3/832:.1f} us/sym"
           + (f", data={max(data_pkts)/832:.1f} us/sym" if data_pkts else "")

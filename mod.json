@@ -183,7 +183,7 @@
       "default": "Balanced",
       "options": ["Low latency", "Balanced", "Quality"],
       "live": true,
-      "help": "Low latency leaves a rate at the first loss and waits 10 s or more before it tries that one again. Quality puts up with a little more loss before it goes down, and is the only one that uses MCS 10 at 40 MHz."
+      "help": "Low latency leaves a rate at the first loss, waits 10 s or more before trying it again, and caps 40 MHz at MCS 8. Balanced and Quality both allow MCS 10 at 40 MHz; Quality puts up with a little more loss before stepping down."
     },
     "max_bitrate": {
       "type": "enum",
