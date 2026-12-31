@@ -11,7 +11,7 @@ recorded ones.
 
 How it works: [architecture.md](architecture.md).
 
-**Goggles N3:** this file is about the Goggles 3. The N3 port is experimental, has not run on an N3 and is not in the releases: [n3.md](n3.md).
+**Goggles N3:** this file is about the Goggles 3. The N3 port, its bench runs and what is open: [n3.md](n3.md).
 
 ## Running it
 
