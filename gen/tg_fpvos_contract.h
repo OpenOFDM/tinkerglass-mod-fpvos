@@ -69,6 +69,10 @@
 #define TG_FPVOS_SOC_TEMP_PATH "/sys/devices/platform/soc/f8100000.apb/f8046000.omc/temp%d"
 #define TG_FPVOS_HUD_BATTERY_LINE "hud_battery=1"
 #define TG_FPVOS_ANALOG_LOCK "service.lock"
+#define TG_FPVOS_ANALOG_RADIO "radio"
+#define TG_FPVOS_ANALOG_LEAVE "analog-leave"
+#define TG_FPVOS_ANALOG_WAIT_MS 30000
+#define TG_FPVOS_BOOT_ID "/proc/sys/kernel/random/boot_id"
 #define TG_FPVOS_OPEN_OFDM_LOCK "open_ofdm/view.lock"
 #define TG_FPVOS_RAVEN_LOCK "twotoz_analog/view.lock"
 #define TG_FPVOS_RAVEN_STANDALONE_LOCK "/data/raven/run/session.lock"
