@@ -24,11 +24,7 @@
 #define TXDFE_LANE          ((uint32_t)TG_S2DSP_TXDFE_5G_LANE)
 #define TXDFE_MMIO_OF(lane) (0x52081000u + (uint32_t)(lane) * 0x3000u)
 #define AFE_TX_MMIO_OF(lane)(0x48059400u + (uint32_t)(lane) * 0x100u)
-#if defined(S2_BOARD_N3)
-#define TXDFE_NUM_CH        1u /* N3: single-lane TX (Lane 0) */
-#else
-#define TXDFE_NUM_CH        2u /* G3: dual-lane TX (Lane 2 = Ch0/FEM#0, Lane 3 = Ch1/FEM#1) */
-#endif
+#define TXDFE_NUM_CH        2u /* G3: lanes 2 and 3; N3: lanes 0 and 1 (= Ch0/FEM#0, Ch1/FEM#1) */
 #define TXDFE2_MMIO         ((uint32_t)TG_S2DSP_TXDFE_5G_MMIO)
 #define TXDFE2_RAMP_LUT     (TXDFE2_MMIO + 0x2f00u) /* 64-tap raised-cosine TX ramp RAM */
 _Static_assert(TG_S2DSP_TXDFE_5G_MMIO == 0x52081000 + TG_S2DSP_TXDFE_5G_LANE * 0x3000, "TXDFE lane and address disagree");
@@ -88,7 +84,6 @@ static uint32_t g_tx_inited;
 
 /* Stock-faithful TX power, live SARADC thermal, duty-cycle, and TXDFE IQMC/DC state (.bss). */
 static struct fpvos_tx_pwr_solution g_tx_sol_ch[2];  /* [0]=Ch0 (ANT0/2), [1]=Ch1 (ANT1/3) */
-#define g_tx_sol                   (g_tx_sol_ch[0])
 static struct fpvos_tx_cal         g_tx_cal[2];      /* [0]=lane 2 (Ch0), [1]=lane 3 (Ch1) */
 static struct fpvos_tx_duty        g_tx_duty;
 
@@ -301,9 +296,8 @@ static enum fpvos_l1c_status tx_pwr_set(uint32_t freq_khz, uint32_t packed_q, ui
     return sol.reject_mask ? FPVOS_L1C_TX_REJECTED : st;
 }
 
-#if !defined(S2_BOARD_N3) /* antenna routing: the N3 sends on one chain */
 /* Atomically re-solve and commit a dynamic TX route (tx_cm = 1: Ch0, 2: Ch1, 3: 2T-CDD,
- * tx_b2 = Bank 2 bits [1:0]) between bursts. Passing tx_cm == 0 disables dynamic patching. */
+ * tx_b2 = Bank 2 bits [1:0], none on the N3) between bursts. Passing tx_cm == 0 disables dynamic patching. */
 static enum fpvos_l1c_status tx_route_set(uint32_t freq_khz, uint8_t tx_cm, uint8_t tx_b2,
                                           int update_pwr, int8_t req_pwr_hdb,
                                           volatile struct fpvos_l1c_tx_tlm *tlm)
@@ -314,6 +308,9 @@ static enum fpvos_l1c_status tx_route_set(uint32_t freq_khz, uint8_t tx_cm, uint
         return FPVOS_L1C_OK;
     }
     if (tx_cm > 3u) return FPVOS_L1C_BAD_ARG;
+#if defined(S2_BOARD_N3)
+    if (tx_b2 != 0u) return FPVOS_L1C_BAD_ARG;
+#endif
     if (g_tx_blobs_mask != 0x07u) return FPVOS_L1C_TX_REJECTED;
     const uint8_t mimo = (tx_cm == 3u) ? 1u : 0u;
     for (uint32_t ch = 0u; ch < TXDFE_NUM_CH; ch++) {
@@ -334,7 +331,6 @@ static enum fpvos_l1c_status tx_route_set(uint32_t freq_khz, uint8_t tx_cm, uint
     g_tx_route_b2 = (uint8_t)(tx_b2 & 0x03u);
     return FPVOS_L1C_OK;
 }
-#endif
 
 static void tx_pwr_recheck_on_retune(uint32_t new_freq_khz, volatile struct fpvos_l1c_tx_tlm *tlm)
 {
@@ -550,7 +546,6 @@ static uint32_t txdfe_submit_ring_ch(uint32_t ch, const volatile uint32_t *src,
     volatile uint32_t *d1 = g_txdfe_cfg_ring[ch][s1];
 
     for (uint32_t i = 0u; i < TXDFE_DESC_WORDS; i++) d0[i] = src[i];
-#if !defined(S2_BOARD_N3)
     if (cdd_qwords > 0u && cdd_qwords <= 8u) {
         uint32_t q = d0[33] & 0x3ffffu;
         uint32_t ns = d0[35] & 0x3ffffu;
@@ -563,9 +558,6 @@ static uint32_t txdfe_submit_ring_ch(uint32_t ch, const volatile uint32_t *src,
             d0[34] = q2;
         }
     }
-#else
-    (void)cdd_qwords;
-#endif
     fpvos_tx_desc_apply_cal(d0, dg, &g_tx_cal[ch]);
     fpvos_l1c_txdfe_build_flush(d0, d1);
 
@@ -584,7 +576,7 @@ static uint32_t txdfe_submit_rings_mask(uint32_t tx_cm, const volatile uint32_t 
         uint8_t dg0 = g_tx_sol_ch[0].txdfe_dig_gain ? g_tx_sol_ch[0].txdfe_dig_gain : 0x80u;
         widx = txdfe_submit_ring_ch(0u, src, dg0, 0u);
     }
-    if ((tx_cm & 2u) && TXDFE_NUM_CH > 1u) {
+    if (tx_cm & 2u) {
         uint8_t dg1 = g_tx_sol_ch[1].txdfe_dig_gain ? g_tx_sol_ch[1].txdfe_dig_gain : 0x80u;
         /* 2T-CDD: +2 qwords (+4 complex samples = 714 ns @ 5.6 MS/s, 12.5% of 32-sample CP) */
         uint32_t cdd = (tx_cm == 3u) ? 2u : 0u;
@@ -602,13 +594,13 @@ static uint32_t txdfe_submit_mask(uint32_t tx_cm, const volatile uint32_t *src)
 }
 
 #if defined(S2_BOARD_N3)
-/* The N3 plays only a whole reply on its own lane, chip and amplifier pins, or a program that switches nothing. The
- * amplifiers then go back to what the present gain wants (on or bypassed), not to the host's fixed pattern. */
-static int tx_n3_program(const uint32_t *spi, uint32_t sc, uint32_t *desc, uint32_t dc, int tx, uint32_t burst)
+/* The N3 plays only a whole reply on the lanes, chip and amplifier pins of the chains tx_cm, or, for 0, a program that
+ * switches nothing. The amplifiers then go back to what the present gain wants (on or bypassed), not to the host's fixed pattern. */
+static int tx_n3_program(const uint32_t *spi, uint32_t sc, uint32_t *desc, uint32_t dc, uint32_t tx_cm, uint32_t burst)
 {
-    if (!tx) return fpvos_sched_n3_quiet(spi, sc, desc, dc);
-    if (!g_fem_rx_b1 || !fpvos_sched_n3_safe(spi, sc, desc, dc, TXDFE_LANE, TG_S2DSP_RFIC_TX_5G_SPI_PORT,
-                                             TG_S2DSP_FEM_5G_TX, TG_S2DSP_FEM_5G_RX, burst)) return 0;
+    if (!tx_cm) return fpvos_sched_n3_quiet(spi, sc, desc, dc);
+    if (!g_fem_rx_b1 || !fpvos_sched_n3_safe_cm(spi, sc, desc, dc, TXDFE_LANE, tx_cm, TG_S2DSP_RFIC_TX_5G_SPI_PORT,
+                                                FPVOS_FEM_5G_TX_OF(tx_cm), TG_S2DSP_FEM_5G_RX, burst)) return 0;
     for (uint32_t i = 0u; i < dc; i++) {
         if (desc[i] == FPVOS_SCHED_BANK1(TG_S2DSP_FEM_5G_RX)) desc[i] = FPVOS_SCHED_BANK1(g_fem_rx_b1);
     }
@@ -1011,7 +1003,8 @@ static void tx_poll_oneshot(volatile struct fpvos_l1c_mbox *mb)
 #if defined(S2_BOARD_N3)
     const uint32_t play = tx ? fpvos_txdfe_play_ticks(td[1], td[12]) : 0u; /* at the rate it is sent, not 15.36 MS/s */
     if (tx) b_ticks = play + TXDFE_TAIL_TICKS_V;
-    if ((tx && play == 0u) || !tx_n3_program(spi_copy, scnt, desc_copy, dcnt, tx, b_ticks)) {
+    const uint32_t n3_cm = tx ? fpvos_sched_spi_tx_mask(spi_copy, scnt) : 0u;
+    if ((tx && (play == 0u || n3_cm == 0u)) || !tx_n3_program(spi_copy, scnt, desc_copy, dcnt, n3_cm, b_ticks)) {
         cmd->status    = 0xe000002bu;
         cmd->arm_magic = 0u;
         shm[21]++;
@@ -1028,30 +1021,6 @@ static void tx_poll_oneshot(volatile struct fpvos_l1c_mbox *mb)
     }
 #endif
     if (live_rfc) {
-#if defined(S2_BOARD_N3)
-        const uint32_t tx_cm = 1u;
-        /* Strict stock calibration + live thermal + duty-cycle + cold-switching gate. */
-        if (g_tx_blobs_mask != 0x07u || !g_tx_pwr_solved || g_tx_sol.reject_mask != 0u ||
-            g_tx_temps.cutoff || !fpvos_tx_duty_allow(&g_tx_duty, b_ticks, FPVOS_TX_DUTY_MAX_TICKS)) {
-            if (!fpvos_tx_duty_allow(&g_tx_duty, b_ticks, FPVOS_TX_DUTY_MAX_TICKS)) g_tx_duty_rejects++;
-            cmd->status    = 0xe000002au;
-            cmd->arm_magic = 0u;
-            shm[21]++;
-            mb->tx_rejects++;
-            cm7_dsb();
-            return;
-        }
-        /* Authoritatively patch the gain to L1C's solved value before validating SPI & desc. */
-        if (fpvos_sched_spi_patch_gain(spi_copy, scnt, g_tx_sol.rfic_tx_gain) == 0u ||
-            !fpvos_l1c_tx_safety_check_ex(spi_copy, scnt, desc_copy, dcnt, b_ticks, g_tx_sol.rfic_tx_gain)) {
-            cmd->status    = 0xe000002au;
-            cmd->arm_magic = 0u;
-            shm[21]++;
-            mb->tx_rejects++;
-            cm7_dsb();
-            return;
-        }
-#else
         /* Strict stock calibration + live thermal + duty-cycle + cold-switching + chain-match gate. */
         uint32_t tx_cm = fpvos_sched_spi_tx_mask(spi_copy, scnt);
         uint32_t want_p = ((tx_cm & 1u) ? 1u : 0u) + ((tx_cm & 2u) ? 1u : 0u);
@@ -1085,7 +1054,6 @@ static void tx_poll_oneshot(volatile struct fpvos_l1c_mbox *mb)
             cm7_dsb();
             return;
         }
-#endif
         fpvos_tx_duty_record(&g_tx_duty, b_ticks);
         if (tx) cmd->txdfe_widx = txdfe_submit_mask(tx_cm, td);
     }
@@ -1196,62 +1164,21 @@ static void tx_poll_sched(volatile struct fpvos_l1c_mbox *mb, volatile struct fp
     }
     for (uint32_t i = 0u; i < scnt; i++) spi_copy[i] = cmd->spi_words[i];
     fpvos_l1c_rfc_prepare_standalone(cmd->desc_words, dcnt, desc_copy);
-#if !defined(S2_BOARD_N3)
     if (live && g_tx_route_cm != 0u) {
-        fpvos_l1c_rfc_select_tx_route(spi_copy, scnt, desc_copy, dcnt,
-                                      TXDFE_LANE, g_tx_route_cm, g_tx_route_b2, (uint8_t)g_fem_rx_b2);
-    }
-    fpvos_l1c_rfc_patch_fem_rx(desc_copy, dcnt, (uint8_t)g_fem_rx_b1);
+#if defined(S2_BOARD_N3)
+        const uint8_t rx_b2 = 0u;
+#else
+        const uint8_t rx_b2 = (uint8_t)g_fem_rx_b2;
 #endif
+        fpvos_l1c_rfc_select_tx_route(spi_copy, scnt, desc_copy, dcnt, TXDFE_LANE, g_tx_route_cm,
+                                      FPVOS_FEM_5G_TX_OF(g_tx_route_cm), g_tx_route_b2, rx_b2);
+    }
 
     uint32_t tx_cm = 1u;
-#if defined(S2_BOARD_N3)
-    if (live) {
-        /* The solver's gate and power, as below on the Goggles 3. */
-        if (g_tx_blobs_mask != 0x07u || !g_tx_pwr_solved || (g_tx_sol.reject_mask & ~FPVOS_TX_REJ_THERMAL_TRIP)) {
-            sc->enable = 0u;
-            mb->tx_rejects++;
-            tx_force_safe_off();
-            return;
-        }
-        if (g_tx_sol.reject_mask != 0u || g_tx_temps.cutoff) { /* too hot: no reply now, but the rhythm goes on */
-            fpvos_sched_advance(&tx, &frac, sc->period_q8);
-            sc->next_tx   = tx;
-            sc->next_frac = frac;
-            cm7_dsb();
-            return;
-        }
-        if (!fpvos_tx_duty_allow(&g_tx_duty, sc->burst_ticks, FPVOS_TX_DUTY_MAX_TICKS)) {
-            g_tx_duty_rejects++;
-            sc->late++;
-            fpvos_sched_advance(&tx, &frac, sc->period_q8);
-            sc->next_tx   = tx;
-            sc->next_frac = frac;
-            cm7_dsb();
-            return;
-        }
-        if (fpvos_sched_spi_patch_gain(spi_copy, scnt, g_tx_sol.rfic_tx_gain) == 0u) {
-            sc->enable = 0u;
-            mb->tx_rejects++;
-            tx_force_safe_off();
-            return;
-        }
-    }
-    if (!tx_n3_program(spi_copy, scnt, desc_copy, dcnt, live != 0u, sc->burst_ticks)) {
-        sc->enable = 0u;
-        mb->tx_rejects++;
-        tx_force_safe_off();
-        return;
-    }
-    if (live && !fpvos_l1c_tx_safety_check_ex(spi_copy, scnt, (const uint32_t *)0, dcnt,
-                                              sc->burst_ticks, g_tx_sol.rfic_tx_gain)) {
-        sc->enable = 0u;
-        mb->tx_rejects++;
-        tx_force_safe_off();
-        return;
-    }
-#else
+#if !defined(S2_BOARD_N3) /* the N3: tx_n3_program() */
+    fpvos_l1c_rfc_patch_fem_rx(desc_copy, dcnt, (uint8_t)g_fem_rx_b1);
     fpvos_l1c_rfc_patch_fem_rx_b2(desc_copy, dcnt, (uint8_t)g_fem_rx_b2);
+#endif
     if (live) {
         /* Strict stock calibration + SARADC thermal + duty-cycle + cold-switching + chain-match gate. */
         tx_cm = fpvos_sched_spi_tx_mask(spi_copy, scnt);
@@ -1288,6 +1215,9 @@ static void tx_poll_sched(volatile struct fpvos_l1c_mbox *mb, volatile struct fp
         uint8_t g0 = (tx_cm & 1u) ? g_tx_sol_ch[0].rfic_tx_gain : 0u;
         uint8_t g1 = (tx_cm & 2u) ? g_tx_sol_ch[1].rfic_tx_gain : 0u;
         if (fpvos_sched_spi_patch_gain_pair(spi_copy, scnt, g0, g1) < want_p ||
+#if defined(S2_BOARD_N3)
+            !tx_n3_program(spi_copy, scnt, desc_copy, dcnt, tx_cm, sc->burst_ticks) ||
+#endif
             !fpvos_l1c_tx_safety_check_pair(spi_copy, scnt, desc_copy, dcnt, sc->burst_ticks, g0, g1) ||
             !fpvos_sched_desc_tx_match(desc_copy, dcnt, TXDFE_LANE, tx_cm)) {
             sc->enable = 0u;
@@ -1295,6 +1225,13 @@ static void tx_poll_sched(volatile struct fpvos_l1c_mbox *mb, volatile struct fp
             tx_force_safe_off();
             return;
         }
+    }
+#if defined(S2_BOARD_N3)
+    else if (!tx_n3_program(spi_copy, scnt, desc_copy, dcnt, 0u, sc->burst_ticks)) {
+        sc->enable = 0u;
+        mb->tx_rejects++;
+        tx_force_safe_off();
+        return;
     }
 #endif
 

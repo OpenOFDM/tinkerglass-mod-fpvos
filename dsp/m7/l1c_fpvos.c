@@ -473,7 +473,14 @@ static uint32_t dispatch_cmd(uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2)
 
     case FPVOS_L1C_CMD_SET_ANT_SW: {
 #if defined(S2_BOARD_N3)
+#if RF_TX_BUILT
+        /* No antenna switches: only which of the two transmits, and with what power. */
+        if (!(a0 & 0x100u) || !(a1 & 0x08u) || (a1 & ~0x18u) != 0u || a2 != 0u) return FPVOS_L1C_BAD_CMD;
+        return tx_route_set(g_mbox.center_khz, (uint8_t)((a0 >> 12) & 0x0fu), (uint8_t)((a0 >> 16) & 0x0fu),
+                            (a1 & 0x10u) != 0u, (int8_t)((a0 >> 24) & 0xffu), &g_tx_tlm);
+#else
         return FPVOS_L1C_BAD_CMD;
+#endif
 #else
         if (g_tx_active) return FPVOS_L1C_TX_REJECTED;
         if (!(a0 & 0x100u)) {

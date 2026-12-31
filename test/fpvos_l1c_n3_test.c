@@ -59,9 +59,9 @@ static uint32_t *mock32(uint32_t addr)
     /* TXDFE (0x52080000..0x5209ffff) and TXBRP_TOP (0x520b0000..0x520b0fff): receiver setup must not touch these. */
     if ((addr >= 0x52080000u && addr <= 0x5209ffffu) ||
         (addr >= 0x520b0000u && addr <= 0x520b0fffu)) tx_window_touched = 1;
-    /* what belongs to TX lanes 1..3 */
-    if ((addr >= 0x52084000u && addr <= 0x5208cfffu) || (addr >= 0x480580a4u && addr <= 0x480580acu) ||
-        (addr >= 0x48059500u && addr <= 0x480597ffu)) tx_other_lane = 1;
+    /* what belongs to TX lanes 2 and 3 */
+    if ((addr >= 0x52088000u && addr <= 0x5208ffffu) || (addr >= 0x480580a8u && addr <= 0x480580acu) ||
+        (addr >= 0x48059600u && addr <= 0x480597ffu)) tx_other_lane = 1;
     /* TX DAC clock gates and the AFE_TX lanes */
     if ((addr >= 0x480580a0u && addr <= 0x480580acu) || (addr >= 0x48059400u && addr <= 0x480597ffu)) tx_dac_touched = 1;
     if (addr == 0x48058180u && *slot(0x48058100u) == 1u) *slot(addr) = 1u; /* the AFE PLL locks once enabled */
@@ -87,6 +87,8 @@ static uint32_t *mock32(uint32_t addr)
 #ifdef S2_BOARD_N3 /* the checked-in header is the Goggles 3's; these are contract.json's for the N3 */
 #undef TG_S2DSP_TX_LIVE
 #undef TG_S2DSP_FEM_5G_TX
+#undef TG_S2DSP_FEM_5G_TX_CH1
+#undef TG_S2DSP_FEM_5G_TX_BOTH
 #undef TG_S2DSP_TXDFE_5G_LANE
 #undef TG_S2DSP_TXDFE_5G_MMIO
 #undef TG_S2DSP_AFE_TX_5G_MMIO
@@ -96,6 +98,8 @@ static uint32_t *mock32(uint32_t addr)
 #define TG_S2DSP_TX_LIVE 0
 #endif
 #define TG_S2DSP_FEM_5G_TX 20
+#define TG_S2DSP_FEM_5G_TX_CH1 160
+#define TG_S2DSP_FEM_5G_TX_BOTH 180
 #define TG_S2DSP_TXDFE_5G_LANE 0
 #define TG_S2DSP_TXDFE_5G_MMIO 1376260096
 #define TG_S2DSP_AFE_TX_5G_MMIO 1208325120
@@ -472,7 +476,7 @@ static void test_n3_tx(void)
     for (uint32_t off = 0x10u; off <= 0x38u; off += 0x14u) CHECK(*slot(TXDFETOP_MMIO + off) == 0x0fffffffu);
     CHECK(*slot(TXDFE2_MMIO + 0x0500u) == 0xa5u && *slot(TXDFE2_MMIO + 0x2900u) == 0xa5u);
     CHECK(!tx_other_lane);
-    CHECK(*slot(0x500130d8u) == 3u && *slot(0x500130dcu) == 3u);
+    CHECK(*slot(0x500130d8u) == 7u && *slot(0x500130dcu) == 7u);
     CHECK(*slot(0x52081050u) == 1u && *slot(0x52083f00u + 63u * 4u) == fpvos_l1c_tx_ramp_tap(63u));
 
     const uint32_t spi[4] = { 0x0780u, 0x7c00u, 0x0780u, 0x1000u };
@@ -504,6 +508,7 @@ static void test_n3_tx(void)
 #define SHM_CMD  ((struct l1c_rfc_cmd_shm *)(uintptr_t)L1C_RFC_CMD_ADDR)
 #define SHM_TD   ((volatile uint32_t *)(uintptr_t)L1C_TXDFE_DESC_ADDR)
 #define DAC_REG  (AFE_TX2_MMIO + 0x04u)
+#define DAC1_REG 0x48059500u /* antenna 1's */
 #define TIMER(lin) (*slot(BB_TIMER_0_REG) = fpvos_sched_bb28(lin))
 
 /* The single burst as tx-cal --shots=1 --burst=1024 --tx-gain=0x00 stages it on an N3: its printed program, 5.6 MS/s. */
@@ -886,8 +891,8 @@ static void test_n3_heat(void)
                 tx_poll_oneshot(mb);
                 CHECK(SHM_CMD->status == 1u);
             }
-            if (!hot) cool = g_tx_sol.gain_idx;
-            CHECK(g_tx_sol.gain_idx == cool + 12u * hot && sent_gain(g_tx_sol.rfic_tx_gain));
+            if (!hot) cool = g_tx_sol_ch[0].gain_idx;
+            CHECK(g_tx_sol_ch[0].gain_idx == cool + 12u * hot && sent_gain(g_tx_sol_ch[0].rfic_tx_gain));
         }
     }
     }
@@ -949,7 +954,7 @@ static void test_n3_solver(void)
         const int32_t req = v ? 53 : 24;
         oneshot_reset(mb, 0x03u, 45);
         power(FPVOS_TX_REGION_FCC, req);
-        const uint32_t code = g_tx_sol.rfic_tx_gain;
+        const uint32_t code = g_tx_sol_ch[0].rfic_tx_gain;
         CHECK(v ? code > 0x41u : code == 0x15u);
         arm(1u);
         tx_poll_oneshot(mb);
@@ -973,6 +978,87 @@ static void test_n3_solver(void)
         tx_poll_sched(mb, &g_no_hop);
         CHECK(SCHED_SHM->fires == 0u && !g_tx_active && SCHED_SHM->enable == 0u);
     }
+    munmap(shm, 0x1000u);
+}
+#endif
+
+#ifdef N3_TX_LIVE
+/* join's program for both antennas, and the L1C's choice of ANT0, ANT1 or both out of it: only the chosen one's DAC, chain, lane and
+ * pins, at its own solved gain, and all of it off again at once. */
+static void test_n3_antennas(void)
+{
+    static const uint32_t spi[24] = { 0x0780u, 0x7c00u, 0x2000u, 0x2800u, 0x1700u, 0x160fu, 0x1007u, 0x166bu, 0x3f00u, 0x3e0fu,
+                                      0x3807u, 0x3e6bu, 0x0780u, 0x7c00u, 0x1000u, 0x160fu, 0x3800u, 0x3e0fu, 0x2001u, 0x217du,
+                                      0x217cu, 0x2801u, 0x297du, 0x297cu };
+    static const uint32_t desc[19] = { 0x383c0028u, 0x27u, 1u, 1u, 1u, 1u, 0x92500000u, 0x29b40001u, 0x38b00001u, 0x30310a8cu,
+                                       0x38b0cf8bu, 0x303001eau, 0x9250000cu, 0x360u, 0x294b0001u, 0xau, 0x10000000u, 1u, 1u };
+    static const uint32_t pins[4] = { 0u, 0x14u, 0xa0u, 0xb4u };
+    static struct fpvos_l1c_mbox box;
+    static struct fpvos_l1c_tx_tlm t;
+    volatile struct fpvos_l1c_mbox *mb = &box;
+    struct fpvos_sched *sc = SCHED_SHM;
+    void *shm = mmap((void *)(uintptr_t)0x733f8000u, 0x1000u, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    CHECK(shm == (void *)(uintptr_t)0x733f8000u);
+    uint32_t *buf = mmap((void *)(uintptr_t)0x73100000u, 0x3c000u, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0); /* the replies' samples */
+    CHECK(buf == (void *)(uintptr_t)0x73100000u);
+    if (shm != (void *)(uintptr_t)0x733f8000u || buf != (void *)(uintptr_t)0x73100000u) return;
+
+    /* cm: what is chosen; bad 1: antenna 1's power was not solved, 2: the pins of another choice, 3: too hot */
+    for (uint32_t v = 0u; v < 12u; v++) {
+        const uint32_t cm = 1u + v % 3u, bad = v / 3u;
+        sched_start(mb, FPVOS_SCHED_F_LIVE | FPVOS_SCHED_F_WAIT);
+        for (uint32_t i = 0u; i < 24u; i++) SHM_CMD->spi_words[i] = spi[i];
+        for (uint32_t i = 0u; i < 19u; i++) SHM_CMD->desc_words[i] = desc[i];
+        SHM_CMD->spi_cnt = 24u;
+        SHM_CMD->desc_cnt = 19u;
+        CHECK(tx_route_set(5800000u, (uint8_t)cm, 1u, 1, 24, &t) == FPVOS_L1C_BAD_ARG); /* there is no ANT2 to switch to */
+        CHECK(tx_route_set(5800000u, (uint8_t)cm, 0u, 1, 24, &t) == FPVOS_L1C_OK && (g_tx_pwr_solved & cm) == cm);
+        const uint32_t rx = g_fem_rx_b1;
+        if (bad == 1u) g_tx_pwr_solved &= ~cm;
+        if (bad == 2u) for (uint32_t i = 0u; i < 19u; i++) if (desc[i] == 0x29b40001u) SHM_CMD->desc_words[i] = 0x29b70001u;
+        if (bad == 3u) {
+            temps(45, 91, 500); /* only antenna 1's amplifier: stops either */
+            for (uint32_t ms = 0u; ms < 100u; ms++) {
+                sc->heartbeat++;
+                tx_on_1khz_tick(mb, &t);
+            }
+        }
+        tx_dac_touched = 0;
+        tx_poll_sched(mb, &g_no_hop);
+        if (bad == 2u) { /* the choice writes the pins itself, so the wrong ones never go out */
+            CHECK(sc->fires == 1u);
+        } else if (bad) {
+            CHECK(sc->fires == 0u && !g_tx_active && *slot(DAC_REG) == 0u && *slot(DAC1_REG) == 0u && *slot(BANK1_REG) == rx);
+            continue;
+        }
+        CHECK(sc->fires == 1u && g_tx_active == 1u && !tx_other_lane);
+        CHECK(*slot(DAC_REG) == (cm & 1u) && *slot(DAC1_REG) == cm >> 1);
+        uint32_t got = 0u, npins = 0u, nrx = 0u, first = 0u;
+        for (uint32_t i = 0u; i < 24u; i++) {
+            const uint32_t w = *slot(MDM_SEQ0_SPI + 4u * i);
+            if (w == 0x1007u) got |= 1u;
+            if (w == 0x3807u) got |= 2u;
+            if (w >> 8 == 0x17u && (cm & 1u)) CHECK((w & 0xffu) == g_tx_sol_ch[0].rfic_tx_gain);
+            if (w >> 8 == 0x3fu && (cm & 2u)) CHECK((w & 0xffu) == g_tx_sol_ch[1].rfic_tx_gain);
+        }
+        for (uint32_t r = 0u; r < n_regs; r++) { /* the pins, wherever the sequencer's program is */
+            if (regs[r].val == (0x29000001u | pins[cm] << 16)) npins++;
+            if (regs[r].val == (0x29000001u | rx << 16)) nrx++;
+            for (uint32_t o = 1u; o <= 3u; o++) if (o != cm && regs[r].val == (0x29000001u | pins[o] << 16)) first++;
+        }
+        CHECK(got == cm && npins == 1u && nrx >= 1u && first == 0u);
+        /* both at once: antenna 1 a little later than antenna 0, so that they do not cancel; alone: not shifted */
+        const uint32_t at1 = g_txdfe_cfg_ring[1][0][33] & 0x3ffffu, at0 = SHM_TD[33] & 0x3ffffu;
+        if (cm & 2u) CHECK(cm == 3u ? at1 > at0 && at1 <= at0 + 8u : at1 == at0);
+        tx_force_safe_off();
+        CHECK(*slot(DAC_REG) == 0u && *slot(DAC1_REG) == 0u && *slot(BANK1_REG) == rx);
+        CHECK(last(1u, 0u, 0x10u) == 0 && last(1u, 0u, 0x38u) == 0);
+        g_tx_active = 0u;
+    }
+    CHECK(tx_route_set(5800000u, 0u, 0u, 0, 0, &t) == FPVOS_L1C_OK);
+    munmap(buf, 0x3c000u);
     munmap(shm, 0x1000u);
 }
 #endif
@@ -1021,6 +1107,7 @@ int main(void)
     test_n3_watchdog();
     test_n3_heat();
     test_n3_solver();
+    test_n3_antennas();
     test_tx_gain_limit();
 #endif
 #else

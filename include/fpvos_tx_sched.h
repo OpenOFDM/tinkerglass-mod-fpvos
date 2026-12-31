@@ -329,8 +329,11 @@ static inline int fpvos_sched_desc_safe(const uint32_t *desc, uint32_t n, uint32
     return pa_on == 0u && txdfe_on == 0u;
 }
 
+/* The amplifier pins for the chains `cm` that transmit: 1 the first, 2 the second, 3 both (gen/tg_fpvos_contract.h) */
+#define FPVOS_FEM_5G_TX_OF(cm)   ((cm) == 3u ? TG_S2DSP_FEM_5G_TX_BOTH : (cm) == 2u ? TG_S2DSP_FEM_5G_TX_CH1 : TG_S2DSP_FEM_5G_TX)
+
 /* The N3's own rule for a live program, besides fpvos_sched_spi_safe(): its amplifier pins (GPIO bank 1) may only go from
- * receive to the one transmit pattern and back, and stay there no longer than the burst; no other pin, no MIPI front end, no
+ * receive to the transmit pattern of its chains and back, and stay there no longer than the burst; no other pin, no MIPI front end, no
  * other lane, chip or chain. The FIFO is played whole and in order: TX on before the pins, TX off before they go back, with
  * a wait of at least FPVOS_SCHED_SPI_WORD_TICKS a word in between for the SPI words to land, so the amplifiers do not switch
  * under a transmitting chip. No gate word after TX off. One end mark, after all of it, and only waits behind it: the
@@ -352,12 +355,13 @@ static inline uint32_t fpvos_txdfe_play_ticks(uint32_t d1, uint32_t d12) {
     return (((d1 >> 14) & 0x3ffu) + 1u) * (8151u * 65536u / (d12 >> 13));
 }
 
-static inline int fpvos_sched_n3_safe(const uint32_t *spi, uint32_t sc, const uint32_t *desc, uint32_t dc, uint32_t lane,
-                                      uint32_t port, uint32_t fem_tx, uint32_t fem_rx, uint32_t burst) {
+/* cm: the chains that may transmit, bit 0 on `lane`, bit 1 on the next; fem_tx: the pins for just these. */
+static inline int fpvos_sched_n3_safe_cm(const uint32_t *spi, uint32_t sc, const uint32_t *desc, uint32_t dc, uint32_t lane, uint32_t cm,
+                                         uint32_t port, uint32_t fem_tx, uint32_t fem_rx, uint32_t burst) {
     uint32_t on = 0u, restored = 0u, n_spi = 0u, fifo = 0u, ticks = 0u, ended = 0u, need = 0u, settle = 0u;
-    if (burst > FPVOS_SCHED_N3_BURST_MAX) return 0;
+    if (burst > FPVOS_SCHED_N3_BURST_MAX || cm == 0u || cm > 3u) return 0;
     for (uint32_t i = 0u; i < sc; i++) {
-        if (spi[i] > 0xffffu || spi[i] == 0x3807u) return 0;
+        if (spi[i] > 0xffffu || (spi[i] == 0x1007u && !(cm & 1u)) || (spi[i] == 0x3807u && !(cm & 2u))) return 0;
     }
     for (uint32_t i = 0u; i < dc; i++) {
         uint32_t w = desc[i], hi = w & 0xffff0000u;
@@ -387,12 +391,17 @@ static inline int fpvos_sched_n3_safe(const uint32_t *spi, uint32_t sc, const ui
         } else {
             uint32_t op = hi & ~(0xfu << 18);
             if (!on || n_spi != 1u || (op != 0x38800000u && op != 0x30010000u && op != 0x30000000u)) return 0;
-            if (((w >> 18) & 0xfu) != (1u << lane)) return 0;
+            if (((w >> 18) & 0xfu) != (cm << lane)) return 0;
             ticks += w & 0xffffu;
         }
         if (ticks > burst + FPVOS_SCHED_N3_ON_EXTRA || settle > FPVOS_SCHED_N3_SETTLE_MAX) return 0;
     }
     return ended && restored && !on && n_spi == 2u && fifo == sc;
+}
+
+static inline int fpvos_sched_n3_safe(const uint32_t *spi, uint32_t sc, const uint32_t *desc, uint32_t dc, uint32_t lane,
+                                      uint32_t port, uint32_t fem_tx, uint32_t fem_rx, uint32_t burst) {
+    return fpvos_sched_n3_safe_cm(spi, sc, desc, dc, lane, 1u, port, fem_tx, fem_rx, burst);
 }
 
 /* A program for a dry run: waits and an SPI bank select only. */

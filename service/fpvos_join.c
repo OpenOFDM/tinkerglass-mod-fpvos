@@ -2979,18 +2979,18 @@ int cmd_join(int argc, char **argv) {
         else if (!strcmp(argv[i], "--no-tx-cal")) do_tx_cal = 0;
         else if (!strncmp(argv[i], "--tx-ant=", 9)) {
             const char *ta = argv[i] + 9;
-            if (!TG_S2DSP_BOARD_N3 && !strcmp(ta, "auto")) {
+            if (!strcmp(ta, "auto")) {
                 tx_div_mode = FPVOS_ANT_TX_AUTO;
                 tx_ant_set = 2;
-            } else if (!TG_S2DSP_BOARD_N3 && !strcmp(ta, "auto1t")) {
+            } else if (!strcmp(ta, "auto1t")) {
                 tx_div_mode = FPVOS_ANT_TX_AUTO_1T;
                 tx_ant_set = 2;
-            } else if (!TG_S2DSP_BOARD_N3 && !strcmp(ta, "auto2t")) {
+            } else if (!strcmp(ta, "auto2t")) {
                 tx_div_mode = FPVOS_ANT_TX_AUTO_2T;
                 tx_ant_set = 2;
             } else if (join_parse_tx_ant(ta, &tx_cm, &tx_ant_b2_mask, &tx_ant_b2_val) != 0 ||
-                       (TG_S2DSP_BOARD_N3 && (tx_cm != 1u || tx_ant_b2_val != 0u))) {
-                fprintf(stderr, "join: invalid --tx-ant=%s (G3: auto|auto1t|auto2t|0|1|2|3|0+1|2+3|2+1|0+3; N3: 0)\n", ta);
+                       (TG_S2DSP_BOARD_N3 && tx_ant_b2_val != 0u)) {
+                fprintf(stderr, "join: invalid --tx-ant=%s (G3: auto|auto1t|auto2t|0|1|2|3|0+1|2+3|2+1|0+3; N3, antennas 0 and 1 only: auto|auto1t|auto2t|0|1|0+1)\n", ta);
                 ok = 0;
             } else {
                 tx_div_mode = FPVOS_ANT_TX_FIXED;
@@ -3122,7 +3122,7 @@ int cmd_join(int argc, char **argv) {
         fe.rx_off = 2u;
     }
     if (rx_b2_auto > 0 || tx_route_en) {
-        uint8_t init_tx_b2 = fe.fem_bank2_en ? (fe.fem_bank2_tx & 3u) : 3u;
+        uint8_t init_tx_b2 = fpvos_join_tx_b2(&fe, TG_S2DSP_BOARD_N3);
         c->ant_mode_en  = 1u;
         c->ant_mode_cfg = (uint8_t)((rx_b2_auto > 0 ? 1u : 0u)
                         | ((tx_div_mode & 3u) << 1)
@@ -3131,10 +3131,25 @@ int cmd_join(int argc, char **argv) {
                         | (tx_route_en ? 0x80u : 0u));
     }
 #else
-    (void)tx_ant_set;
+    /* Antennas 0 and 1 have a transmitter each and no switches. To choose between them both must be received. */
+    if (tx_ant_set == 0 && live) {
+        tx_div_mode = FPVOS_ANT_TX_AUTO;
+        tx_ant_set = 2;
+    }
+    if (tx_ant_set == 2 && (comb_ants < 2 || ant > 1u)) {
+        tx_div_mode = FPVOS_ANT_TX_FIXED;
+        tx_ant_set = 0;
+    }
+    if (tx_ant_set == 2) tx_cm = (tx_div_mode == FPVOS_ANT_TX_AUTO_2T) ? 3u : 1u;
+    tx_route_en = (live && (tx_div_mode != FPVOS_ANT_TX_FIXED || tx_cm == 3u)) ? 1u : 0u;
+    tpl_cm = tx_route_en ? 3u : tx_cm;
+    fe.fem_bank1_tx = FPVOS_FEM_5G_TX_OF(tpl_cm);
+    if (tx_route_en) {
+        fe.rx_off = 2u; /* either receiver may be the one beside the transmitter */
+        c->ant_mode_en  = 1u;
+        c->ant_mode_cfg = (uint8_t)(((tx_div_mode & 3u) << 1) | ((tx_cm & 3u) << 3) | 0x80u);
+    }
     (void)tx_ant_b2_mask;
-    (void)tx_ant_b2_val;
-    (void)tx_div_mode;
     (void)rx_b2_auto;
 #endif
     const int muted = fpvos_join_reply_muted(&fe, ant, TG_S2DSP_BOARD_N3);
@@ -3206,7 +3221,7 @@ int cmd_join(int argc, char **argv) {
     int loaded = 0;
     pthread_t rx_thr, au_thr;
     int rx_thr_ok = 0, au_thr_ok = 0;
-    uint8_t init_tx_b2 = fe.fem_bank2_en ? (fe.fem_bank2_tx & 3u) : 3u;
+    uint8_t init_tx_b2 = fpvos_join_tx_b2(&fe, TG_S2DSP_BOARD_N3);
     uint8_t primary_tx_ant = (tx_cm == 2u)
                            ? (uint8_t)(1u + ((init_tx_b2 & 0x02u) ? 2u : 0u))
                            : (uint8_t)((init_tx_b2 & 0x01u) ? 2u : 0u);
