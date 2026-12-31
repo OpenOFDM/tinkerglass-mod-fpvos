@@ -1969,6 +1969,12 @@ void fpvos_rx_flush(fpvos_rx *rx) {
     hand_out(rx);
 }
 
+void fpvos_rx_flush_video(fpvos_rx *rx) {
+    if (!rx) return;
+    if (rx->vstream_ok) ar8030_stream_reset(&rx->vstream);
+    fpvos_order_init(&rx->order);
+}
+
 size_t fpvos_rx_order_notes(const fpvos_rx *rx, uint32_t *said, char *out, size_t size) {
     const fpvos_order *o = &rx->order;
     size_t len = 0u;

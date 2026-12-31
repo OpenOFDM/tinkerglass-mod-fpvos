@@ -214,8 +214,46 @@ static void handle_strip(ar8030_video_stream *s, const uint8_t *rec, const uint8
     s->on_strip(&st, pay, len, s->ctx);
 }
 
+/* Capture timestamp monotonic check (ported from kestrel-gnd Ar8030Link::stale_picture):
+ * drops replayed pictures from the air unit's encoder ring whose capture stamp is not newer
+ * than the newest seen, while adopting a restarted clock after AR8030_STALE_ADOPT forward pictures. */
+static int stale_picture(ar8030_video_stream *s, uint32_t cap32) {
+    if (!s->live_cap_ok || (int32_t)(cap32 - s->live_cap) > 0) {
+        s->live_cap = cap32;
+        s->live_cap_ok = 1u;
+        s->stale_run = 0u;
+        return 0;
+    }
+    const int32_t step = (int32_t)(cap32 - s->stale_prev);
+    s->stale_run = (s->stale_run > 0u && step > 0 && step < 1000000) ? (uint8_t)(s->stale_run + 1u) : 1u;
+    s->stale_prev = cap32;
+    if (s->stale_run >= AR8030_STALE_ADOPT) {
+        s->live_cap = cap32;
+        s->stale_run = 0u;
+        return 0;
+    }
+    s->stale_pics++;
+    return 1;
+}
+
 static void handle_record(ar8030_video_stream *s, const uint8_t *rec) {
     s->records++;
+    const int32_t counter = (int32_t)((uint32_t)rec[12] | ((uint32_t)rec[13] << 8));
+    if (rec[AR8030_REC_TAG] == 'K' && (rec[AR8030_REC_FEATURES] & AR8030_FEATURE_TIMES)) {
+        uint64_t cap64 = 0u;
+        for (int i = 7; i >= 0; i--) cap64 = (cap64 << 8) | rec[AR8030_REC_PTS + (unsigned)i];
+        if (cap64) {
+            if (s->hdr_seq != counter) {
+                s->hdr_seq = counter;
+                s->hdr_stale = (uint8_t)stale_picture(s, (uint32_t)cap64);
+            }
+            if (s->hdr_stale) return;
+        } else {
+            s->hdr_stale = 0u;
+        }
+    } else {
+        s->hdr_stale = 0u;
+    }
     if (!track_picture(s, rec)) return;
     take_times(s, rec);
     s->mode = (ar8030_picture_mode){ le16(rec + AR8030_REC_WIDTH), le16(rec + AR8030_REC_HEIGHT), rec[AR8030_REC_FPS] };
@@ -257,6 +295,7 @@ int ar8030_stream_init(ar8030_video_stream *s, ar8030_au_cb on_au,
     s->on_damage = on_damage;
     s->ctx = ctx;
     s->pic_counter = -1;
+    s->hdr_seq = -1;
     return 0;
 }
 
@@ -273,6 +312,10 @@ void ar8030_stream_reset(ar8030_video_stream *s) {
     s->au_len = 0u;
     s->scan_from = 0u;
     s->pic_counter = -1;
+    s->hdr_seq = -1;
+    s->live_cap_ok = 0u;
+    s->hdr_stale = 0u;
+    s->stale_run = 0u;
     s->slice_mask = 0u;
     s->slices_n = 0u;
     s->use_records = 0u;

@@ -223,6 +223,11 @@ struct fpvos_video_out {
     atomic_uint early;    /* skipped before the display got them */
     atomic_int have_dropped; /* the kernel counts too; its count when we began: */
     atomic_uint dropped;
+    /* per-second display pacing diagnostics (under mu) */
+    uint64_t pace_vsync_prev;
+    uint64_t pace_vsync_sum;
+    uint32_t pace_vsync_n, pace_vsync_min, pace_vsync_max;
+    uint32_t pace_pushed0, pace_skipped0, pace_early0;
 };
 
 static uint64_t mono_us(void) {
@@ -548,6 +553,17 @@ static void *return_worker(void *arg) {
  * (When the display gives a picture back says nothing: skipped ones come back as well, and in no fixed order.) */
 static void note_refresh(fpvos_video_out *v, uint64_t now) {
     fpvos_hz_add(&v->screen_hz, (double)now, (double)now);
+    if (v->pace_vsync_prev && now > v->pace_vsync_prev) {
+        const uint64_t dt = now - v->pace_vsync_prev;
+        if (dt < 500000u) {
+            const uint32_t dt32 = (uint32_t)dt;
+            if (!v->pace_vsync_n || dt32 < v->pace_vsync_min) v->pace_vsync_min = dt32;
+            if (dt32 > v->pace_vsync_max) v->pace_vsync_max = dt32;
+            v->pace_vsync_sum += dt32;
+            v->pace_vsync_n++;
+        }
+    }
+    v->pace_vsync_prev = now;
     const uint32_t n = v->ready_n;
     v->ready_n = 0u;
     if (n == 0u) return;
@@ -1669,6 +1685,33 @@ void fpvos_video_stats(const fpvos_video_out *v, uint32_t *decoded,
     if (skipped) *skipped = atomic_load(&v->skipped) + atomic_load(&v->early); /* too few: a picture ready just before a refresh misses it as well */
     if (skipped && v->have_dropped && kernel_dropped(&dropped)) *skipped = dropped - atomic_load(&v->dropped) + atomic_load(&v->early);
     if (errors) *errors = atomic_load(&v->errors);
+}
+
+void fpvos_video_pacing_take(fpvos_video_out *v, fpvos_video_pacing *out) {
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    if (!v) return;
+    uint32_t pushed = 0u, skipped = 0u;
+    fpvos_video_stats(v, NULL, &pushed, &skipped, NULL);
+    const uint32_t early = atomic_load(&v->early);
+    pthread_mutex_lock(&v->mu);
+    out->pushed = pushed - v->pace_pushed0;
+    out->skipped = skipped - v->pace_skipped0;
+    out->early = early - v->pace_early0;
+    v->pace_pushed0 = pushed;
+    v->pace_skipped0 = skipped;
+    v->pace_early0 = early;
+    out->vsyncs = v->pace_vsync_n;
+    if (v->pace_vsync_n) {
+        out->vsync_min_us = v->pace_vsync_min;
+        out->vsync_avg_us = (uint32_t)(v->pace_vsync_sum / v->pace_vsync_n);
+        out->vsync_max_us = v->pace_vsync_max;
+    }
+    v->pace_vsync_n = 0u;
+    v->pace_vsync_sum = 0u;
+    v->pace_vsync_min = 0u;
+    v->pace_vsync_max = 0u;
+    pthread_mutex_unlock(&v->mu);
 }
 
 int fpvos_video_timing(fpvos_video_out *v, uint64_t *pts_us, uint32_t *decoder_us, uint32_t *panel_us) {
