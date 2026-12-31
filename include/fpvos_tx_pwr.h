@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * fpvos_tx_pwr.h — Stock-faithful Sparrow2 Band 3/4/5 TX power-limit, unit-calibration,
- *                  live SCP thermal protection, Band 4 TX resonator/LPF, TXDFE IQMC/DC
+ *                  live SARADC thermal protection, Band 4 TX resonator/LPF, TXDFE IQMC/DC
  *                  calibration, and sliding-window duty-cycle helpers.
  *
  * Pure freestanding C (no libc, no floating-point, no 64-bit division) shared between
@@ -38,15 +38,6 @@
 #else
 #define FPVOS_TX_AMT_TABLE_ADDR   0x73005000u
 #endif
-#ifdef TG_S2DSP_SCP_TEMP_PA0_ADDR
-#define FPVOS_TX_SCP_TEMP_PA0     ((uint32_t)TG_S2DSP_SCP_TEMP_PA0_ADDR)
-#define FPVOS_TX_SCP_TEMP_PA1     ((uint32_t)TG_S2DSP_SCP_TEMP_PA1_ADDR)
-#define FPVOS_TX_SCP_TEMP_DIE     ((uint32_t)TG_S2DSP_SCP_TEMP_DIE_ADDR)
-#else
-#define FPVOS_TX_SCP_TEMP_PA0     0x61000540u
-#define FPVOS_TX_SCP_TEMP_PA1     0x61000544u
-#define FPVOS_TX_SCP_TEMP_DIE     0x61000714u
-#endif
 
 #define FPVOS_TX_PWR_HDR_OFF      0x0160u /* SDRH + table header bytes in pwr.bin before block 0 */
 #define FPVOS_TX_PWR_BLOCK_BYTES  8192u   /* 1 active regulatory region block */
@@ -80,7 +71,7 @@
 #define FPVOS_TX_REJ_BAD_FREQ      (1u << 2) /* freq outside Band 3/4/5 (5470..5924 MHz) */
 #define FPVOS_TX_REJ_FORBIDDEN_CH  (1u << 3) /* pwr.bin sentinel 0x9c (-50 dBm) lockout */
 #define FPVOS_TX_REJ_AMT_UNCAL     (1u << 4) /* amt.bin bit 7 factory-cal flag missing */
-#define FPVOS_TX_REJ_THERMAL_TRIP  (1u << 5) /* SCP PA/die temp invalid or >= cutoff */
+#define FPVOS_TX_REJ_THERMAL_TRIP  (1u << 5) /* SARADC PA/die temp invalid or >= cutoff */
 #define FPVOS_TX_REJ_DUTY_LIMIT    (1u << 6) /* sliding-window TX duty-cycle guard active */
 #define FPVOS_TX_REJ_NOT_SOLVED    (1u << 7) /* TX power solver not yet run for channel */
 
@@ -113,9 +104,9 @@
 #define FPVOS_TX_CAL_DC_EN        (1u << 1)
 
 struct fpvos_tx_temps {
-    int16_t pa_ch0_c;    /* 0x61000540: RFIC1/FEM ch0 thermistor (deg C) */
-    int16_t pa_ch1_c;    /* 0x61000544: RFIC1/FEM ch1 thermistor (deg C) */
-    int16_t soc_die_d10; /* 0x61000714: Sparrow2 SoC TSEN (0.1 deg C) */
+    int16_t pa_ch0_c;    /* SARADC ch5 (AP -> FPVOS_L1C_TEMP_GLOBAL): RFIC1/FEM ch0 thermistor (deg C) */
+    int16_t pa_ch1_c;    /* SARADC ch4 (AP -> FPVOS_L1C_TEMP_GLOBAL): RFIC1/FEM ch1 thermistor (deg C) */
+    int16_t soc_die_d10; /* SARADC TSEN ch12..16 avg (AP -> FPVOS_L1C_TEMP_GLOBAL): SoC die (0.1 deg C) */
     uint8_t valid;       /* 1 if all 3 sensors are in plausible physical range */
     uint8_t throttle;    /* 1 if approaching thermal limit (-6.0 dB auto-backoff) */
     uint8_t cutoff;      /* 1 if over-temperature or invalid sensor hard lockout */
@@ -394,7 +385,7 @@ static inline void fpvos_tx_pwr_solve(const struct fpvos_tx_pwr_query *q,
     out->band = band;
     fpvos_tx_resonator_lookup(q->freq_khz, &out->res_reg45, &out->res_reg41, &out->res_b9b2_45);
 
-    /* 3. Live SCP thermal sensors & hard cutoff. */
+    /* 3. Live SARADC thermal sensors & hard cutoff. */
     if (!temps || temps->cutoff) {
         rej |= FPVOS_TX_REJ_THERMAL_TRIP;
     }
@@ -484,7 +475,7 @@ static inline void fpvos_tx_pwr_solve(const struct fpvos_tx_pwr_query *q,
     out->reject_mask    = rej;
 }
 
-/* Map 2-letter ISO country code (e.g. from live cp_nvram.bin +0x51 or system props) to pwr.bin block.
+/* Map 2-letter ISO country code (e.g. from live cp_nvram.bin +0x52 or system props) to pwr.bin block.
  * Only explicit FCC jurisdictions select block 0; everything else safely defaults to CE block 1 (+12.5 dBm). */
 static inline uint32_t fpvos_tx_region_from_cc(const char *cc) {
     if (!cc || !cc[0] || !cc[1]) return FPVOS_TX_REGION_CE;

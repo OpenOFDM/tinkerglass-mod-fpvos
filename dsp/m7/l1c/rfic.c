@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * rfic.c — Cold-boot AFE 247 MHz PLL + 4x RX ADC + AFE_TX2 gate + 780 MHz DSP PLL,
+ * rfic.c — Cold-boot AFE 247 MHz PLL + 4x RX ADC + AFE_TX2 gate + 819 MHz DSP PLL,
  * dual-port RFIC0/RFIC1 Band 4 (5470..5970 MHz) RX + TX-ready bring-up, per-port RC cal,
  * amt.bin flatness trims, independent 4-antenna gain control, and analog DCOC calibration.
  */
@@ -398,7 +398,7 @@ static int rfic_init_afe_clocks(void)
         rfic_delay_us(1u);
     }
 
-    /* PMU 780 MHz DSP / modem / RXDFE / TXDFE PLL & clock mux bring-up. */
+    /* PMU 819 MHz DSP (63 * 26 MHz / 2) / modem / RXDFE / TXDFE PLL & clock mux bring-up. */
     S2_REG32(0x40004008u) = 0x00736867u;
     S2_REG32(0x40004114u) = 0x0f000100u;
     rfic_delay_us(10u);
@@ -418,7 +418,8 @@ static int rfic_init_afe_clocks(void)
     S2_REG32(0x40004118u) = 0x00ff0000u;
     S2_REG32(0x40004008u) = 0u;
 
-    /* Enable RXDFE/modem subsystem clocks. */
+    /* Unlock MDM_CRG_RST (0x50013008) and enable RXDFE/modem subsystem clocks. */
+    S2_REG32(0x50013008u) = 0x00736867u;
     S2_REG32(0x50013160u) = 0x00f00000u;
     if ((S2_REG32(0x50013014u) & 0x40u) == 0u) {
         S2_REG32(0x5001300cu) = 0x40u;

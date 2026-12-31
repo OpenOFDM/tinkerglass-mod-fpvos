@@ -6,10 +6,10 @@
  *   - MDM_SEQ0 (0x52000800, RAM 0x5200d000, SPI 0x5200d800) timed burst trigger on BB_TIMER_0
  *   - Autonomous fpvos_sched (0x733f8500) + one-shot L1C_RFC_CMD (0x733f8200) execution
  *   - Stock-faithful hardware safety gates:
- *       1. Validated pwr.bin + rf_nvram.bin + amt.bin + live SCP thermal solver (fpvos_tx_pwr.h)
+ *       1. Validated pwr.bin + rf_nvram.bin + amt.bin + live SARADC thermal solver (fpvos_tx_pwr.h)
  *       2. L1C-authoritative RFIC gain & TXDFE digital scale patching + SPI/RFC cold-switching checks
  *       3. Hard burst cap <= 2.000 ms + 100 ms sliding-window duty-cycle guard (<= 50%)
- *       4. 10 Hz live SCP thermal monitor (-6 dB throttle @ 80/90 C, hard cutoff @ 85/95 C,
+ *       4. 10 Hz live SARADC thermal monitor (-6 dB throttle @ 80/90 C, hard cutoff @ 85/95 C,
  *          replies go on by themselves once it is below 80/90 C again)
  *       5. Unconditional both-chain TX-off & PA-OFF + 200 ms host heartbeat watchdog
  *       6. Zero-emission internal RFIC1 TX->RX loopback for TX IQMC & LO-leakage calibration
@@ -86,7 +86,7 @@ static uint32_t g_tx_fault; /* N3: the amplifiers' pins did not come back. Nothi
 #endif
 static uint32_t g_tx_inited;
 
-/* Stock-faithful TX power, live SCP thermal, duty-cycle, and TXDFE IQMC/DC state (.bss). */
+/* Stock-faithful TX power, live SARADC thermal, duty-cycle, and TXDFE IQMC/DC state (.bss). */
 static struct fpvos_tx_pwr_solution g_tx_sol_ch[2];  /* [0]=Ch0 (ANT0/2), [1]=Ch1 (ANT1/3) */
 #define g_tx_sol                   (g_tx_sol_ch[0])
 static struct fpvos_tx_cal         g_tx_cal[2];      /* [0]=lane 2 (Ch0), [1]=lane 3 (Ch1) */
@@ -467,6 +467,7 @@ static uint32_t txdfe2_init(void)
 
     uint32_t rst_mask = 1u;
     for (uint32_t ch = 0u; ch < TXDFE_NUM_CH; ch++) rst_mask |= (1u << (TXDFE_LANE + ch + 1u));
+    S2_REG32(MDM_RST_BASE + 0x0008u) = 0x00736867u;
 #if !defined(S2_BOARD_N3)
     /* Enable TXDFE sample clock divider & global clocks/resets (stock 0x71030bbc / 0x73018a30). */
     S2_REG32(MDM_RST_BASE + 0x0164u) = 0x000f0000u;
@@ -1252,7 +1253,7 @@ static void tx_poll_sched(volatile struct fpvos_l1c_mbox *mb, volatile struct fp
 #else
     fpvos_l1c_rfc_patch_fem_rx_b2(desc_copy, dcnt, (uint8_t)g_fem_rx_b2);
     if (live) {
-        /* Strict stock calibration + SCP thermal + duty-cycle + cold-switching + chain-match gate. */
+        /* Strict stock calibration + SARADC thermal + duty-cycle + cold-switching + chain-match gate. */
         tx_cm = fpvos_sched_spi_tx_mask(spi_copy, scnt);
         uint32_t want_p = ((tx_cm & 1u) ? 1u : 0u) + ((tx_cm & 2u) ? 1u : 0u);
         uint32_t rej_any = 0u;

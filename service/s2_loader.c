@@ -97,7 +97,10 @@ static const struct { const char *part, *file; } k_stage[] = {
 
 static int read_pwr_region_slice(uint32_t region_blk, uint8_t out[FPVOS_TX_PWR_BLOCK_BYTES]) {
     if (region_blk > FPVOS_TX_REGION_MAX) return -1;
-    int f = open(FW_DIR "pwr.bin", O_RDONLY | O_CLOEXEC);
+    /* Prefer the pinned personality set's pwr.bin (e.g. za530_pro/pwr.bin) over top-level
+     * FW_DIR/pwr.bin, which dji_sdrs_agent hard-links to whichever aircraft was last paired. */
+    int f = open(SET_DIR "pwr.bin", O_RDONLY | O_CLOEXEC);
+    if (f < 0) f = open(FW_DIR "pwr.bin", O_RDONLY | O_CLOEXEC);
     if (f < 0) return -1;
     uint8_t hdr[4] = { 0 };
     if (pread(f, hdr, 4u, 0) != 4 || memcmp(hdr, "SDRH", 4u) != 0) {
@@ -115,6 +118,23 @@ static int read_pwr_region_slice(uint32_t region_blk, uint8_t out[FPVOS_TX_PWR_B
     return 0;
 }
 
+/* Read two-letter ISO country code from a cp_nvram.bin SDRH container (+0x52..+0x53). */
+static int read_cp_nvram_cc(const char *path, char cc[4]) {
+    int f = open(path, O_RDONLY | O_CLOEXEC);
+    if (f < 0) return 0;
+    uint8_t hdr[4] = { 0 }, raw[2] = { 0 };
+    int ok = pread(f, hdr, 4u, 0) == 4 && memcmp(hdr, "SDRH", 4u) == 0 &&
+             pread(f, raw, 2u, 0x52) == 2 &&
+             ((raw[0] >= 'A' && raw[0] <= 'Z') || (raw[0] >= 'a' && raw[0] <= 'z')) &&
+             ((raw[1] >= 'A' && raw[1] <= 'Z') || (raw[1] >= 'a' && raw[1] <= 'z'));
+    close(f);
+    if (ok) {
+        cc[0] = (char)raw[0];
+        cc[1] = (char)raw[1];
+    }
+    return ok;
+}
+
 /* The "FCC power" setting (mod.json "config"): off unless the file says it is on. */
 static int fcc_power_set(void) {
     const char *path = getenv("FPVOS_SETTINGS"); /* tests */
@@ -129,18 +149,17 @@ static int fcc_power_set(void) {
 
 uint32_t s2_detect_region_block(char cc_out[4]) {
     char cc[4] = { 0, 0, 0, 0 };
-    /* 1. Live cp_nvram.bin region string at +0x52 (0x50-byte SDRH header + 2-byte prefix + ISO CC). */
-    int f = open(CALI_DIR "cp_nvram.bin", O_RDONLY | O_CLOEXEC);
-    if (f >= 0) {
-        uint8_t hdr[4] = { 0 }, raw[2] = { 0 };
-        if (pread(f, hdr, 4u, 0) == 4 && memcmp(hdr, "SDRH", 4u) == 0 &&
-            pread(f, raw, 2u, 0x52) == 2 &&
-            ((raw[0] >= 'A' && raw[0] <= 'Z') || (raw[0] >= 'a' && raw[0] <= 'z')) &&
-            ((raw[1] >= 'A' && raw[1] <= 'Z') || (raw[1] >= 'a' && raw[1] <= 'z'))) {
-            cc[0] = (char)raw[0];
-            cc[1] = (char)raw[1];
-        }
-        close(f);
+    /* 1. Live cp_nvram.bin region string at +0x52 (0x50-byte SDRH header + 2-byte prefix + ISO CC).
+     *    If top-level cp_nvram.bin has zeroed region bytes (e.g. wa520 active), fall back to the
+     *    per-personality O4 nvram copies before Android properties (never ro.product.locale,
+     *    which reflects UI language rather than RF jurisdiction). */
+    static const char *const k_nvram_paths[3] = {
+        CALI_DIR "cp_nvram.bin",
+        CALI_DIR "nvram_za530_pro/cp_nvram.bin",
+        CALI_DIR "nvram_za530_lite/cp_nvram.bin",
+    };
+    for (size_t i = 0u; i < 3u && !cc[0]; i++) {
+        (void)read_cp_nvram_cc(k_nvram_paths[i], cc);
     }
     /* 2. Fallback to Android region properties if cp_nvram had no country string. */
     if (!cc[0]) {
@@ -303,6 +322,12 @@ static int fb_file(int fd, const char *part, const char *path) {
     size_t n = 0;
     uint8_t *b = slurp_file(path, 0xfffffu, &n);
     if (!b) return s2_fail("cannot read %s", path);
+    /* Guard against the 58,176 B legacy ACPU SCP image shipped in wa020/wa520/wa521/wa530/universal
+     * (incompatible MMIO); real Sparrow2 Cortex-M0 scp.img containers are 46,816 B. */
+    if (!strcmp(part, "modem-sparrow-scp") && n > 52000u) {
+        free(b);
+        return s2_fail("refusing incompatible %zu B scp.img at %s (expected <= 52000 B Sparrow2 M0 image)", n, path);
+    }
     int r = fb_send(fd, part, b, n);
     free(b);
     return r < 0 ? s2_fail("fastboot flash:%s failed", part) : 0;
@@ -550,7 +575,7 @@ int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
     fprintf(stderr, "s2_loader: standalone L1C alive (%zu B -> 0x%08x, ver=%u hb=%u->%u afe=%u)\n",
             plan->l1c_len, l1c_itcm, ver, hb0, hb1, afe_ok);
 
-    /* Optional standalone CP (416 MHz Cortex-M7) per-subcarrier 4-ant MRC/IRC coprocessor.
+    /* Optional standalone CP (624 MHz Cortex-M7) per-subcarrier 4-ant MRC/IRC coprocessor.
      * Non-fatal if omitted or unresponsive: AP detects magic/ready at 0x70200100 and falls back
      * seamlessly to wideband combining if CP is absent. */
     if (plan->cp && plan->cp_len >= 256u && plan->cp_len <= 65536u) {

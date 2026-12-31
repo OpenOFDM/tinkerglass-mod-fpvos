@@ -1,6 +1,6 @@
 /*
  * fpvos_tx_pwr_test.c — Host unit tests for stock-faithful Goggles 3 TX power solver,
- * calibration blob validation, live SCP thermal throttle/cutoff, Band-3/4/5 TX resonator
+ * calibration blob validation, live SARADC thermal throttle/cutoff, Band-3/4/5 TX resonator
  * & RC-calibrated TX LPF, 100 ms duty-cycle guard, TXDFE IQMC/DC patching, and region
  * mapping (include/fpvos_tx_pwr.h, service/fpvos_tx_cal.c).
  *
@@ -129,7 +129,7 @@ static void test_blob_validation_and_temps(void) {
     memset(bad_rf, 0, sizeof bad_rf);
     CHECK(fpvos_tx_pwr_validate_blobs(pwr, bad_rf, amt, NULL) == 0x05u);
 
-    /* SCP thermal evaluation */
+    /* SARADC thermal evaluation */
     struct fpvos_tx_temps t;
     fpvos_tx_temps_eval(35, 38, 420, &t); /* 35 C, 38 C, 42.0 C */
     CHECK(t.valid == 1u && t.throttle == 0u && t.cutoff == 0u);
