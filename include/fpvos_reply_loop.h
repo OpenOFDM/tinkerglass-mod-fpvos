@@ -64,7 +64,7 @@
 /* The same kind: a request for the air unit's power. `part` 0: for 0 dBm, i: what bit i - 1 of the level turns over */
 #define FPVOS_SAY_PWR_AT(part, command) (0x20u | (uint32_t)(part) | (uint32_t)(command) << 4)
 #define FPVOS_SAY_PWR_PARTS 7u
-#define FPVOS_SAY_AIR_MOST  25u     /* `count` = the highest level the air unit may be asked for, dBm; 0: it takes no requests now. No message */
+#define FPVOS_SAY_AIR_MOST  25u     /* `count` = the highest level the air unit may be asked for, dBm; 0: it takes no requests now. 0x80: its reading is a rough one. No message */
 #define FPVOS_SAY_AIR_FIXED 26u     /* `count` = that level and no other (bench); 0: as it suits */
 #define FPVOS_SAY_AIR_SAID  27u     /* `count` = the level it says it sends at, 1/4 dBm */
 #define FPVOS_SAY_TX_MIN    28u     /* `count` = (uint8_t)(int8_t)min_hdb: goggles TX TPC floor (0.5 dB steps) */
@@ -315,7 +315,8 @@ FPVOS_LOOP_FN uint32_t fpvos_loop_order(fpvos_reply_loop *l, uint32_t head) {
         fpvos_width_most(&l->width, count & 1u ? 5 << (count >> 1 & 3u) : 5); /* (a narrower one is left at the next look) */
         l->widths = count;
     } else if (kind == FPVOS_SAY_AIR_MOST) {
-        fpvos_pwr_set(&l->pwr, (int32_t)count, l->pwr.fixed);
+        l->pwr.rough = count >> 7;
+        fpvos_pwr_set(&l->pwr, (int32_t)(count & 0x7fu), l->pwr.fixed);
     } else if (kind == FPVOS_SAY_AIR_FIXED) {
         fpvos_pwr_set(&l->pwr, l->pwr.most, (int32_t)count);
     } else if (kind == FPVOS_SAY_AIR_SAID) {

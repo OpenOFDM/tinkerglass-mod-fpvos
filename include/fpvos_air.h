@@ -161,6 +161,10 @@ static inline void fpvos_air_noted(const char *s, int *fine, int *pwr400, char *
     snprintf(model, cap, "%.*s", (int)strcspn(s, "\r\n"), s);
 }
 
+/* The dBm it says it sends with (`read`: its report's), by its model */
+static inline int fpvos_air_rough(const ar8030_air_report *r) { return strstr(r->model, "Ascent Lite+") != NULL; }
+static inline float fpvos_air_dbm(const ar8030_air_report *r, float read) { return fpvos_air_rough(r) ? ar8030_lite_plus_dbm(read, r->power) : read; }
+
 /* The highest level the modem may ask it for (fpvos_air_pwr.h), dBm; 0: it takes no requests now. By kestrel-air's power_levels.h and the model, if it
  * has said that since this link began; else the modem finds out itself if it has less. In low power it has that one level and no other. */
 static inline int fpvos_air_most(const fpvos_air *a, const fpvos_air_want *want, const ar8030_air_report *r) {

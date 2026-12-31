@@ -519,7 +519,8 @@ static void test_rate(void) {
     l.have_pwr[0] = 127u;
     l.pwr_left = 0u;
     /* It is the loop that decides, once the host has said how far it may go; a login ends it */
-    assert(order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_AIR_MOST, 22u, ++no)) == 1u);
+    assert(order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_AIR_MOST, 26u | 0x80u, ++no)) == 1u && l.pwr.most == 26 && l.pwr.rough);
+    assert(order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_AIR_MOST, 22u, ++no)) == 1u && !l.pwr.rough);
     LOOK();
     assert(l.pwr.on && l.pwr.is == 22 && !l.pwr_left);
     for (n = 0; !l.pwr_left; n++) {
