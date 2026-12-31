@@ -181,6 +181,7 @@ fpvos_rx *fpvos_rx_create(const fpvos_rx_config *cfg) {
     return rx;
 }
 void fpvos_rx_destroy(fpvos_rx *rx) { free(rx); }
+void fpvos_rx_flush_video(fpvos_rx *rx) { (void)rx; }
 void fpvos_rx_use_air(fpvos_rx *rx, uint8_t id) { (void)id; rx->known = 1; }
 int fpvos_rx_use_search(fpvos_rx *rx, int on) { (void)on; return rx->known; }
 int fpvos_rx_searches(const fpvos_rx *rx) { return rx->known; }
@@ -222,6 +223,7 @@ int fpvos_video_again(fpvos_video_out *v, int c, int w, int h, int s) { (void)v;
 int fpvos_video_decoder_failed(const fpvos_video_out *v) { (void)v; return 0; }
 int fpvos_video_open_failed_decoder(void) { return 0; }
 void fpvos_video_stats(const fpvos_video_out *v, uint32_t *d, uint32_t *p, uint32_t *s, uint32_t *e) { (void)v; if (d) *d = 0; if (p) *p = 0; if (s) *s = 0; if (e) *e = 0; }
+void fpvos_video_pacing_take(fpvos_video_out *v, fpvos_video_pacing *out) { (void)v; if (out) memset(out, 0, sizeof *out); }
 int fpvos_video_follow(fpvos_video_out *v, unsigned fps) { (void)v; (void)fps; return 0; }
 void fpvos_video_lead_camera(fpvos_video_out *v, double hz, int tight) { (void)v; (void)hz; (void)tight; }
 uint32_t fpvos_video_lead(fpvos_video_out *v, uint32_t *p, uint32_t *a) { (void)v; *p = *a = 0u; return 0; }
