@@ -416,6 +416,20 @@ static void join_on_osd(const ar8030_osd_screen *s, void *ctx) {
 
 static void join_on_osd_bytes(const uint8_t *data, size_t len, void *ctx) { fpvos_ui_air_bytes(((join_ctx *)ctx)->ui, data, len); }
 
+/* au_mu held: drop queued pictures waiting for the decoder, keeping any picture currently being submitted. */
+static uint32_t join_flush_auq_locked(join_ctx *c, uint64_t now, int wait_key) {
+    const uint32_t queued = c->auq_head - c->auq_tail;
+    const uint32_t keep = (queued && c->au_busy) ? 1u : 0u;
+    const uint32_t dropped = queued > keep ? queued - keep : 0u;
+    if (dropped) {
+        c->au_drops += dropped;
+        c->auq_head = c->auq_tail + keep;
+    }
+    if (wait_key) c->au_wait_key = now;
+    c->strip_pts = 0u;
+    return dropped;
+}
+
 /* au_mu held. `strip`: 1 on, 0 for a whole picture; `parts`: how many make a picture. 1: queued, 0: not, -1: the queue was full: all but the one
  * being decoded are gone, until a keyframe */
 static int join_queue(join_ctx *c, const uint8_t *data, size_t len, uint64_t pts, uint64_t now, int keyframe, unsigned strip, unsigned overlap, unsigned parts) {
@@ -643,6 +657,14 @@ static void join_latency_status(join_ctx *c) {
     const fpvos_capgap_count gaps = fpvos_capgap_take(&c->capgap);
     pthread_mutex_unlock(&c->au_mu);
     if (gaps.arrived) printf("join: capture: %u pictures arrived, %u never sent, %u lost on the way\n", gaps.arrived, gaps.unsent, gaps.lost);
+    if (c->vout) {
+        fpvos_video_pacing vp;
+        fpvos_video_pacing_take(c->vout, &vp);
+        if (vp.vsyncs || vp.pushed || vp.skipped)
+            printf("join: display: pushed=%u skipped=%u (early=%u) vsync=%u %.2f/%.2f/%.2f ms (min/avg/max)\n",
+                   vp.pushed, vp.skipped, vp.early, vp.vsyncs,
+                   vp.vsync_min_us / 1e3, vp.vsync_avg_us / 1e3, vp.vsync_max_us / 1e3);
+    }
     if (!s.n) return;
     join_print_latency("now", &s, 90u);
     printf(", queued at most: %u ms of radio, %u pictures\n", slots, pics);
@@ -725,6 +747,11 @@ static void join_on_mac(const open8030_mac_packet *pkt, void *ctx) {
     if (what) {
         printf("join: air unit %02x%02x%02x%02x %s\n", l.air[0], l.air[1], l.air[2], l.air[3],
                what == 1 ? "has no link: logging in" : "took us");
+        if (what == 1) fpvos_rx_flush_video(c->rx);
+        pthread_mutex_lock(&c->au_mu);
+        const uint32_t flushed = join_flush_auq_locked(c, join_now_us(), 1);
+        pthread_mutex_unlock(&c->au_mu);
+        if (flushed) printf("join: %s: flushed %u queued frames\n", what == 1 ? "login" : "link up", flushed);
     }
     if (what) join_use_air(c, l.air);
     if (what == 2) join_pair_save(c, &l);
@@ -2392,6 +2419,7 @@ static void *join_ctl_worker(void *arg) {
         }
         c->keys_was = keys;
         if (c->mode.width && !login) join_mode(c, k, now);
+        if (c->session && c->vout) join_lead(c, !login && !unpaired);
         if (login) k->video_t0 = now;
         if (!login && now - k->last_key >= JOIN_KEY_EVERY_US) {
             fpvos_rx_stats ks;
@@ -2526,7 +2554,6 @@ static void *join_ctl_worker(void *arg) {
                 }
                 if (c->vout) join_strips(c, linked, now); /* before the settings, which take a second each: the decoders wait for it */
                 join_air_set(c, ours);
-                if (c->vout) join_lead(c, linked);
             } else if (getenv("FPVOS_AIR")) { /* bench: the settings' width and power also without a session */
                 join_width_setting(c);
                 join_air(c, 1, now);

@@ -123,6 +123,8 @@ int64_t fpvos_rx_host_ns(void);
 
 /* Flush any trailing in-progress burst at end of stream / file. */
 void fpvos_rx_flush(fpvos_rx *rx);
+/* Discard queued MAC reorder state and partial video records on reconnect / login recovery. */
+void fpvos_rx_flush_video(fpvos_rx *rx);
 
 /* Query cumulative RX pipeline statistics and latest OSD/air telemetry. */
 void fpvos_rx_get_stats(const fpvos_rx *rx, fpvos_rx_stats *out);

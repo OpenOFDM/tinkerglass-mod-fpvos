@@ -41,6 +41,7 @@ extern "C" {
 #define AR8030_FEATURE_TIMES     0x01u  /* the two below are there */
 #define AR8030_REC_T_ENCODED     35u    /* u16 LE, 10 us: capture until out of the encoder */
 #define AR8030_REC_T_QUEUED      37u    /* u16 LE, 10 us: from there until given to the radio */
+#define AR8030_STALE_ADOPT       16u    /* consecutive forward-running pictures after a clock jump: adopt new clock */
 #define AR8030_KEYS_WAIT         1u     /* damaged keyframes to pass over before starting on one */
 #define AR8030_STREAM_MAX_BUF    (256u * 1024u)
 #define AR8030_STREAM_MAX_AU     (1024u * 1024u) /* a picture: what the hardware decoder takes at once (video_out.c) */
@@ -80,6 +81,7 @@ typedef struct {
     uint64_t bad_records;
     uint64_t frames_out;
     uint64_t keys_bad;     /* keyframes not used as a start because something was missing */
+    uint64_t stale_pics;   /* pictures dropped whose capture stamp was not newer than the newest seen */
 
     uint8_t *in_buf;
     size_t   in_len;
@@ -91,8 +93,14 @@ typedef struct {
     size_t   au_cap;
 
     int32_t  pic_counter;
+    int32_t  hdr_seq;      /* last header's counter, stale or not */
+    uint32_t live_cap;     /* low 32 bits of the newest capture stamp seen */
+    uint32_t stale_prev;   /* low 32 bits of the last refused capture stamp */
     ar8030_picture_mode mode; /* as `air`; zeros: not known */
     ar8030_air_times air;  /* of the picture being put together; in on_au: of that one */
+    uint8_t  live_cap_ok;
+    uint8_t  hdr_stale;    /* current picture refused as stale (kestrel-gnd stale_picture) */
+    uint8_t  stale_run;    /* consecutive refused pictures moving forward */
     uint8_t  started;
     uint8_t  has_slice;
     uint8_t  is_key;
