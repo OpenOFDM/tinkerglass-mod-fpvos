@@ -958,11 +958,8 @@ static void join_air(join_ctx *c, int linked, uint64_t now) {
     pthread_mutex_unlock(&c->rx_mu);
     c->armed = linked && r.low_power == 0 && r.low_setting == 1;
     want.power = fpvos_air_fit(want.power, &c->air, &r);
-    if (want.power && linked && r.models != c->air.models && r.versions != c->air.versions) { /* one its list has: it may have been set for another one */
-        fpvos_air_choice k[FPVOS_AIR_LEVELS];
-        const int n = fpvos_air_offer(r.model, r.fine_power == 1, (r.has & AR8030_AIR_PWR400) != 0, k);
-        want.power = k[fpvos_air_chosen(k, n, want.power)].power;
-    }
+    if (want.power && linked && r.models != c->air.models && r.versions != c->air.versions) /* one its list has: it may have been set for another one */
+        want.power = fpvos_air_clamp(want.power, r.model, r.fine_power == 1, (r.has & AR8030_AIR_PWR400) != 0);
     __atomic_store_n(&c->peek.full, r.low_power == 0 && r.dbm > 20.0f ? 1u : 0u, __ATOMIC_RELAXED);
     int say, value;
     char text[64];

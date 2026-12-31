@@ -90,7 +90,7 @@ static inline int fpvos_air_fit(int power, const fpvos_air *a, const ar8030_air_
     const int up_to = power != k_fpvos_air[i].mw;
     while ((k_fpvos_air[i].who == FPVOS_AIR_GT && !strstr(r->model, "GT Pro")) || (k_fpvos_air[i].who == FPVOS_AIR_PWR400 && !(r->has & AR8030_AIR_PWR400)) || (k_fpvos_air[i].who != FPVOS_AIR_ALL && r->fine_power != 1) ||
            (up_to && r->fine_power != 1 && k_fpvos_air[i].mw == 200)) i--; /* ("up to 200" came with the finer ones) */
-    return k_fpvos_air[i].mw + up_to;
+    return k_fpvos_air[i].mw + (i > 0 && up_to);
 }
 
 /* What the air unit with this name can send at most, dBm (kestrel-air's model_max_dbm(), 2026-12-26); 0: not a name we know. `gt`: its levels are
@@ -120,8 +120,30 @@ static inline int fpvos_air_offer(const char *model, int fine, int pwr400, fpvos
 
 /* The one of them that this power comes to: itself, else the next lower one */
 static inline int fpvos_air_chosen(const fpvos_air_choice *k, int n, int power) {
-    while (n > 1 && k[n - 1].power > power) n--;
+    const int row = fpvos_air_level(power), mw = row >= 0 ? k_fpvos_air[row].mw : power;
+    while (n > 1 && k[n - 1].mw > mw) n--;
     return n - 1;
+}
+
+/* `power` brought into what this air unit has, keeping fixed vs. "up to" (kestrel-gnd's ar_pwr_fit()):
+ * itself if it has it, else the next lower one in the same mode (25 mW has no "up to"). */
+static inline int fpvos_air_clamp(int power, const char *model, int fine, int pwr400) {
+    const int row = fpvos_air_level(power);
+    if (row < 0) return power;
+    const int up_to = row > 0 && power != k_fpvos_air[row].mw;
+    int gt;
+    const int can = fpvos_air_can(model, &gt), known = can || strstr(model, "Nexus X5");
+    const int most = can == 19 ? 100 : can == 23 || !known ? 200 : gt ? 4000 : 500;
+    int best = k_fpvos_air[0].mw;
+    for (int i = 0; i < FPVOS_AIR_LEVELS && k_fpvos_air[i].mw <= most; i++) {
+        const int who = k_fpvos_air[i].who, mw = k_fpvos_air[i].mw;
+        if (mw > k_fpvos_air[row].mw) break;
+        if (who == FPVOS_AIR_FINE && !fine) continue;
+        if (up_to && mw == 200 && known && !fine) continue; /* ("up to 200" came with the finer ones) */
+        if ((who == FPVOS_AIR_PWR400 && (!fine || !pwr400)) || (who == FPVOS_AIR_GT && !fine)) continue;
+        best = mw + (i > 0 && up_to);
+    }
+    return best;
 }
 
 /* What the session found the air unit to be (run/fpvos/vtx), for that list; on a second line its video modes, by the rows of fpvos_video.h */
