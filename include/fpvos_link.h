@@ -30,6 +30,7 @@ typedef struct {
     int      bind;                /* pair with any air unit in pairing mode; 0 once that one is done with it */
     uint8_t  channel;
     int      login;               /* the air unit has no link: report state 1 */
+    int      linked;              /* the air unit has given slot 0 to our address */
     uint32_t logins, links;       /* times it said so, times it took us */
     int      foreign;             /* it does not serve our address */
     uint8_t  seq, msg_no;
@@ -143,23 +144,35 @@ static inline int fpvos_link_heard(fpvos_link *l, const open8030_mac_packet *pkt
         l->bind = 0; /* from here on as with any paired one, or a lost link would never come back */
     }
 
-    if (slot == 5u && (full.ext_bitmap & 1u) && full.length >= 43u && (b[32] & 1u) && !memcmp(b + 35, l->ground, 4u) &&
-        l->have_air && !memcmp(full.peer_id, l->air, 4u)) {
-        if (!l->login) return 0;
-        l->login = 0;
-        l->links++;
-        fpvos_link_ask_video(l);
-        return 2;
+    if (slot == 5u && (full.ext_bitmap & 1u) && full.length >= 43u && (b[32] & 1u)) {
+        if (!memcmp(b + 35, l->ground, 4u) && l->have_air && !memcmp(full.peer_id, l->air, 4u)) {
+            l->linked = 1;
+            l->foreign = 0;
+            if (!l->login) return 0;
+            l->login = 0;
+            l->links++;
+            fpvos_link_ask_video(l);
+            return 2;
+        }
+        if (!pairing) {
+            l->foreign = 1;
+            l->linked = 0;
+        }
+        return 0;
     }
     if (slot != 1u) return 0;
     if (!pairing) {
         open8030_ap_ext ext;
         l->foreign = open8030_parse_ap_ext(b + 28, (size_t)full.length - 28u, full.slot_records[0], &ext) != 0 ||
                      !open8030_ap_ext_allows_peer(&ext, l->ground);
-        if (l->foreign) return 0;
+        if (l->foreign) {
+            l->linked = 0;
+            return 0;
+        }
     }
     memcpy(l->air, full.peer_id, 4u);
     l->have_air = 1;
+    l->linked = 0;
     if (l->login) return 0;
     l->login = 1;
     l->logins++;
@@ -170,7 +183,7 @@ static inline int fpvos_link_heard(fpvos_link *l, const open8030_mac_packet *pkt
 
 /* The next reply's packet and header message. Returns the packet's length, 0: nothing to say yet. */
 static inline size_t fpvos_link_next(fpvos_link *l, uint8_t *seq, uint8_t packet[FPVOS_REPLY_PACKET_MAX], uint8_t ctl[7]) {
-    if (!l->have_air) return 0u;
+    if (!l->have_air || (l->foreign && !l->login)) return 0u;
     open8030_dev_report rep;
     memset(&rep, 0, sizeof rep);
     memcpy(rep.local_id, l->ground, 4u);

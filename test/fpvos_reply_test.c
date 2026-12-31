@@ -742,7 +742,20 @@ static void test_link(void) {
     assert(hear(&l, 9u, other) == 1);
     assert(hear(&l, 1u, other) == 0 && l.bind);                   /* without us: wait for the next pairing */
     assert(hear(&l, 0x4205u, other) == 0 && l.bind);
-    assert(hear(&l, 0x4205u, k_ground) == 2 && !l.bind);
+    assert(hear(&l, 0x4205u, k_ground) == 2 && !l.bind && l.linked);
+
+    /* saved air unit from an earlier pairing: not linked until it gives slot 0 to our ground */
+    fpvos_link_init(&l, k_ground, 15u, 0, 0u);
+    memcpy(l.air, k_air, 4u);
+    l.have_air = 1;
+    assert(!l.linked && !l.login && !l.foreign);
+    assert(hear(&l, 1u, other) == 0 && l.foreign && !l.linked);   /* air unit bound to another ground, unlinked */
+    assert(fpvos_link_next(&l, &seq, packet, ctl) == 0u);
+    assert(hear(&l, 0x4205u, other) == 0 && l.foreign && !l.linked); /* air unit linked to another ground */
+    assert(fpvos_link_next(&l, &seq, packet, ctl) == 0u);
+    assert(hear(&l, 0x4205u, k_ground) == 0 && !l.foreign && l.linked); /* resuming our own already-live link */
+    assert(fpvos_link_next(&l, &seq, packet, ctl) > 0u);
+    assert(hear(&l, 1u, k_ground) == 1 && l.login && !l.linked);  /* dropped back to login */
 }
 
 static void test_ground(void) {

@@ -2113,7 +2113,7 @@ static void join_ui_sample(fpvos_ui_link *l, void *ctx) {
     const uint64_t now = join_now_us(), came = __atomic_load_n(&c->burst_us, __ATOMIC_RELAXED), video = __atomic_load_n(&c->last_video_us, __ATOMIC_RELAXED);
     memset(l, 0, sizeof *l);
     l->linked = __atomic_load_n(&c->ui_linked, __ATOMIC_RELAXED);
-    l->can_send = l->linked;
+    l->can_send = c->live_tx;
     l->pairing = __atomic_load_n(&c->pairing, __ATOMIC_RELAXED);
     if (l->linked) __atomic_store_n(&c->searching, 0, __ATOMIC_RELAXED); /* found, or it came by itself */
     l->searching = __atomic_load_n(&c->searching, __ATOMIC_RELAXED);
@@ -2274,8 +2274,9 @@ static void *join_ctl_worker(void *arg) {
         const int login = c->link.login || !c->link.have_air;
         const uint32_t logins = c->link.logins;
         const int unpaired = c->pairing && !c->link.links;
+        const int linked = c->link.linked && !login && !unpaired;
         pthread_mutex_unlock(&c->s_mu);
-        if (c->session && !login && !unpaired) join_armed(c, k, now);
+        if (c->session && linked) join_armed(c, k, now);
 
         if (c->rate.on) {
             fpvos_rx_stats rs;
@@ -2298,8 +2299,8 @@ static void *join_ctl_worker(void *arg) {
                 }
                 k->falls = falls;
             }
-            if (c->width) join_width(c, now, &rs, !login);
-            const int probes = c->probe && !login && join_probe(c, now, &rs);
+            if (c->width) join_width(c, now, &rs, linked);
+            const int probes = c->probe && linked && join_probe(c, now, &rs);
             pthread_mutex_lock(&c->s_mu);
             /* the setting only lowers, and only what is chosen automatically */
             const int limit = c->rate.automatic && c->max_mcs >= 0 ? fpvos_rate_index(c->max_mcs) : -1;
@@ -2517,7 +2518,6 @@ static void *join_ctl_worker(void *arg) {
                 else if (unpaired) join_status(c, "amber", JOIN_PRESS, "Pairing", -1);
                 else join_status(c, "amber", "Linking", "Linking", -1);
                 fpvos_session_log_cap();
-                const int linked = !login && !unpaired;
                 __atomic_store_n(&c->ui_linked, linked, __ATOMIC_RELAXED);
                 join_width_setting(c);
                 join_rate_setting(c);
@@ -2533,9 +2533,9 @@ static void *join_ctl_worker(void *arg) {
             } else if (getenv("FPVOS_AIR")) { /* bench: the settings' width and power also without a session */
                 join_width_setting(c);
                 join_air(c, 1, now);
-                join_place(c, !login && !unpaired);
+                join_place(c, linked);
             }
-            if (!c->session && c->vout) join_strips(c, !login && !unpaired, now);
+            if (!c->session && c->vout) join_strips(c, linked, now);
             join_video_fault(c);
             join_power(c, &st);
             uint32_t shown = 0u, verr = 0u;
