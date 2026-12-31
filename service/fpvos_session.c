@@ -347,7 +347,7 @@ static int unit_put_away(const uint8_t air[4]) {
 pid_t fpvos_setting_write(const char *const *pairs, int count) {
     extern char **environ;
     const char *tgd = getenv("FPVOS_TGD"); /* tests */
-    if (!tgd || !*tgd) tgd = TG_PATHS_TGD;
+    if (!tgd || !*tgd) tgd = access(TG_PATHS_TGD, X_OK) == 0 ? TG_PATHS_TGD : TG_PATH_CURRENT "/bin/tgd"; /* (the N3's flat one is gone since tinkerglass 0.5) */
     char *argv[5 + PAGE_PAIRS] = { (char *)"tgd", (char *)"config", (char *)"set", (char *)"fpvos" }, *envp[128];
     if (count < 0 || count > PAGE_PAIRS) return -1;
     for (int i = 0; i < count; i++) argv[4 + i] = (char *)pairs[i];

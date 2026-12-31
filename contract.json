@@ -1,7 +1,7 @@
 {
   "$comment": "fpvOS mod contract: Sparrow2 DSP memory map landmarks, AR8030 OFDM/LDPC geometry, Open8030 framing constants, and run-directory filenames. Regenerate gen/tg_fpvos_contract.h via tinkerglass `./tg dev pack` or `./tg dev build`.",
   "paths": {
-    "$comment": "fpvos_view as preload/guard.c and channels.c start it (relative: in the mod's directory), and tinkerglass's tgd. N3 (zv300): tinkerglass keeps programs as flat files in /vendor there.",
+    "$comment": "fpvos_view as preload/guard.c and channels.c start it (relative: in the mod's directory), and tinkerglass's tgd. N3 (zv300): tinkerglass up to 0.4 kept programs as flat files in /vendor; where they are gone, the Goggles 3's places are taken (preload/fpvos_paths.h).",
     "tgd": { "zv902": "/vendor/tinkerglass/current/bin/tgd", "zv300": "/vendor/tg_tgd" },
     "view_bin": { "zv902": "bin/fpvos_view", "zv300": "/vendor/tg_fpvos_fpvos_view" }
   },
