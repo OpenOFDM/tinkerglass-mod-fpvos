@@ -320,6 +320,7 @@ static size_t strip_record(uint8_t *out, unsigned pic, const uint8_t *pay, size_
     h[AR8030_REC_SLICE] = (uint8_t)(AR8030_SLICE_STRIP | k | (last ? AR8030_SLICE_LAST : AR8030_SLICE_MORE));
     h[AR8030_REC_STRIP_OV] = 16u;
     h[AR8030_REC_TAG] = 'K';
+    h[AR8030_REC_FEATURES] = 0u;
     unsigned sum = 0;
     for (unsigned i = 2u; i < AR8030_REC_HEADER_LEN; i++) sum += h[i];
     h[1] = (uint8_t)sum;
