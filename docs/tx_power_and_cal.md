@@ -2,6 +2,9 @@
 
 This document describes how `fpvos` reproduces the stock DJI Goggles 3 Sparrow2 5.8 GHz transmit power limits, factory calibration reuse, live thermal protection, cold-switching RF safety, and zero-emission internal-loopback TX IQ/LO calibration entirely in volatile RAM.
 
+The Goggles N3 uses the same solver, power control, heat limits and duty limit, with its own copies of DJI's tables. Its antennas, amplifier pins and transmit lanes
+differ, and so do its limits: see [n3.md](n3.md). The sections below describe the Goggles 3.
+
 ## Design principles
 
 1. **Volatile RAM only, zero proprietary blobs in git:** No DJI firmware images, `pwr.bin`, `rf_nvram.bin`, or `amt.bin` dumps are ever committed. All calibration tables are read read-only from the goggles' own partitions at boot and staged into volatile Sparrow2 SHARERAM. Nothing is ever written to `/system`, `/vendor`, or `/cali`.
