@@ -6,7 +6,7 @@
 
 The goggles' own radio receives the video. No receiver module, no PC, nothing to solder.
 
-[![CI](https://img.shields.io/github/actions/workflow/status/bkleiner/tinkerglass-mod-fpvos/ci.yml?branch=main&label=CI)](https://github.com/bkleiner/tinkerglass-mod-fpvos/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/OpenOFDM/tinkerglass-mod-fpvos/ci.yml?branch=main&label=CI)](https://github.com/OpenOFDM/tinkerglass-mod-fpvos/actions/workflows/ci.yml)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-informational)](LICENSE)
 
 [What works](#what-works) · [Install](#install) · [Fly](#fly) · [Options](#options) · [Known problems](#known-problems) · [Develop](#developing-locally)
@@ -19,38 +19,38 @@ A [tinkerglass](https://github.com/tinkerglass-org/tinkerglass) mod that receive
 [fpvOS](https://github.com/gehee/fpvOS) / [Open8030](https://github.com/gehee/Open8030) digital FPV links.
 **FPVOS** becomes one more aircraft in the goggles' Select Aircraft menu.
 
-> [!WARNING]
-> **Early alpha.** It has flown a few short flights, with one kind of air unit. The picture can break up or freeze.
-> Fly only where losing it does no harm, and never beyond line of sight.
->
-> **The goggles transmit on 5.8 GHz during a session**, as the air unit needs their replies. Keep to the rules for radio
-> where you are.
+**Beta.** It runs on the Goggles 3 and the Goggles N3. The picture can still break up or freeze, so fly within line of sight and where losing it does no harm.
+The goggles transmit on 5.8 GHz during a session, to answer the air unit. Follow the radio rules where you are.
 
 ## What works
 
 - **Goggles:** DJI Goggles 3 (`zv902`), firmware `01.00.1600`. DJI Goggles N3 (`zv300`), firmware `01.00.0900`, see [below](#goggles-n3)
 - **Air unit:** BETAFPV P1 with fpvOS. Others, such as the Caddx Ascent, are untested
 - **Video:** Flown at up to 100 pictures a second (4:3 720p). The menu offers the modes your air unit has
-- **Link:** 5 to 40 MHz wide (up to 20 unless you allow more), rate and width chosen by the signal, all four antennas
+- **Link:** 5 to 40 MHz wide (up to 20 unless you allow more), rate and width chosen by the signal. The Goggles 3 receives with the best four of its six antennas, the Goggles N3 with all four
 - **On screen:** The flight controller's OSD, and a reception HUD: antennas, channel, signal, goggles battery. Or the fpvOS HUD, with its own menu and Stats screen
 - **Recording:** To the SD card, also by itself from arming to disarming
 - **Settings:** Channel, video mode, air unit power, camera, bitrate and more, all from the goggles
 
 ### Goggles N3
 
-The N3 is supported too. It has run on one pair of goggles so far, on the bench, and is not in the releases yet.
+The N3 is supported too, from release 0.2.0 beta 1 on.
 
 | | Goggles 3 | Goggles N3 |
 |---|---|---|
 | **Firmware** | `01.00.1600` | `01.00.0900` |
-| **Package** | In the releases | Build it yourself: [Install on the N3](#on-the-goggles-n3) |
+| **Package** | `fpvos-G3-<version>.zip` | `fpvos-N3-<version>.zip` |
 | **HUD, unless you choose** | Reception HUD | fpvOS HUD, with the menu on the goggles' buttons |
 | **Transmit power of the goggles** | Controlled, with a stop when the amplifier gets hot | The same |
+| **Antennas** | Receives with the best 4 of 6, sends on the best of 4 or on two | Receives with 4, sends on the best of 2 or on both |
 | **Screen** | 100 Hz | 60 Hz |
 
 What has been tried on it and what has not: [docs/n3.md](docs/n3.md).
 
 ## Install
+
+The releases so far are betas, which tinkerglass does not install from a repository link: use [the downloaded file](#the-beta-for-both-goggles).
+The link works once there is a full release.
 
 **In the browser**, with Chrome or Edge on a computer:
 
@@ -59,30 +59,30 @@ What has been tried on it and what has not: [docs/n3.md](docs/n3.md).
 2. If tinkerglass is not on the goggles yet, install it first. Its core is enough.
 3. Under **More** in the overview, turn on **Developer mode** and tick **Show and install untrusted mods**. The mod is built outside the
    tinkerglass organisation, so it counts as untrusted. The tick lasts until you reload the page.
-4. **Mods** > **Add or remove mods**: add the repository `https://github.com/bkleiner/tinkerglass-mod-fpvos`, review, install.
+4. **Mods** > **Add or remove mods**: add the repository `https://github.com/OpenOFDM/tinkerglass-mod-fpvos`, review, install.
 
 **Or on the command line**, with [Node.js](https://nodejs.org) 24 or newer and `adb`:
 
 ```sh
 npm i -g tinkerglass@latest
 tg adb                # turns on ADB over USB
-tg install https://github.com/bkleiner/tinkerglass-mod-fpvos --allow-untrusted
+tg install https://github.com/OpenOFDM/tinkerglass-mod-fpvos --allow-untrusted
 ```
 
 Mods start at power-on only once you turn that on in tinkerglass.
 
-### On the Goggles N3
+### The beta, for both goggles
 
-The releases hold the Goggles 3's package only, so build the N3's from a [tinkerglass](https://github.com/tinkerglass-org/tinkerglass) checkout
-with N3 support (newer than v0.4.0; what it needs is under [Developing locally](#developing-locally)):
+Download the file for your goggles from the [releases](https://github.com/OpenOFDM/tinkerglass-mod-fpvos/releases). In the browser, follow the steps above and
+add that ZIP in place of the repository. On the command line:
 
 ```sh
-cd /path/to/tinkerglass
-./tg dev pack --dir=/path/to/tinkerglass-mod-fpvos
-./tg install out/tinkerglass-mod-zv300.zip --allow-untrusted
+tg install ./fpvos-N3-<version>.zip --allow-untrusted    # Goggles N3
+tg install ./fpvos-G3-<version>.zip --allow-untrusted    # Goggles 3
 ```
 
-`tinkerglass-mod-zv300.zip` is the N3's and `tinkerglass-mod.zip` the Goggles 3's. Do not install one on the other.
+Both need a tinkerglass newer than v0.4.0. To build the packages yourself, see
+[Developing locally](#developing-locally): `out/tinkerglass-mod-zv300.zip` is the N3's and `out/tinkerglass-mod.zip` the Goggles 3's.
 
 ## Fly
 
@@ -90,8 +90,9 @@ cd /path/to/tinkerglass
 2. **Start:** in Select Aircraft, choose **FPVOS**. If the Analog mod is running, fpvOS asks first, then stops it and starts.
 3. **Stop:** choose another aircraft there. BACK does not end a session. DJI's own radio firmware is loaded again.
 
-To record by itself from arming to disarming, turn on DJI's setting for that and keep **Low power while disarmed** on. DJI's
-**Camera View Recording** has to be on for any recording. Files have 50 pictures a second at most.
+To record by itself from arming to disarming, turn on **Record on Arm** in the fpvOS menu, or DJI's setting for that. With the Reception HUD, keep
+**Low power while disarmed** on too: it is how the goggles know that the aircraft is armed. DJI's **Camera View Recording** has to be on to record what
+the goggles show. Those files have up to 50 pictures a second on the Goggles 3 and 60 on the Goggles N3.
 
 ## Options
 
@@ -117,8 +118,9 @@ kept for each air unit. What an air unit cannot do is left out.
 | **Link profile** | Balanced | **Low latency** drops to a slower rate at the first loss. **Quality** puts up with a little more loss first |
 | **Max bitrate** | No limit | The most video the air unit makes, even if the link could carry more |
 | **Video strategy** | Race | **Wing** allows the slowest rate too, which reaches furthest |
-| **Low power while disarmed** | On | 25 mW until you arm, which keeps the air unit cooler. Recording by itself needs this on |
-| **Refresh Sync** | On | The camera keeps step with the goggles' screen, for less delay. For 50 and 100 pictures a second |
+| **Low power while disarmed** | On | 25 mW until you arm, which keeps the air unit cooler. With the Reception HUD, recording by itself needs this on |
+| **FCC power** | Off | The goggles send with up to the FCC limit in any country, from the next session on. Check the law where you are |
+| **Refresh Sync** | On | The camera keeps step with the goggles' screen, for less delay. For 50 and 100 pictures a second. The fpvOS menu also has **LEAD TIGHT**, which waits less still |
 | **Strips (experimental)** | Off | Sends each picture in parts, for some 5 ms less delay. **Can restart the goggles: not for flying** |
 
 ### Camera
@@ -148,7 +150,7 @@ kept for each air unit. What an air unit cannot do is left out.
 
 - **Short breaks at 40 MHz**, some 50 ms each, also with a good signal. That is why **Max bandwidth** is 20 MHz unless you change it.
 - **Strips** have crashed the goggles' decoder driver once and restarted them. Leave them off in flight.
-- **Goggles N3:** recordings may play too slowly. More in [docs/n3.md](docs/n3.md).
+- **Goggles N3:** the recorder is set to the N3's 60 pictures a second. If a recording still plays too slowly, please report it.
 - **Hot goggles:** the video stops when the transmitter gets too hot (85 °C), until it has cooled. Give the goggles air, above all on the ground.
 - Range and long flights are untested.
 

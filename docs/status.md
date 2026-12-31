@@ -1,4 +1,6 @@
-# Status (2026-12-23)
+# Status
+
+The summary below is of 2026-12-23. Later entries have their own dates.
 
 The goggles pair with a BETAFPV P1 AIO running fpvOS kestrel-air and link to it, and the link holds. The air unit steps
 its rate up to MCS 10 (6,463 kbps), and its video shows live on the panel: the first picture within the first second, about
@@ -35,7 +37,7 @@ Not tried yet:
 
 1. Air unit off and on again while the picture shows: how long until the next one (the radio is loaded anew).
 2. While it waits for the air unit, ending it by the row of the aircraft DJI's UI has. (By the ANALOG row it works, and BACK does not end it.)
-3. With an armed O4 aircraft, and with Analog on: it is refused, and Home says why.
+3. With an armed O4 aircraft: it is refused, and Home says why. With Analog on it asks, stops Analog and starts (works on an N3, 2026-12-31; not tried on a Goggles 3).
 4. Another aircraft than the one DJI's UI has: DJI asks and switches after the session ended.
 5. Pair from its row on the mod's page. The same pairing from the bench works and goes on into the video (2026-12-24, "Pairing" below).
 6. Record: the REC sign, a file on the card, and that it is closed when the session ends. And by itself (`recording: armed` in tinkerglass's log):

@@ -15,7 +15,7 @@ Sparrow2 radio (volatile RAM, stock O4 restored on exit)
   CP (M7, 624 MHz)    cp_fpvos.c: per-subcarrier 4-antenna MRC + regularized 4x4 MMSE-IRC
                       coprocessor for wide links (10/20/40 MHz) + per-antenna pilot tracking
   our DSP image       fetches each 1 ms block of the IQ dump ring, finds the air unit in it, adds up
-                      antennas 0 and 1 (`--no-both`: takes the one of `--ant=`),
+                      its antennas (a session uses four, `--quad`; `--no-both`: the one of `--ant=`),
                       mixes and resamples 11.2 -> 5.6 MS/s; once linked, also cuts out
                       the burst's symbols, transforms (FFT) and equalises them, and corrects
                       the errors (LDPC) at every rate
@@ -37,8 +37,8 @@ Goggles Linux SoC, fpvos_view
 - `channels.c` is the channel list, opened from the menu. It runs `fpvos_view session`, which runs `fpvos_view join`, the
   part that links to an air unit (below).
 - `fpvos.so` in `dji_glasses` adds the FPVOS row to Select Aircraft, fits DJI's UI to a session, shows the OSD and looks
-  after the radio when a session cannot (below). Telemetry is parsed
-  (`ar8030_osd.c`) but not shown yet.
+  after the radio when a session cannot (below). Telemetry is parsed in
+  `ar8030_osd.c`; the HUDs and the fpvOS menu show it.
 - `ap_fpvos.c`, `l1c_fpvos.c` and the DSP image are described in [dsp/README.md](../dsp/README.md).
 
 ### Session
@@ -50,6 +50,7 @@ not leave our firmware on the radio. `join` has a child of its own, the video de
   runs. The bench commands that use the radio take it too. None of them starts while Analog, OpenOFDM or
   Raven (the mod, or the standalone one) holds its own lock, or while `run/fpvos/flying` says that an O4 aircraft is armed.
   None of the three looks at our lock.
+  Choosing FPVOS while Analog has the radio asks first and has Analog give it back (`include/fpvos_analog.h`).
 - **Air unit away.** After 5 s without a burst, or 30 s without a first one, `join` begins a new link by itself: DJI's firmware back, ours loaded
   and set up to transmit again (its calibration and power are in the radio's RAM), a new receiver, and all that belongs to the last link as at the start
   (`join_link_new()`: a new field in `join_ctx` that belongs to a link has to go there). The last picture stays on the screen; the decoders, the OSD's
@@ -225,7 +226,7 @@ It works at the radio's rate, with a transform of 1,024 or 2,048 points, correct
 - *Back.* With the order to leave (`FPVOS_BURST_ORDER_LEAVE`) after three missing bursts, else after 0.5 s without one, or at once when the login is gone, the
   bridge goes back to the 5 MHz program, puts its table and the 5 MHz period back, and searches. It lets the DSP finish its job first: else it would not take the next, and a reset
   with the DSP's DMA under way stops the bus, and the bridge with it. The air unit is back at 5 MHz by itself after about 1 s without replies.
-- *Which rates.* MCS -1, 0, 3, 5, 6 and 8 at every width. MCS 10 at 10, 20 and 40 MHz too (at 40 only with the link profile "Quality", as in fpvOS), by a rule of its own (`fpvos_rate.h`):
+- *Which rates.* MCS -1, 0, 3, 5, 6 and 8 at every width. MCS 10 at 10, 20 and 40 MHz too (at 40 with the link profiles "Balanced" and "Quality"), by a rule of its own (`fpvos_rate.h`):
   40 MHz come first, then MCS 10 after 3 s at MCS 8 that took next to no passes. That does not prove that it holds, so a step up is a trial: one lost burst ends it, and the
   next is 30 s later, then 2 and 8 minutes. Its half burst is the largest: 24 pairs, 9,216 bytes. A slot on USB has 10,240 bytes for it (`FPVOS_BURST_SLOT`), at every rate.
 - *Soft values and tables.* The tables have 16 bits an entry. MCS 6 and 8 have more cells than that can count, but whether a bit is an odd one of its tone follows from
@@ -286,7 +287,7 @@ with DJI's library, and the air unit is asked for whole pictures if another rece
 
 **Refresh Sync** (`fpvos_lead.h`, kestrel-gnd's LEAD). The screen's timing is left alone. From each picture's capture time and the time it was ready, the goggles work out
 a frame length and a capture time, both by the air unit's clock, and ask the air unit to hold its camera to them (command 0x46, `camlock=` in its info), such that pictures are
-ready just before a refresh. That takes a refresh rate that is a whole multiple of the camera's: at the panel's 100 Hz, 50 and 100 pictures a second. At 720p 90 the panel
+ready just before a refresh. That takes a refresh rate that is a whole multiple of the camera's: at the panel's 100 Hz, 50 and 100 pictures a second. At 720p 90 the Goggles 3's panel
 follows the camera instead (`fpvos_panel.h`). LEAD TIGHT, which only the fpvOS menu offers, waits less for the slowest
 pictures: a few in a hundred come late then. It is said again every 5 s at least; without a word for 30 s the air unit lets its camera go.
 
@@ -316,7 +317,8 @@ core.display shows it as its overlay card, so it hides under DJI's menus and tak
 - **Levels.** Every 200 ms the AP bridge has each antenna's loudest ms and gain, for the transmit power control. It puts them into the telemetry in dBm + 128
   (`fpvos_ant_level()`, `S2_FIQ_LEVELS_OFF`), by the same reference: -85 dBm at full gain and the power that is aimed at. That was measured on one channel, so
   the numbers are good to some dB. None with a fixed `--tx-power`. Bars from -55, -65, -75 and -85 dBm, as the other mods have them.
-- **Antennas.** 0 to 3 are R0, R1, A2, A3 as in Analog. One that is left out of the sum because it clips is dim. The headband's are never in use.
+- **Antennas.** 0 to 3 are R0, R1, A2, A3 as in Analog. One that is left out of the sum because it clips is dim. On the Goggles 3 it shows six, with the
+  headband's two as H0 and H1, and the four in use are lit (`include/fpvos_ant_sel.h`).
 - **Colour.** What gets lost in a second, by `fpvos_rate_quality()`: amber from about 2.5 % of the blocks, red from about 14 %. Amber too when no antenna has had a bar
   for 2 s. Without a picture for a second: NO SIG, in red.
 - **Battery.** From `dji_sys`' log. While the HUD has a value, `hud_battery=1` is in `run/fpvos/status`, and `stock_osd.c` takes DJI's icon away as long as
@@ -350,9 +352,9 @@ validates the goggles' own staged stock calibration tables (`pwr.bin`, `rf_nvram
 thermistors in volatile RAM, runs the stock Band 3/4/5 power solver (`fpvos_tx_pwr.h`), applies a 100 ms ≤50% duty-cycle
 guard and automatic thermal throttle/cutoff, and optionally runs zero-emission PA-OFF internal-loopback TX LO/IQMC
 calibration (`fpvos_tx_cal.c`). Full details and verification steps: [tx_power_and_cal.md](tx_power_and_cal.md). Nothing of
-this is on the CP, which does not run.
+this is on the CP, which only combines the antennas on wide links.
 
-5.8 GHz TX on this board is TXDFE lane 2 + AFE_TX 2 + the RFIC on RFC SPI port 1. Radio registers, RFC words, assert
+The Goggles 3 sends through TXDFE lanes 2 and 3 and the RFIC on RFC SPI port 1, the Goggles N3 through lanes 0 and 1 ([n3.md](n3.md)). Radio registers, RFC words, assert
 codes and the TX bring-up history are in the separate Sparrow2 manual (`s2-docs`, chapters 6, 7, 13 and 19).
 
 ## Air interface
