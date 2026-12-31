@@ -127,7 +127,21 @@ int main(void) {
     run(1.3, 1.0);
     assert(u.level == 22);                                  /* seen, and said again */
 
-    /* Half bursts lost: all of it, whatever the signal; the wait grows while that comes soon after a step down */
+    /* A few half bursts lost while the signal is clear: not for want of power, so nothing; many, or a few with a signal that was not: all of it */
+    begin(26, 44.0);
+    for (int i = 0; i < 40; i++) seen.halves_bad += 4u, run(1.5, 1.0);
+    printf("a few lost every 1.5 s, clear signal: %d dBm\n", u.level);
+    assert(u.level <= 18 && u.ups == 0);
+    for (int i = 0; i < 5; i++) seen.halves_bad += 4u, run(0.1, 1.0);
+    assert(u.level == 26 && u.ups == 1 && p.why == FPVOS_PWR_FAILS);
+    begin(26, 24.0);
+    run(20.0, 0.5);
+    assert(u.level == 24 || u.level == 25);
+    seen.halves_bad += 4u;
+    run(0.1, 0.5);
+    assert(u.level == 26 && p.why == FPVOS_PWR_FAILS);
+
+    /* Many lost: all of it, whatever the signal; the wait grows while that comes soon after a step down */
     begin(22, 34.0);
     run(20.0, 1.0);
     seen.halves_bad += 2u;                                  /* a single burst: no reason */
@@ -136,9 +150,9 @@ int main(void) {
     uint64_t waits = 0u;
     for (int i = 0; i < 4; i++) {
         while (u.level > 20) run(0.05, 1.0);
-        seen.halves_bad += 2u;
+        seen.halves_bad += 8u;
         run(0.1, 1.0);
-        seen.halves_bad += 2u;
+        seen.halves_bad += 8u;
         run(0.15, 1.0);
         assert(u.level == 22 && p.why == FPVOS_PWR_FAILS && p.hold >= waits);
         waits = p.hold;
