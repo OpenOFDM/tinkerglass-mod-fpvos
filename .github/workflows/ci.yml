@@ -223,7 +223,7 @@ jobs:
           /tmp/fpvos_ui_settings_test
           cc -std=c11 -Wall -Wextra -Werror -O2 -Wno-missing-field-initializers -D_GNU_SOURCE -Iinclude -Igen service/fpvos_ui_hud.c service/fpvos_ui_menu.c service/fpvos_ui_air.c service/ar8030_osd.c service/fpvos_ui_region.c service/fpvos_ui_region_data.c test/fpvos_layers_test.c -lm -lz -o /tmp/fpvos_layers_test
           /tmp/fpvos_layers_test
-  # one zip for each goggles model in mod.json (zv902; the N3 is left out, docs/n3.md)
+  # one zip for each goggles model in mod.json (zv902 and zv300)
   build:
     if: github.ref_type != 'tag'
     uses: tinkerglass-org/tinkerglass/.github/workflows/mod-build.yaml@0274146026e1a9c7ed356454fd2ff2709ceb27d8
