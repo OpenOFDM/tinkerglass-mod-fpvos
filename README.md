@@ -144,7 +144,7 @@ kept for each air unit. What an air unit cannot do is left out.
 | **Reception HUD** | Center | Center, Right, Left or Off. Green, amber and red say how much gets lost. It is in recordings too |
 | **HUD position, HUD size** | Top, Medium | Move it if it covers part of your flight controller's OSD |
 | **Tones** | On | Beeps for recordings, pairing and the aircraft's low battery |
-| **HUD and menu** | Automatic | Reception HUD or fpvOS: a HUD, an on-screen menu, a Stats screen, a Dynamic HUD and a recorder of the camera's stream. Automatic is fpvOS on the Goggles N3 and Reception HUD on the Goggles 3, where the fpvOS HUD has not been tried yet |
+| **HUD and menu** | Automatic | Reception HUD or fpvOS: a HUD, an on-screen menu, a Stats screen, a Trick Score with its Trick Library, a Dynamic HUD and a recorder of the camera's stream. Automatic is fpvOS on the Goggles N3 and Reception HUD on the Goggles 3, where the fpvOS HUD has not been tried yet |
 
 ## Known problems
 
@@ -214,7 +214,7 @@ ln -s /path/to/tinkerglass-mod-fpvos mods-external/fpvos
 
 | Project | What comes from it | License |
 |---|---|---|
-| [fpvOS](https://github.com/gehee/fpvOS), [kestrel-gnd](https://github.com/gehee/kestrel-gnd) and [kestrel-air](https://github.com/gehee/kestrel-air) by gehee | The fpvOS HUD, ARENA, menu and Stats screen; the idle screen and OSD glyphs; time zones and channel rules; Refresh Sync LEAD; the air unit's settings, video modes and power levels; Record on Arm; the telemetry track; the tones; the name and look of the logo and icons | GPL-3.0 |
+| [fpvOS](https://github.com/gehee/fpvOS), [kestrel-gnd](https://github.com/gehee/kestrel-gnd) and [kestrel-air](https://github.com/gehee/kestrel-air) by gehee | The fpvOS HUD, ARENA, menu, Stats screen, Trick Score and Trick Library; the idle screen and OSD glyphs; time zones and channel rules; Refresh Sync LEAD; the air unit's settings, video modes and power levels; Record on Arm; the telemetry track; the tones; the name and look of the logo and icons | GPL-3.0 |
 | [Open8030](https://github.com/gehee/Open8030) by mh1412 | Wireless protocol documentation, message checks, link rates | MIT |
 | [fpvDROID](https://github.com/apoorv1in/fpvDROID) by apoorv1in, who also made the N3 port | AR8030 PHY, LDPC decoder, H.265 record framing, OSD and command codecs | GPL-2.0-or-later |
 | [tinkerglass](https://github.com/tinkerglass-org/tinkerglass) | SDK, mod template, the `pcdisplay` mod's decoder and screen handling | AGPL-3.0-or-later |

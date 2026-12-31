@@ -38,6 +38,8 @@ AGPL. Each file names its sources. All of them were changed for this mod in Dece
   and their file), include/fpvos_motion.h (Dynamic HUD), service/fpvos_ui.c (clock, pairing texts, CPU load)
 - Menu: service/fpvos_ui_menu.c, include/fpvos_ui_menu.h (rows, labels, help texts, power levels)
 - Stats screen: service/fpvos_ui_stats.c, service/fpvos_ui_stats_page.c, include/fpvos_ui_stats.h
+- Trick Score and Trick Library: service/fpvos_ui_tricks.c, service/fpvos_ui_tricks_page.c, include/fpvos_ui_tricks.h,
+  include/fpvos_ui_tricks_page.h, test/fpvos_ui_tricks_test.c
 - Where You Fly: service/fpvos_ui_region.c, service/fpvos_ui_region_data.c, include/fpvos_ui_region.h (the time zones
   are tzdata's, public domain)
 - Refresh Sync LEAD: include/fpvos_lead.h, test/fpvos_lead_test.c

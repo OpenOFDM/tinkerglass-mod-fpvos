@@ -209,6 +209,8 @@ jobs:
           /tmp/fpvos_ui_region_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen service/fpvos_ui_stats.c test/fpvos_ui_stats_test.c -lm -o /tmp/fpvos_ui_stats_test
           /tmp/fpvos_ui_stats_test
+          cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude service/fpvos_ui_tricks.c test/fpvos_ui_tricks_test.c -lm -o /tmp/fpvos_ui_tricks_test
+          /tmp/fpvos_ui_tricks_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen service/fpvos_ui_menu.c service/ar8030_osd.c service/fpvos_ui_air.c service/fpvos_ui_region.c service/fpvos_ui_region_data.c test/fpvos_ui_menu_test.c -o /tmp/fpvos_ui_menu_test
           /tmp/fpvos_ui_menu_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen service/ar8030_osd.c service/fpvos_ui_air.c test/fpvos_ui_air_test.c -o /tmp/fpvos_ui_air_test

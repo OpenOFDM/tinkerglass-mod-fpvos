@@ -79,6 +79,7 @@ typedef struct {
 
 struct fpvos_ui_hud {
     font_t font[F_N];
+    font_t trick; /* the trick score's: one size for all of its words. None in an older asset set */
     uint8_t *osd;    /* osd_fpvos.bin (tools/hud/osd_fpvos), or NULL */
     uint8_t *bg;     /* the idle picture (idle_bg.bin), or NULL: a plain gradient in the theme's ground */
     uint8_t *title; int title_w, title_h; /* its wordmark */
@@ -193,6 +194,7 @@ fpvos_ui_hud *fpvos_ui_hud_open(const char *font_dir) {
     for (int i = 0; h && i < F_N; i++)
         if (load_font(&h->font[i], font_dir, names[i])) { fpvos_ui_hud_close(h); return NULL; }
     if (h) {
+        (void)load_font(&h->trick, font_dir, "trick");
         load_osd(h, font_dir);
         load_bg(h, font_dir);
         h->anim.arm_prev = -2;
@@ -208,6 +210,7 @@ fpvos_ui_hud *fpvos_ui_hud_open(const char *font_dir) {
 void fpvos_ui_hud_close(fpvos_ui_hud *h) {
     if (!h) return;
     for (int i = 0; i < F_N; i++) free(h->font[i].blob);
+    free(h->trick.blob);
     free(h->osd);
     free(h->bg);
     free(h->title);
@@ -2126,6 +2129,17 @@ void fpvos_ui_hud_box(uint32_t *px, int x0, int y0, int x1, int y1, uint32_t rgb
     if (y1 > FPVOS_UI_HUD_H) y1 = FPVOS_UI_HUD_H;
     for (int y = y0; y < y1; y++)
         for (int x = x0; x < x1; x++) blend(&px[y * FPVOS_UI_HUD_W + x], rgb, al);
+}
+
+int fpvos_ui_hud_letter(const fpvos_ui_hud *h, int c, fpvos_ui_letter *l) {
+    const font_t *f = h->trick.blob ? &h->trick : &h->font[F_BIG];
+    const uint8_t *g = glyph(f, (uint32_t)c);
+    if (!g) return 0;
+    const size_t start = 16u + (size_t)f->count * 20u, off = le32(g + 16);
+    *l = (fpvos_ui_letter){ f->blob + start + off, (int)le16(g + 4), (int)le16(g + 6), (int16_t)le16(g + 8), (int16_t)le16(g + 10) - f->ascent, (int)le16(g + 12),
+                            (int)le16(f->blob + 4) };
+    if (start + off + (size_t)l->w * (size_t)l->h > f->size) l->w = l->h = 0;
+    return 1;
 }
 
 static const font_t *sized(const fpvos_ui_hud *h, int size) {

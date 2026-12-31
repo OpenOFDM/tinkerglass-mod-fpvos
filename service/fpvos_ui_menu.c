@@ -22,6 +22,7 @@
 
 #include "fpvos_bind.h"
 #include "fpvos_ui_stats.h"
+#include "fpvos_ui_tricks.h"
 #include "fpvos_ui_region.h"
 #include "fpvos_rate.h"
 #include "tg_fpvos_contract.h"
@@ -65,6 +66,7 @@ static const setting_t SETTINGS[] = {
     { FPVOS_ROW_ALERT_START, "Startup Tone", "alert_start", 0, 0, 0 },
     { FPVOS_ROW_SOURCE, "Source", "dvr_source", 0, 0, 0 },
     { FPVOS_ROW_DYNAMIC, "Dynamic HUD", "dynamic_hud", 0, 0, 0 },
+    { FPVOS_ROW_TRICKS, "Trick Score", "trick_mode", 0, 0, 0 },
     { FPVOS_ROW_PICTURE, "Picture Size", "picture_size", 0, 0, 0 },
     { FPVOS_ROW_SYNC, "Refresh Sync", "refresh_sync", 0, 0, 0 },
     { FPVOS_ROW_LICENCE, "Amateur Licence", "amateur_licence", 0, 0, 0 },
@@ -96,6 +98,7 @@ static const setting_t SETTINGS[] = {
     { FPVOS_ROW_SEARCH, "Find Air Unit", "", 0, 0, 0 },
     { FPVOS_ROW_RECORD, "Record", "", 0, 0, 0 },
     { FPVOS_ROW_STATS, "Stats", "", 0, 0, 0 },
+    { FPVOS_ROW_LIBRARY, "Trick Library", "", 0, 0, 0 },
 };
 
 static const char *const R_NO_LINK = "Connect an air unit.";
@@ -260,7 +263,7 @@ static int32_t value_now(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, i
     case FPVOS_ROW_ALERT_AIR: case FPVOS_ROW_ALERT_REC: return w->no_buzzer ? m->want[id] & 2 : m->want[id];
     case FPVOS_ROW_WIDTH: return m->want[id] != FPVOS_UI_MENU_UNSET ? m->want[id] : m->width_default;
     case FPVOS_ROW_SOURCE: return m->want[id] != FPVOS_UI_MENU_UNSET ? m->want[id] : m->source_default;
-    case FPVOS_ROW_PICTURE: case FPVOS_ROW_LICENCE: case FPVOS_ROW_SYNC: case FPVOS_ROW_DYNAMIC: return m->want[id];
+    case FPVOS_ROW_PICTURE: case FPVOS_ROW_LICENCE: case FPVOS_ROW_SYNC: case FPVOS_ROW_DYNAMIC: case FPVOS_ROW_TRICKS: return m->want[id];
     case FPVOS_ROW_ZONE: return zone_of(m);
     case FPVOS_ROW_AREA: return zone_of(m) < 0 ? -1 : fpvos_zones[zone_of(m)].area;
     case FPVOS_ROW_COUNTRY: return zone_of(m) < 0 ? -1 : fpvos_zones[zone_of(m)].country;
@@ -337,6 +340,7 @@ void fpvos_ui_menu_list(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, in
         break;
     }
     case FPVOS_ROW_DYNAMIC: add(c, 0, "OFF"); add(c, 1, "SMALL"); add(c, 2, "MEDIUM"); add(c, 3, "EXTREME"); break;
+    case FPVOS_ROW_TRICKS: add(c, FPVOS_TRICKS_OFF, "OFF"); add(c, FPVOS_TRICKS_AUTO, "AUTO"); add(c, FPVOS_TRICKS_ON, "ON"); break;
     case FPVOS_ROW_PICTURE:
         for (int v = 60; v <= 100; v += 5) {
             snprintf(t, sizeof t, "%d%%", v);
@@ -691,7 +695,13 @@ static void other_rows(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, int
         control(m, w, out, n, FPVOS_ROW_VOLTS, NULL);
         control(m, w, out, n, FPVOS_ROW_CLOCK, NULL);
         control(m, w, out, n, FPVOS_ROW_DYNAMIC, NULL);
-        LATER("Trick Score", "Trick Library");
+        control(m, w, out, n, FPVOS_ROW_TRICKS, NULL);
+        {
+            fpvos_ui_menu_row *r = row_new(out, n, "Trick Library"); /* the tricks, how they are flown and how often each has landed */
+            r->id = FPVOS_ROW_LIBRARY;
+            r->action = 1;
+            snprintf(r->value, sizeof r->value, "OK: OPEN");
+        }
         break;
     case FPVOS_TAB_DISPLAY:
         control(m, w, out, n, FPVOS_ROW_THEME, NULL);
@@ -801,6 +811,8 @@ static const char *help_of(const char *name) {
         { "HUD Inset", "Brings the HUD's panels in from the edges, for optics that cut them off." },
         { "Source", "What REC captures: the FPV stream, or the screen." },
         { "Refresh Sync", "LEAD: the camera takes its pictures in time with this screen, so each waits less to be shown. TIGHT waits less still, with a few more late." },
+        { "Trick Score", "Reads freestyle tricks from the flight controller's gyro and scores them. AUTO scores while armed, ON on the bench too." },
+        { "Trick Library", "The tricks, how each is flown, and how often you have landed it." },
         { "Picture Size", "Shrink the whole picture if your optics clip the edges." },
         { "Record", "Starts or stops a recording; the record button does the same." },
         { "Folder", "Where the video as received is written. DJI's recorder has its own place." },
@@ -997,7 +1009,7 @@ static void undo(fpvos_ui_menu *m, const fpvos_ui_menu_world *w) {
 
 void fpvos_ui_menu_close(fpvos_ui_menu *m, const fpvos_ui_menu_world *w) {
     undo(m, w);
-    m->stats_open = 0;
+    m->stats_open = m->library_open = 0;
     m->stage = FPVOS_UI_MENU_CLOSED;
 }
 
@@ -1025,6 +1037,13 @@ void fpvos_ui_menu_key(fpvos_ui_menu *m, const fpvos_ui_menu_world *w, fpvos_btn
         if (key == FPVOS_KEY_BACK || key == FPVOS_KEY_LEFT) m->stats_open = 0;
         else if (key == FPVOS_KEY_UP && m->stats_window > 0) m->stats_window--;
         else if (key == FPVOS_KEY_DOWN && m->stats_window < FPVOS_UI_STATS_WINDOWS - 1) m->stats_window++;
+        return;
+    }
+    if (m->library_open) { /* BACK or LEFT closes it, UP and DOWN change the trick, OK flies it again */
+        if (key == FPVOS_KEY_BACK || key == FPVOS_KEY_LEFT) m->library_open = 0;
+        else if (key == FPVOS_KEY_UP) m->library_sel = (m->library_sel + FPVOS_MOVES - 1) % FPVOS_MOVES;
+        else if (key == FPVOS_KEY_DOWN) m->library_sel = (m->library_sel + 1) % FPVOS_MOVES;
+        if (key != FPVOS_KEY_RIGHT) m->library_again++;
         return;
     }
     if (m->stage == FPVOS_UI_MENU_CLOSED) {
@@ -1103,6 +1122,9 @@ void fpvos_ui_menu_key(fpvos_ui_menu *m, const fpvos_ui_menu_world *w, fpvos_btn
             act(m, &a);
         } else if (r && r->action && r->id == FPVOS_ROW_STATS) {
             m->stats_open = 1;
+        } else if (r && r->action && r->id == FPVOS_ROW_LIBRARY) {
+            m->library_open = 1;
+            m->library_again++;
         } else if (r && r->action && r->id == FPVOS_ROW_RECORD) {
             const fpvos_ui_menu_act a = { .type = FPVOS_ACT_RECORD };
             act(m, &a);
@@ -1159,6 +1181,7 @@ void fpvos_ui_menu_init(fpvos_ui_menu *m) {
     for (int id = FPVOS_ROW_VOLTS; id <= FPVOS_ROW_DEBUG; id++) m->want[id] = 0;
     m->want[FPVOS_ROW_HUD_SCALE] = 10;
     m->want[FPVOS_ROW_DYNAMIC] = 0;
+    m->want[FPVOS_ROW_TRICKS] = FPVOS_TRICKS_AUTO;
     m->want[FPVOS_ROW_PICTURE] = 100;
     m->want[FPVOS_ROW_SYNC] = 1;
     m->want[FPVOS_ROW_LICENCE] = 0;
