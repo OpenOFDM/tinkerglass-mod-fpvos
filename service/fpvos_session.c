@@ -82,7 +82,7 @@ int fpvos_radio_claimed(void) {
 }
 
 static int boot_id(char *out, size_t cap) {
-    const int fd = open("/proc/sys/kernel/random/boot_id", O_RDONLY | O_CLOEXEC);
+    const int fd = open(TG_FPVOS_BOOT_ID, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
     const ssize_t n = read(fd, out, cap - 1);
     close(fd);

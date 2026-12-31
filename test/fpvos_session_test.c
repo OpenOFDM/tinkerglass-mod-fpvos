@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 
+#include "fpvos_analog.h"
 #include "fpvos_session.h"
 #include "fpvos_view_internal.h"
 #include "tg_fpvos_contract.h"
@@ -270,8 +271,37 @@ static void radio(void) {
     assert(!claim());    assert(!fpvos_radio_claimed());
 }
 
+/* Whether Analog has the radio: its lock, and its note of this boot */
+static void analog(void) {
+    char dir[] = "/tmp/fpvos_analog_XXXXXX", lock[64], mark[64], leave[64], boot[64] = "", cmd[80];
+    assert(mkdtemp(dir));
+    snprintf(lock, sizeof lock, "%s/" TG_FPVOS_ANALOG_LOCK, dir);
+    snprintf(mark, sizeof mark, "%s/" TG_FPVOS_ANALOG_RADIO, dir);
+    snprintf(leave, sizeof leave, "%s/" TG_FPVOS_ANALOG_LEAVE, dir);
+    assert(fpvos_analog_state("/tmp/fpvos_no_analog") == 0 && fpvos_analog_leave("/tmp/fpvos_no_analog") != 0); /* not installed */
+    assert(fpvos_analog_state(dir) == 0);
+    const int fd = open(lock, O_RDWR | O_CREAT, 0644);
+    assert(fd >= 0 && fpvos_analog_state(dir) == 0);
+    assert(flock(fd, LOCK_EX | LOCK_NB) == 0 && fpvos_analog_state(dir) == 1);
+    assert(fpvos_analog_leave(dir) == 0 && has(leave, "1\n"));
+    const int b = open(TG_FPVOS_BOOT_ID, O_RDONLY);
+    assert(b >= 0 && read(b, boot, sizeof boot - 1) > 0);
+    close(b);
+    put(mark, boot);
+    close(fd);
+    assert(fpvos_analog_state(dir) == 1); /* it died with the radio */
+    boot[0] = boot[0] == '0' ? '1' : '0';
+    put(mark, boot);
+    assert(fpvos_analog_state(dir) == 0); /* before a restart */
+    put(mark, "");
+    assert(fpvos_analog_state(dir) == -1);
+    snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
+    assert(system(cmd) == 0);
+}
+
 int main(void) {
     policy();
+    analog();
     setting();
     units();
     radio();

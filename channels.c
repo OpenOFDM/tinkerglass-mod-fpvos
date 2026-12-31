@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include "fpvos_air.h"
+#include "fpvos_analog.h"
 #include "fpvos_channels.h"
 #include "fpvos_session.h"
 #include "fpvos_video.h"
@@ -241,6 +242,76 @@ static int stop_session(tg_ui *ui) {
     return -1;
 }
 
+/* A popup over whatever is on the screen. The menu that started this may still be closing: tried again for a while. */
+static tg_ui *popup(const char *app) {
+    tg_ui *ui = NULL;
+    for (int i = 0; i < 4 && !ui; i++) {
+        if (i) usleep(300000);
+        ui = tg_ui_open_popup(app);
+    }
+    if (ui) {
+        tg_ui_key_sounds(ui);
+        (void)tg_ui_load_palette(ui);
+    }
+    return ui;
+}
+
+static void note(tg_ui *ui, const char *title, const char *text) {
+    tg_ui_message(ui, title, text);
+    tg_ui_present(ui);
+    for (int i = 0; i < NOTE_WAIT_S * 10; i++) {
+        const int k = tg_ui_key(ui, 100);
+        if (k == TG_UI_OK || k == TG_UI_BACK || k == TG_UI_EXIT) return;
+    }
+}
+
+/* Another mod that has the radio and cannot be asked for it here, NULL: none */
+static const char *other_mod(void) {
+    if (fpvos_lock_held(TG_PATH_RUN "/" TG_FPVOS_OPEN_OFDM_LOCK)) return "OpenOFDM has the radio";
+    if (fpvos_lock_held(TG_PATH_RUN "/" TG_FPVOS_RAVEN_LOCK) || fpvos_lock_held(TG_FPVOS_RAVEN_STANDALONE_LOCK)) return "Raven has the radio";
+    return NULL;
+}
+
+/* Before a session: Analog is stopped if the pilot agrees, and has given the radio back when this returns 1. 0: no session */
+static int radio_ready(void) {
+    const char *other = other_mod(), *error = "Cannot tell whether Analog has the radio";
+    int state = fpvos_analog_state(TG_PATH_ANALOG_DIR), ok = 0;
+    if (!state && !other) return 1;
+    tg_ui *ui = popup("fpvos_switch");
+    if (!ui) return 0;
+    if (!state) {
+        note(ui, other, "Close it first, then choose FPVOS again");
+        tg_ui_close(ui);
+        return 0;
+    }
+    if (state > 0) {
+        tg_ui_message(ui, "", "");
+        if (tg_ui_dialog(ui, "Switch to fpvOS?", "Analog is running and has the radio. Its video stops when you switch.", "Switch", "Keep Analog", 0) != 1) {
+            tg_ui_close(ui);
+            return 0;
+        }
+        state = fpvos_analog_state(TG_PATH_ANALOG_DIR);
+        if (state > 0 && fpvos_analog_leave(TG_PATH_ANALOG_DIR) != 0) error = "Analog could not be asked to stop";
+        else if (state > 0) {
+            tg_ui_message(ui, "Switching to fpvOS", "Analog gives the radio back");
+            tg_ui_present(ui);
+            for (int ms = 0; ms < TG_FPVOS_ANALOG_WAIT_MS && state > 0; ms += 100) {
+                const int k = tg_ui_key(ui, 100);
+                if (k == TG_UI_BACK || k == TG_UI_EXIT) {
+                    tg_ui_close(ui);
+                    return 0;
+                }
+                state = fpvos_analog_state(TG_PATH_ANALOG_DIR);
+            }
+            if (state > 0) error = "Analog did not give the radio back";
+        }
+        ok = !state;
+    }
+    if (!ok) note(ui, error, "Choose a DJI aircraft, wait for O4, then choose FPVOS again");
+    tg_ui_close(ui);
+    return ok;
+}
+
 int main(int argc, char **argv) {
     const char *data = getenv("TG_DATA_DIR"), *run = getenv("TG_RUN_DIR");
     snprintf(g_data, sizeof g_data, "%s", data && *data ? data : TG_PATH_DATA "/fpvos");
@@ -276,6 +347,7 @@ int main(int argc, char **argv) {
             if (runs()) return 0; /* the session takes it up */
         }
     }
+    if (!radio_ready()) return 0;
     char mod[256], bin[300];
     snprintf(mod, sizeof mod, "%s/mods/fpvos", fpvos_current_dir());
     execl(fpvos_view_bin(bin, sizeof bin, mod), "fpvos_view", "session", what == DO_PAIR ? "--pair" : (char *)NULL, (char *)NULL);

@@ -87,7 +87,7 @@ cd /path/to/tinkerglass
 ## Fly
 
 1. **Pair, once:** Mods > fpvOS > **Pair**, then press the air unit's pairing button.
-2. **Start:** in Select Aircraft, choose **FPVOS**.
+2. **Start:** in Select Aircraft, choose **FPVOS**. If the Analog mod is running, fpvOS asks first, then stops it and starts.
 3. **Stop:** choose another aircraft there. BACK does not end a session. DJI's own radio firmware is loaded again.
 
 To record by itself from arming to disarming, turn on DJI's setting for that and keep **Low power while disarmed** on. DJI's
