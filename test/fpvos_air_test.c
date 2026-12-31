@@ -184,6 +184,20 @@ static void test_offer(void) {
     }
     assert(fpvos_air_chosen(c, fpvos_air_offer("Ascent Lite", 1, 0, c), 501) == 1); /* set for another one */
     assert(fpvos_air_chosen(c, fpvos_air_offer("BETAFPV P1 Air", 1, 0, c), 317) == 3);
+    assert(fpvos_air_chosen(c, fpvos_air_offer("BETAFPV P1 Air", 1, 0, c), 200) == 3);
+    /* clamping preserves fixed vs. "up to" (issue #32: P1 Fixed 200 mW must not map to Auto 151) */
+    assert(fpvos_air_clamp(25, "BETAFPV P1 Air", 1, 0) == 25);
+    assert(fpvos_air_clamp(100, "BETAFPV P1 Air", 1, 0) == 100 && fpvos_air_clamp(101, "BETAFPV P1 Air", 1, 0) == 101);
+    assert(fpvos_air_clamp(150, "BETAFPV P1 Air", 1, 0) == 150 && fpvos_air_clamp(151, "BETAFPV P1 Air", 1, 0) == 151);
+    assert(fpvos_air_clamp(200, "BETAFPV P1 Air", 1, 0) == 200 && fpvos_air_clamp(201, "BETAFPV P1 Air", 1, 0) == 201);
+    assert(fpvos_air_clamp(316, "BETAFPV P1 Air", 1, 0) == 200 && fpvos_air_clamp(317, "BETAFPV P1 Air", 1, 0) == 201);
+    assert(fpvos_air_clamp(500, "BETAFPV P1 Air", 1, 0) == 200 && fpvos_air_clamp(501, "BETAFPV P1 Air", 1, 0) == 201);
+    assert(fpvos_air_clamp(200, "Ascent Lite", 1, 0) == 100 && fpvos_air_clamp(201, "Ascent Lite", 1, 0) == 101);
+    assert(fpvos_air_clamp(200, "Ascent Lite+", 0, 0) == 200 && fpvos_air_clamp(201, "Ascent Lite+", 0, 0) == 101);
+    assert(fpvos_air_clamp(400, "Ascent Lite+", 1, 0) == 316 && fpvos_air_clamp(401, "Ascent Lite+", 1, 0) == 317);
+    assert(fpvos_air_clamp(400, "Ascent Lite+", 1, 1) == 400 && fpvos_air_clamp(401, "Ascent Lite+", 1, 1) == 401);
+    assert(fpvos_air_clamp(4000, "Ascent GT Pro 4W", 1, 1) == 4000 && fpvos_air_clamp(4001, "Ascent GT Pro 4W", 1, 1) == 4001);
+    assert(fpvos_air_clamp(4000, "Ascent GT Pro 4W", 0, 0) == 500 && fpvos_air_clamp(4001, "Ascent GT Pro 4W", 0, 0) == 501);
     ar8030_air_report v = { .videos = 5u, .p864 = 1 };
     char note[64];
     assert(fpvos_air_note(&v, note, sizeof note) == 0);

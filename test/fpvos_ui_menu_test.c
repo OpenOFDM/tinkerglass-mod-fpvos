@@ -506,6 +506,28 @@ static void test_air_units(void) {
     p.air.power = 4001;
     fpvos_ui_menu_list(&m, &w, FPVOS_ROW_PWR, &c);
     assert(c.n > 2 && !strcmp(c.label[c.n - 1], "4W max") && !strcmp(c.label[c.n - 2], "2.5W max"));
+    /* Lite+ fine levels: 316 mW fixed vs 317 mW AUTO (316 % 5 == 1 must not invert mode) */
+    start();
+    w.linked = w.can_send = 1;
+    message(0x50u, (const uint8_t *)"model=Ascent\nboard=472\n", 23u);
+    message(4u, version, sizeof version);
+    p.air.power = 316;
+    assert(!strcmp(find(FPVOS_TAB_RADIO, "TX Power Mode")->value, "FIXED"));
+    assert(!strcmp(find(FPVOS_TAB_RADIO, "TX Power")->value, "316mW"));
+    p.air.power = 317;
+    assert(!strcmp(find(FPVOS_TAB_RADIO, "TX Power Mode")->value, "AUTO"));
+    assert(!strcmp(find(FPVOS_TAB_RADIO, "TX Power")->value, "316mW max"));
+    /* P1 Air: switching from AUTO 200 mW (201) to FIXED sends 200 */
+    start();
+    w.linked = w.can_send = 1;
+    p1();
+    p.air.power = 201;
+    go(1, "TX Power Mode");
+    key(FPVOS_KEY_OK, 1);
+    key(FPVOS_KEY_UP, 1);
+    key(FPVOS_KEY_OK, 1);
+    const fpvos_ui_menu_act a = take_send();
+    assert(a.cmd == 0x22u && a.len == 2u && (a.data[0] | (a.data[1] << 8)) == 200);
 }
 
 int main(void) {
