@@ -104,7 +104,7 @@ kept for each air unit. What an air unit cannot do is left out.
 
 | Page | What it does |
 |---|---|
-| **Channels** | A fixed channel, **AUTO** (the quietest, chosen once) or **AUTO HOP** (the air unit changes channel as it needs) |
+| **Channels** | A fixed channel, **AUTO** (the quietest, chosen once), **AUTO LEAVE** (the same, and away from it when it is jammed; not tried against a real jammer) or **AUTO HOP** (the air unit changes channel as it needs) |
 | **Pair** | Choose this, then press the air unit's pairing button |
 | **Air unit power** | What the air unit may send with when armed. 25 mW unless you choose more; more reaches further and gets hotter |
 | **Video mode** | Size and rate of the picture, 1080p 60 unless you choose another. More pictures a second mean less delay |

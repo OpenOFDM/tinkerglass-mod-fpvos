@@ -22,8 +22,8 @@ int main(void) {
     char dir[] = "/tmp/fpvos_ch_XXXXXX", t[32];
     assert(mkdtemp(dir));
     assert(saved(dir, "channel=24\n") == 24 && saved(dir, "channel=3\n") == FPVOS_CH_AUTO);
-    static const int all[6] = { FPVOS_CH_AUTO, FPVOS_CH_HOP, 23, 24, 25, 15 };
-    for (int i = 0; i < 6; i++) {
+    static const int all[7] = { FPVOS_CH_AUTO, FPVOS_CH_HOP, FPVOS_CH_LEAVE, 23, 24, 25, 15 };
+    for (int i = 0; i < 7; i++) {
         fpvos_ch_text(all[i], t, sizeof t);
         assert(saved(dir, t) == all[i]);
     }
@@ -87,6 +87,9 @@ int main(void) {
         for (; i < 30 && s == FPVOS_PLACE_NOTHING; i++) s = fpvos_place_step(&p, FPVOS_CH_AUTO, 1, 15, &l, i >= k_auto[k].from ? k_auto[k].clean : 0);
         assert(s == FPVOS_PLACE_LIST && p.to == k_auto[k].to && i == (k_auto[k].from < FPVOS_CH_LOOK_S ? k_auto[k].from : FPVOS_CH_LOOK_S) + 1);
     }
+    /* AUTO LEAVE begins as AUTO does */
+    p = (fpvos_place){ 0 };
+    assert(fpvos_place_step(&p, FPVOS_CH_LEAVE, 1, 15, &l, 12) == FPVOS_PLACE_LIST && p.to == 23 && p.n == 4);
     printf("fpvos_channels_test: ok\n");
     return 0;
 }

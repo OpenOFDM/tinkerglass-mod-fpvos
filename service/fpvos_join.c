@@ -33,6 +33,7 @@
 #include "fpvos_air_set.h"
 #include "fpvos_channels.h"
 #include "fpvos_hop.h"
+#include "fpvos_jam.h"
 #include "fpvos_l1c_lite.h"
 #include "fpvos_beep.h"
 #include "fpvos_ui.h"
@@ -301,6 +302,8 @@ typedef struct {
     char             channel_path[320]; /* run/fpvos/channel */
     fpvos_place      place;         /* getting it to the channel that is chosen */
     fpvos_ch_levels  levels;        /* AUTO: how loud they were */
+    fpvos_jam_seen   jam_seen, jam_was; /* the half bursts so far, __atomic: the USB thread's; at the last look */
+    fpvos_jam        jam;
     uint8_t          channel, on_air; /* the one the link is on; the one the modem says it is on */
     uint32_t         hops;          /* changes, as the modem counts them */
     int              hud_quality;   /* __atomic: of the last second, for the HUD */
@@ -1262,11 +1265,27 @@ static void join_video_setting(join_ctx *c, int linked) {
     join_video_again(c, "another video mode", FPVOS_END_SETTING, c->mode_step > 1);
 }
 
+/* AUTO LEAVE, once a second: the last one's bursts, and whether to go. `settled`: linked, and the modem goes along */
+static void join_jam(join_ctx *c, int settled) {
+    const fpvos_jam_seen n = { __atomic_load_n(&c->jam_seen.bursts, __ATOMIC_RELAXED), __atomic_load_n(&c->jam_seen.jammed, __ATOMIC_RELAXED),
+                               __atomic_load_n(&c->jam_seen.halves, __ATOMIC_RELAXED), __atomic_load_n(&c->jam_seen.failed, __ATOMIC_RELAXED) };
+    const fpvos_jam_seen s = { n.bursts - c->jam_was.bursts, n.jammed - c->jam_was.jammed, n.halves - c->jam_was.halves, n.failed - c->jam_was.failed };
+    c->jam_was = n;
+    if (s.jammed) printf("join: channel: %u of %u bursts with something else on %d MHz, %u of %u half bursts lost\n", s.jammed, s.bursts, fpvos_ch_mhz(c->channel), s.failed, s.halves);
+    if (!settled || c->place.step || c->place.chosen != FPVOS_CH_LEAVE) return;
+    const int to = fpvos_jam_step(&c->jam, &c->levels, join_now_us(), c->channel, &s);
+    if (to && fpvos_place_leave(&c->place, to)) printf("join: channel: %d MHz is jammed: leaving it\n", fpvos_ch_mhz(c->channel));
+}
+
 /* Once a second: the link goes to the channel that is chosen (fpvos_channels.h), armed or not. The modem goes along by itself: for that it has to
  * follow the bursts by itself. */
 static void join_place(join_ctx *c, int linked) {
     if (!c->session && !c->seek) return; /* --no-seek */
-    if (!linked || !c->live_tx || fpvos_ch_row(c->channel) < 0 || !(c->track & S2_FIQ_TRACK_REPLIES) || !join_width_seek(c)) return;
+    if (!linked || !c->live_tx || fpvos_ch_row(c->channel) < 0 || !(c->track & S2_FIQ_TRACK_REPLIES) || !join_width_seek(c)) {
+        join_jam(c, 0);
+        return;
+    }
+    join_jam(c, 1);
     pthread_mutex_lock(&c->s_mu);
     const int busy = c->link.set_left != 0u;
     const uint32_t links = c->link.links;
@@ -1277,7 +1296,7 @@ static void join_place(join_ctx *c, int linked) {
     const int told = came && join_now_us() < came + WIDTH_GONE_US && __atomic_load_n(&c->burst_head[5], __ATOMIC_RELAXED) >= 64u;
     const int clean = told ? (int)(__atomic_load_n(&c->burst_head[15], __ATOMIC_RELAXED) >> 24) : 0;
     const int chosen = fpvos_ch_load(c->data), step = fpvos_place_step(p, chosen, links, c->channel, &c->levels, clean), hop = chosen == FPVOS_CH_HOP;
-    if (step == FPVOS_PLACE_LIST && chosen == FPVOS_CH_AUTO)
+    if (step == FPVOS_PLACE_LIST && fpvos_ch_auto(chosen))
         printf("join: channel: AUTO: %d MHz (on %d, the signal %d dB over the noise there; 0: not known)\n", fpvos_ch_mhz(p->to), fpvos_ch_mhz(c->channel), clean);
     if (step == FPVOS_PLACE_LIST || step == FPVOS_PLACE_GO) {
         pthread_mutex_lock(&c->s_mu);
@@ -1411,6 +1430,19 @@ static void join_fall_slot(join_ctx *c, const uint8_t *slot) {
     memcpy(comb, slot + S2_FIQ_COMB_OFF, 4u);
     memcpy(comb + 1, slot + S2_FIQ_COMB2_OFF, 4u);
     if (fpvos_fall_put(&c->falls_kept, (const uint32_t *)(const void *)slot, gain, comb)) __atomic_store_n(&c->falls_due, 1, __ATOMIC_RELEASE);
+}
+/* The same for fpvos_jam.h: is something else on the channel? */
+static void join_jam_slot(join_ctx *c, const uint8_t *slot) {
+    uint32_t gain[4];
+    const uint32_t *w = (const uint32_t *)(const void *)slot;
+    memcpy(gain, slot + S2_FIQ_RXGAIN_OFF, 8u);
+    memcpy(gain + 2, slot + S2_FIQ_RXGAIN2_OFF, 8u);
+    fpvos_jam_seen s = c->jam_seen;
+    fpvos_jam_half(&s, w + 16u + FPVOS_BURST_HEAD, w[15] >> 24, gain);
+    __atomic_store_n(&c->jam_seen.bursts, s.bursts, __ATOMIC_RELAXED);
+    __atomic_store_n(&c->jam_seen.jammed, s.jammed, __ATOMIC_RELAXED);
+    __atomic_store_n(&c->jam_seen.halves, s.halves, __ATOMIC_RELAXED);
+    __atomic_store_n(&c->jam_seen.failed, s.failed, __ATOMIC_RELAXED);
 }
 static void join_fall_report(join_ctx *c) {
     if (!__atomic_load_n(&c->falls_due, __ATOMIC_ACQUIRE)) return;
@@ -1566,6 +1598,7 @@ static int join_fiq_cb(const uint8_t *slot, void *ctx) {
         __atomic_store_n(&c->burst_us, join_now_us(), __ATOMIC_RELAXED);
         join_gap_slot(c);
         join_fall_slot(c, slot);
+        join_jam_slot(c, slot);
         join_peek_slot(c, slot);
     }
     if (__atomic_load_n(&c->ring_on, __ATOMIC_ACQUIRE) && len != S2_FIQ_BINS_BYTES && len != S2_FIQ_WORDS_BYTES &&
@@ -2841,7 +2874,7 @@ static int join_radio_up(join_ctx *c, const join_radio *r, int *loaded, int leve
     if (!*loaded || s2_bridge_tune_5g(open8030_channel_freq_khz(c->channel) / 1000u, 0x104u, &rst, 5000) != 0) return 0;
     if (r->rx_b2 >= 0) (void)s2_bridge_set_ant_sw((uint32_t)r->rx_b2 & 0x3fu, 1u, 0u, NULL, 1000);
     if (r->live && !join_tx_setup(c, r)) return 0;
-    if (levels && r->live && !c->pairing && (c->session || getenv("FPVOS_AIR")) && fpvos_ch_row(c->channel) >= 0 && fpvos_ch_load(c->data) == FPVOS_CH_AUTO) join_levels(c);
+    if (levels && r->live && !c->pairing && (c->session || getenv("FPVOS_AIR")) && fpvos_ch_row(c->channel) >= 0 && fpvos_ch_auto(fpvos_ch_load(c->data))) join_levels(c);
     return 1;
 }
 

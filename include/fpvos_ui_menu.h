@@ -30,7 +30,7 @@
 #define FPVOS_UI_MENU_UNSET   INT32_MIN
 #define FPVOS_UI_MENU_SIDE_TABS 5
 
-/* Channel Mode: the channel chosen is stayed on (fpvos_channels.h has AUTO and AUTO HOP only) */
+/* Channel Mode: the channel chosen is stayed on (fpvos_channels.h has AUTO, AUTO LEAVE and AUTO HOP only) */
 #define FPVOS_UI_CH_FIXED 1
 
 /* What the air unit and fpvDROID call a channel (12 in order of frequency), which is what the goggles show; one the list does
@@ -76,7 +76,7 @@ typedef enum {
 typedef enum { FPVOS_ACT_SEND, FPVOS_ACT_BIND, FPVOS_ACT_MOVE, FPVOS_ACT_SAVE, FPVOS_ACT_SEARCH, FPVOS_ACT_RECORD, FPVOS_ACT_CH_MODE } fpvos_act_type;
 typedef struct {
     uint8_t type, cmd, len, data[6]; /* SEND: an air command */
-    int     channel;                 /* MOVE; CH_MODE: FPVOS_CH_AUTO, FPVOS_CH_HOP or FPVOS_UI_CH_FIXED */
+    int     channel;                 /* MOVE; CH_MODE: FPVOS_CH_AUTO, _LEAVE, _HOP or FPVOS_UI_CH_FIXED */
 } fpvos_ui_menu_act;
 
 typedef struct {
@@ -105,7 +105,7 @@ typedef struct {
     int free_mb;                        /* room left there, -1: not known */
     int searching;                      /* the number of the channel a search is listening on, 0: none */
     int channel;                        /* the one in use */
-    int channel_mode;                   /* FPVOS_UI_CH_FIXED, FPVOS_CH_AUTO or FPVOS_CH_HOP */
+    int channel_mode;                   /* FPVOS_UI_CH_FIXED, FPVOS_CH_AUTO, _LEAVE or _HOP */
     int width_mhz;                      /* the link's, 0: not known */
     const uint8_t *channels;            /* the ones it can move to */
     const uint16_t *mhz;
