@@ -290,6 +290,29 @@ int main(void) {
     assert(fpvos_key_whole(&k, 1880000u) == 880000u && !fpvos_key_due(&k, 9000000u));
     fpvos_key_broken(&k, 1890000u); /* it was damaged itself, or the next one is */
     assert(!fpvos_key_due(&k, 1890000u) && fpvos_key_due(&k, 1950000u));
+    /* Where intra refresh may do: 17 whole pictures and nothing is asked for; another loss begins them anew, but not the time */
+    k = (fpvos_key){ 0 };
+    uint64_t at = 5000000u;
+    fpvos_key_lost(&k, at, 1);
+    for (int i = 0; i < 16; i++) assert(!fpvos_key_due(&k, at) && !fpvos_key_picture(&k, at += 16667u));
+    assert(fpvos_key_picture(&k, at += 16667u) == 17u * 16667u && !k.broken && !k.asks && !fpvos_key_due(&k, at + 9000000u));
+    fpvos_key_lost(&k, at, 1);
+    for (int i = 0; i < 10; i++) assert(!fpvos_key_picture(&k, at += 16667u));
+    fpvos_key_lost(&k, at, 1);
+    for (int i = 0; i < 10; i++) assert(!fpvos_key_due(&k, at) && !fpvos_key_picture(&k, at += 16667u));
+    assert(fpvos_key_due(&k, at += 16667u) && k.asks == 1u && !fpvos_key_due(&k, at + 1u));
+    for (int i = 0; i < 40; i++) assert(!fpvos_key_picture(&k, at + 2u));   /* from then on it takes the keyframe */
+    fpvos_key_lost(&k, at + 3u, 1);
+    assert(!k.refresh && fpvos_key_whole(&k, at + 4u));
+    fpvos_key_lost(&k, at += 9000000u, 1);                                  /* nothing more comes */
+    assert(!fpvos_key_due(&k, at + FPVOS_KEY_STILL_US - 1u) && fpvos_key_due(&k, at + FPVOS_KEY_STILL_US));
+    k = (fpvos_key){ 0 };
+    fpvos_key_lost(&k, at, 1);
+    fpvos_key_broken(&k, at + 1u);                                          /* the decoder needs one: at once */
+    assert(fpvos_key_due(&k, at + 1u));
+    k = (fpvos_key){ 0 };
+    fpvos_key_lost(&k, at, 0);
+    assert(fpvos_key_due(&k, at));
 
     assert(fpvos_rate_quality(0, 0) == 0 && fpvos_rate_quality(300, 0) == 100 && fpvos_rate_quality(100, 1) == 80);
     assert(fpvos_rate_quality(100, 5) == 55 && fpvos_rate_quality(100, 100) == 1);
