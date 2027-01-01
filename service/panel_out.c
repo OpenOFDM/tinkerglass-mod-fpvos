@@ -64,7 +64,12 @@ int panel_out_open(panel_out *p, void *hal, void *disp) {
     if (!p->timing_get || p->timing_get(disp, w) != 0) return -1;
     printf("panel: %.2f Hz: %u kHz, %u x %u\n", rate(p), w[T_KHZ], w[T_H], w[T_V]);
     if (!p->timing_set || !p->mode_set || !p->output || !p->wait_sync) return -1;
-    return w[T_KHZ] == k_timing[T_KHZ] && w[T_W] == k_timing[T_W] && w[T_ROWS] == k_timing[T_ROWS] && fabs(rate(p) - 100.0) < 1.0 ? 0 : -1;
+    if (w[T_KHZ] != k_timing[T_KHZ] || w[T_W] != k_timing[T_W] || w[T_ROWS] != k_timing[T_ROWS] || rate(p) <= 0.0) return -1;
+    if (fabs(rate(p) - 100.0) >= 1.0) { /* the same panel, left at another of DJI's rates */
+        memcpy(p->found, w, sizeof w);
+        p->found_other = 1;
+    }
+    return 0;
 }
 
 /* The child does nothing but system calls before it runs our program anew: other threads may hold any lock. */
@@ -180,10 +185,29 @@ static int own_again(panel_out *p) {
     return -1;
 }
 
+/* From its own 100 Hz to the rate it had when we came. If that fails it is left at 100 Hz, which is right for DJI's software too. */
+static int found_again(panel_out *p) {
+    const double want = p->found[T_KHZ] * 1e3 / ((double)p->found[T_H] * p->found[T_V]);
+    for (int i = 0; i < 5; i++) {
+        uint32_t w[64];
+        memcpy(w, p->found, sizeof w);
+        (void)p->wait_sync(p->disp);
+        const int r = p->output(p->disp, 0) != 0 || p->timing_set(p->disp, w) != 0;
+        const int o = output_on(p); /* in any case */
+        usleep(35000);
+        if (!r && o == 0 && fabs(rate(p) - want) < 0.5 && fabs(seen_rate(p) - want) < 3.0) return 0;
+    }
+    return own_again(p);
+}
+
 int panel_out_restore(panel_out *p) {
     int r = 0;
     if (p->h) {
         r = own_again(p);
+        if (!r && p->found_other) {
+            r = found_again(p);
+            printf("panel: back at %.2f Hz\n", rate(p));
+        }
         if (r) fprintf(stderr, "panel: KEEPS OUR TIMING: restart the goggles before playing a video\n");
         else p->h = p->v = 0;
     }

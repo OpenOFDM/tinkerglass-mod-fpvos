@@ -10,6 +10,8 @@
 #ifndef FPVOS_PANEL_OUT_H
 #define FPVOS_PANEL_OUT_H
 
+#include <stdint.h>
+
 typedef struct {
     void *disp;
     int (*timing_get)(void *, void *);
@@ -20,10 +22,12 @@ typedef struct {
     int h, v;           /* the timing set, 0: its own */
     int again;
     int guard;          /* socket to the guard process, -1: none */
+    int found_other;    /* DJI's software had left it at another rate than its 100 Hz: `found`, which it gets back */
+    uint32_t found[64];
 } panel_out;
 
-/* `hal`: libduml_hal.so, `disp`: the open display. Prints the refresh rate. Returns -1 if this is not the panel we know at
- * its own 100 Hz, or its timing cannot be changed. */
+/* `hal`: libduml_hal.so, `disp`: the open display. Prints the refresh rate. Returns -1 if this is not the panel we know, or
+ * its timing cannot be changed. DJI's software leaves it at 59.91 Hz at times; it stays there until panel_out_align(). */
 int panel_out_open(panel_out *p, void *hal, void *disp);
 /* Sets the timing if it is another, and has a refresh begin at at + k * its period, or little later. `refresh`: when one did. Times in us of
  * CLOCK_MONOTONIC. Takes some 30 ms, or 90 with a new timing; the panel is dark meanwhile. After -1: restore. */
@@ -32,7 +36,7 @@ int panel_out_align(panel_out *p, int h, int v, double at, double *refresh);
 int panel_out_is_ours(const panel_out *p);
 /* The next panel_out_align() sets the timing even if it is the same: the panel does not do what the driver says */
 void panel_out_again(panel_out *p);
-/* Its own mode again, if it was changed, and the output on */
+/* The mode it was found in again, if it was changed, and the output on */
 int panel_out_restore(panel_out *p);
 /* The same without having opened it: for the guard */
 int panel_out_reset(void *hal, void *disp);
