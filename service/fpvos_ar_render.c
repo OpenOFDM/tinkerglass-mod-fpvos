@@ -6,6 +6,7 @@
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only
  */
+#define _POSIX_C_SOURCE 200809L
 #include "fpvos_ar_render.h"
 
 #include <math.h>

@@ -94,7 +94,7 @@ typedef struct {
     double           summary_last_s;
     double           summary_all_best_s;
     int              summary_new_best;
-    char             summary_course[32];
+    char             summary_course[48];
     double           summary_rem_s;
     double           summary_laps_s[3];
     int              summary_n_laps_s;
