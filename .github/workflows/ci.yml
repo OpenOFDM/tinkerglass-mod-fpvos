@@ -17,6 +17,8 @@ jobs:
           repository: tinkerglass-org/tinkerglass
           ref: e3f042a0aa020f578f146202488c86340207a33f
           path: tinkerglass
+      - name: Run the simulated link, with the modem's own firmware
+        run: sh test/fpvos_twin.sh
       - name: Run host C unit tests
         run: |
           cc -std=c11 -Wall -Wextra -Werror -Iinclude \

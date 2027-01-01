@@ -61,6 +61,13 @@ static int rate_of(int mcs) {
 }
 static ar8030_ldpc_rate code_of(int mcs) { return mcs == 10 ? AR8030_LDPC_R23 : mcs == 5 || mcs == 8 ? AR8030_LDPC_R34 : AR8030_LDPC_R12; }
 
+/* At 10 MHz: how strong somebody else is on the tones beside the link's, 1: as the link itself */
+double burst_test_beside = 0.0;
+
+/* Not all of it by chance: a code word's data bits, given the first of its half (0, 1) and which it is there; header symbol 1's tones, 1 or -1 */
+void (*burst_test_bits)(int half, int word, int data, uint8_t *bits) = 0;
+const int8_t *burst_test_head = 0;
+
 /* A burst as it is sent, from sample LEAD on; `echo`: through a channel with an echo of 6 samples. `sent`: its code words' data bits, a
  * byte a bit, half by half. `which`: symbol 0. Returns the samples. */
 int burst_test_air(const ar8030_burst_tables *t, int mcs, int which, int echo, uint32_t seed, ar8030_cf *air, uint8_t (*sent)[L]);
@@ -68,7 +75,7 @@ int burst_test_air(const ar8030_burst_tables *t, int mcs, int which, int echo, u
     static ar8030_cf bins[2048];
     static float point[24][AR8030_BURST_TONES][2];
     static uint8_t is_data[24][AR8030_BURST_TONES], high[24][AR8030_BURST_TONES][2];
-    const int n = t->tones, fft = t->fft, cp = fft / 16, rate_no = rate_of(mcs), pairs = (int)fpvos_burst_pairs((uint32_t)rate_no, (uint32_t)t->m), r = rate_no - 1, len = LEAD + 27 * t->symbol + 512;
+    const int n = t->tones, fft = t->fft, cp = fft / 16, rate_no = rate_of(mcs), pairs = (int)fpvos_burst_pairs((uint32_t)rate_no, (uint32_t)t->link), r = rate_no - 1, on = FPVOS_BURST_ON(t->link), len = LEAD + 27 * t->symbol + 512;
     const ar8030_ldpc_rate rate = code_of(mcs);
     const int data = L - ar8030_ldpc_checks(rate);
     int turn[AR8030_LDPC_COLS];
@@ -81,6 +88,7 @@ int burst_test_air(const ar8030_burst_tables *t, int mcs, int which, int echo, u
         for (int w = 0; w < 2 * pairs; w++) {
             uint8_t *word = sent[half * 2 * pairs + w];
             for (int i = 0; i < data; i++) word[i] = (uint8_t)(rnd() >> 31);
+            if (burst_test_bits) burst_test_bits(half, w, data, word);
             encode(rate, word);
             for (int i = 0; i < L; i++) {
               for (int again = 0; again <= (mcs == -1); again++) {
@@ -104,6 +112,7 @@ int burst_test_air(const ar8030_burst_tables *t, int mcs, int which, int echo, u
         for (int i = 0; i < n; i++) {
             ar8030_cf *to = &bins[i < n / 2 ? fft - n / 2 + i : i - n / 2 + 1];
             if (s == 0) *to = (ar8030_cf){ (float)t->sym0[which][i] * 1.25f, (float)t->sym0[which][i] * 0.83f };
+            else if (s == 1 && burst_test_head) to->re = burst_test_head[i];
             else if (s < 3) to->re = rnd() >> 31 ? 1.0f : -1.0f;
             else *to = (ar8030_cf){ point[s - 3][i][0], is_data[s - 3][i] ? point[s - 3][i][1] : 0.0f };
         }
@@ -113,6 +122,10 @@ int burst_test_air(const ar8030_burst_tables *t, int mcs, int which, int echo, u
                 assert(!is_data[s - 3][i]);
                 bins[i < n / 2 ? fft - n / 2 + i : i - n / 2 + 1] = (ar8030_cf){ t->signs[s - 3][j], 0.0f };
             }
+        }
+        for (int i = 0; on && i < n; i++) {
+            const float v = (float)burst_test_beside;
+            if (i < on || i >= n - on) bins[i < n / 2 ? fft - n / 2 + i : i - n / 2 + 1] = v > 0.0f ? (ar8030_cf){ rnd() >> 31 ? v : -v, 0.0f } : (ar8030_cf){ 0.0f, 0.0f };
         }
         for (int m = 0; m < t->marks; m++) {
             const int i = t->mark[m].at % n;
@@ -147,7 +160,7 @@ int burst_test_make_n(const ar8030_burst_tables *t, int mcs, int which, double s
     const int n = t->tones, fft = t->fft, len = burst_test_air(t, mcs, which, 1, seed, air, sent);
     double power = 0.0;
     for (int i = LEAD; i < LEAD + 27 * t->symbol; i++) power += air[i].re * air[i].re + air[i].im * air[i].im;
-    const double size = loud / sqrt(power / (27.0 * t->symbol)), hiss = loud * pow(10.0, -snr_db / 20.0) * sqrt((double)fft / n / 2.0);
+    const double size = loud / sqrt(power / (27.0 * t->symbol)), hiss = loud * pow(10.0, -snr_db / 20.0) * sqrt((double)fft / (n - 2 * FPVOS_BURST_ON(t->link)) / 2.0);
     for (int i = 0; i < len; i++) {
         for (int a = 0; a < ants; a++) {
             const double turned = 2.0 * PI_D * carrier * i / fft + k_phase[a], c = cos(turned) * size * k_size[a], d = sin(turned) * size * k_size[a];
@@ -184,7 +197,7 @@ void burst_test_turns(double carrier, double loud, const int32_t w[2][2], int sy
 /* What the bridge tells the DSP of a transmitter so squashed (2^12 is 1), for bursts as above whose weights come to `weight` */
 void burst_test_bend(int mhz, double loud, double weight, int squashed, uint32_t *to);
 void burst_test_bend(int mhz, double loud, double weight, int squashed, uint32_t *to) {
-    fpvos_wide_shape s;
+    fpvos_wide_shape s = { 0 };
     fpvos_bend b;
     memset(&b, 0, sizeof b);
     assert(fpvos_wide_shape_of((uint32_t)mhz, &s) == 0);
@@ -203,7 +216,7 @@ int burst_test_moving(const ar8030_burst_tables *t, int mcs, double size, double
     const int len = burst_test_air(t, mcs, 0, 0, seed, air, sent);
     double power = 0.0;
     for (int i = LEAD; i < LEAD + 27 * t->symbol; i++) power += air[i].re * air[i].re + air[i].im * air[i].im;
-    const double loud = 300.0, by = loud / sqrt(power / (27.0 * t->symbol)), hiss = loud * pow(10.0, -snr_db / 20.0) * sqrt((double)t->fft / t->tones / 2.0);
+    const double loud = 300.0, by = loud / sqrt(power / (27.0 * t->symbol)), hiss = loud * pow(10.0, -snr_db / 20.0) * sqrt((double)t->fft / (t->tones - 2 * FPVOS_BURST_ON(t->link)) / 2.0);
     for (int i = 0; i < len; i++) {
         const double a = 2.0 * PI_D * i / (27.0 * t->symbol), c = size * cos(a), d = size * sin(a), z = i >= LEAD && (i - LEAD) / t->symbol == 3 + gone ? by / 20.0 : by;
         const ar8030_cf e = i >= 6 ? air[i - 6] : (ar8030_cf){ 0.0f, 0.0f };
@@ -257,7 +270,7 @@ static void test_sym0(void) {
             int same = 0;
             assert(ar8030_burst_sym0_row(m, (uint8_t)id, row) == m * FPVOS_BURST_TONES);
             for (int t = 0; t < m * FPVOS_BURST_TONES; t++) {
-                const int s = g_tab.sym0[id == 0][t], as_built = (int16_t)(row[t] & 0xffffu) == s * FPVOS_BURST_SYM0_RE && (int16_t)(row[t] >> 16) == s * FPVOS_BURST_SYM0_IM;
+                const int s = g_tab.sym0[id == 0][FPVOS_BURST_ON(m) + t], as_built = (int16_t)(row[t] & 0xffffu) == s * FPVOS_BURST_SYM0_RE && (int16_t)(row[t] >> 16) == s * FPVOS_BURST_SYM0_IM;
                 assert(!(row[t] & 0xffffu) == !s);
                 same += s && as_built;
             }
@@ -273,7 +286,7 @@ static void test_burst(int m, int mcs, int which, double snr_db, double carrier,
     static uint8_t sent[2 * WORDS][L], packed[PACKED], bits[WORDS * L];
     static ar8030_burst_state st;
     uint32_t turns[FPVOS_BURST_TURN_WORDS], head[FPVOS_BURST_HEAD_WORDS];
-    if (g_tab.m != m) assert(ar8030_burst_tables_make(&g_tab, m) == 0);
+    if (g_tab.link != m) assert(ar8030_burst_tables_make(&g_tab, m) == 0);
     (void)burst_test_make(&g_tab, mcs, which, snr_db, carrier, loud, 7u + (uint32_t)m, x, sent);
     if (lost) memset(x + LEAD + (3 + lost) * g_tab.symbol, 0, (size_t)g_tab.symbol * sizeof *x);
     const int32_t w[2][2] = { { 11000, 0 }, { (int32_t)(5300 * cos(1.4)), (int32_t)(-5300 * sin(1.4)) } };
@@ -307,7 +320,7 @@ static int four(int m, int mcs, double snr_db, double carrier, const int32_t w[F
     uint32_t turns[FPVOS_BURST_TURN_WORDS4], head[FPVOS_BURST_HEAD_WORDS];
     ar8030_ci16 dc[FPVOS_BURST_ANTS_MOST];
     int wrong = 0;
-    if (g_tab.m != m) assert(ar8030_burst_tables_make(&g_tab, m) == 0);
+    if (g_tab.link != m) assert(ar8030_burst_tables_make(&g_tab, m) == 0);
     (void)burst_test_make_n(&g_tab, mcs, 0, snr_db, carrier, 300.0, 21u + (uint32_t)m, to, FPVOS_BURST_ANTS_MOST, 1, sent);
     burst_test_turns_n(carrier / g_tab.fft, 300.0, w, FPVOS_BURST_ANTS_MOST, g_tab.symbol, turns, dc);
     memset(&st, 0, sizeof st);
@@ -349,14 +362,47 @@ static void test_reference(int m, int mcs) {
     static ar8030_cf y[LEN];
     static uint8_t sent[2 * WORDS][L], white[WORDS * L];
     static ar8030_burst_wide b;
-    if (g_tab.m != m) assert(ar8030_burst_tables_make(&g_tab, m) == 0);
+    if (g_tab.link != m) assert(ar8030_burst_tables_make(&g_tab, m) == 0);
     const int n = burst_test_make(&g_tab, mcs, 0, 25.0, 0.3, 500.0, 3u, x, sent), words = 2 * (int)fpvos_burst_pairs((uint32_t)rate_of(mcs), (uint32_t)m), data = L - ar8030_ldpc_checks(code_of(mcs));
-    for (int i = 0; i < n; i++) y[i] = (ar8030_cf){ x[i][0].i + 7.0f, x[i][0].q - 3.0f };
-    assert(ar8030_receive_wide(5 * m, y, n, LEAD + 60, 200, 0, &b) == 0 && b.mcs == mcs && b.words == words);
+    const int by = m == 2 ? 2 : 1; /* it wants 10 MHz at 11.2 MS/s */
+    for (int i = 0; i < n / by; i++) y[i] = (ar8030_cf){ x[i * by][0].i + 7.0f, x[i * by][0].q - 3.0f };
+    assert(ar8030_receive_wide(5 * m, y, n / by, LEAD / by + 60, 200, 0, &b) == 0 && b.mcs == mcs && b.words == words);
     ar8030_data_scrambler(white, (size_t)(words * data));
     for (int h = 0; h < 2; h++) for (int i = 0; i < words * data; i++) {
         assert((b.data[h][i / 8] >> (7 - i % 8) & 1) == (sent[h * words + i / data][i % data] ^ white[i]));
     }
+}
+
+/* MCS 6 and 3 near the least they take: pairs whose words both begin with more than 440 checks failing (the limit until 2026-12-31, over which they
+ * got no pass) come right */
+static void test_weak(int mcs, double snr_db) {
+    static ar8030_ci16 x[LEN][2], row[AR8030_BURST_TONES];
+    static uint8_t sent[2 * WORDS][L], packed[PACKED];
+    static ar8030_burst_state st;
+    uint32_t turns[FPVOS_BURST_TURN_WORDS], head[FPVOS_BURST_HEAD_WORDS], high = 0u;
+    if (g_tab.link != 4) assert(ar8030_burst_tables_make(&g_tab, 4) == 0);
+    const int32_t w[2][2] = { { 16384, 0 }, { 0, 0 } };
+    ar8030_ci16 dc[2];
+    for (uint32_t seed = 100u; seed < 104u; seed++) {
+        (void)burst_test_make(&g_tab, mcs, 0, snr_db, 0.3, 300.0, seed, x, sent);
+        burst_test_turns(0.3 / g_tab.fft, 300.0, w, g_tab.symbol, turns, dc);
+        memset(&st, 0, sizeof st);
+        st.follow = 1;
+        for (int k = 0; k < 27; k++) {
+            ar8030_burst_row(&g_tab, turns, dc, (const ar8030_ci16 (*)[2])x + LEAD + 8 + g_tab.fft / 32 + k * g_tab.symbol, row);
+            ar8030_burst_symbol(&g_tab, &st, turns, k, row);
+            if (k != 14 && k != 26) continue;
+            const uint32_t pairs = fpvos_burst_pairs((uint32_t)rate_of(mcs), 4u);
+            (void)ar8030_burst_decode(&g_tab, &st, k == 26, 0, head, packed);
+            for (uint32_t p = 0u; p < pairs; p++) {
+                const uint32_t f = head[FPVOS_BURST_H_FAILS + p];
+                high += (f & 0xfffu) > 440u && f >> 16 > 440u;
+            }
+            assert(ar8030_burst_decode(&g_tab, &st, k == 26, 12 * (int)pairs, head, packed) == 0);
+        }
+    }
+    printf("m 4, MCS %d, %.0f dB: %u pairs begin with more than 440 checks failing in both words, all come right\n", mcs, snr_db, high);
+    assert(high > 0u);
 }
 
 /* Returns the words left wrong */
@@ -365,7 +411,7 @@ static int moving(int m, int mcs, double size, double snr_db, int follow) {
     static uint8_t sent[2 * WORDS][L], packed[PACKED];
     static ar8030_burst_state st;
     uint32_t turns[FPVOS_BURST_TURN_WORDS], head[FPVOS_BURST_HEAD_WORDS];
-    if (g_tab.m != m) assert(ar8030_burst_tables_make(&g_tab, m) == 0);
+    if (g_tab.link != m) assert(ar8030_burst_tables_make(&g_tab, m) == 0);
     burst_test_moving(&g_tab, mcs, size, snr_db, -9, 11u, x, sent);
     const int32_t w[2][2] = { { 16384, 0 }, { 0, 0 } };
     ar8030_ci16 dc[2];
@@ -406,14 +452,14 @@ static int louder(int m, int mcs, double loud, double by, double at, double snr_
     const int32_t w[2][2] = { { 16384, 0 }, { 0, 0 } };
     ar8030_ci16 dc[2];
     int left = 0;
-    if (g_tab.m != m) assert(ar8030_burst_tables_make(&g_tab, m) == 0);
+    if (g_tab.link != m) assert(ar8030_burst_tables_make(&g_tab, m) == 0);
     burst_test_louder = by, burst_test_from = LEAD + (int)((3.0 + at) * g_tab.symbol);
     (void)burst_test_make(&g_tab, mcs, 0, snr_db, 0.0, loud, 31u, x, sent);
     burst_test_louder = 1.0;
     burst_test_turns(0.0, loud, w, g_tab.symbol, turns, dc);
     burst_test_bend(20, loud, 0.5, squashed, bend);
     memset(&st, 0, sizeof st);
-    st.follow = m == 4;
+    st.follow = g_tab.m == 4;
     const uint32_t times = turns[FPVOS_BURST_TIMES], up = bend[FPVOS_BEND_UP], limit = bend[FPVOS_BEND_LIMIT];
     uint32_t eased = 0u, curve = 0u;
     for (int k = 0; k < 27; k++) {
@@ -423,12 +469,12 @@ static int louder(int m, int mcs, double loud, double by, double at, double snr_
         if (k == 14 || k == 26) left += ar8030_burst_decode(&g_tab, &st, k == 26, 24 * m, head, packed);
         if (!ease || k < 3) continue;
         if (kept && k >= 15) {
-            curve = fpvos_ease(curve, 0u, fpvos_ease_curve_most(up), (const uint32_t *)st.num, (uint32_t)m, (uint32_t)k - 3u);
+            curve = fpvos_ease(curve, 0u, fpvos_ease_curve_most(up), (const uint32_t *)st.num, (uint32_t)g_tab.m, (uint32_t)k - 3u);
             fpvos_ease_curve(bend, up, limit, curve);
             continue;
         }
         const uint32_t was = eased;
-        eased = fpvos_ease(eased, eased, times - 1u, (const uint32_t *)st.num, (uint32_t)m, (uint32_t)k - 3u);
+        eased = fpvos_ease(eased, eased, times - 1u, (const uint32_t *)st.num, (uint32_t)g_tab.m, (uint32_t)k - 3u);
         if (eased == was) continue;
         turns[FPVOS_BURST_TIMES] = times - eased;
         burst_test_dc(times - eased, dc);
@@ -548,7 +594,16 @@ int main(void) {
     test_burst(4, 10, 0, 30.0, -44.4, 500.0, 0);
     test_burst(4, 10, 1, 19.0, -22.6, 300.0, 0);
     test_burst(4, 10, 0, 28.0, -22.6, 60.0, 7);
+    /* 10 MHz with somebody as strong, or twice, on both sides of it */
+    burst_test_beside = 1.0;
+    test_burst(2, 8, 0, 20.0, 1.2, 300.0, 0);
+    test_burst(2, 3, 1, 10.0, -22.6, 300.0, 0);
+    burst_test_beside = 2.0;
+    test_burst(2, 6, 1, 20.0, 1.2, 300.0, 0);
+    burst_test_beside = 0.0;
     test_follow();
+    test_weak(6, 9.0);
+    test_weak(3, 3.0);
     test_reference(2, 10);
     test_reference(4, 10);
     test_reference(2, 6);

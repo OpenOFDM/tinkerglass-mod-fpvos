@@ -67,8 +67,11 @@ static void test_race_and_course(void) {
     assert(n == 1 && ev[0].kind == FPVOS_AR_EV_PASS && ev[0].gate == 1);
     assert(r.next_gate == 0);
 
-    /* Finish lap across gate 0 at t=11.0 (10.0 s lap) */
-    fpvos_ar_race_step(&r, 10.5, ar_v3(-5.0, 0.0, -5.0), ev, FPVOS_AR_RACE_EV_MAX);
+    /* Return outside gate 0 (y = 20 m > 4.5 m half-extent), then finish lap across gate 0 at t=11.0 (10.0 s lap) */
+    assert(fpvos_ar_race_step(&r, 7.5, ar_v3(55.0, 20.0, -5.0), ev, FPVOS_AR_RACE_EV_MAX) == 0);
+    assert(fpvos_ar_race_step(&r, 9.0, ar_v3(25.0, 20.0, -5.0), ev, FPVOS_AR_RACE_EV_MAX) == 0);
+    assert(fpvos_ar_race_step(&r, 10.0, ar_v3(-5.0, 20.0, -5.0), ev, FPVOS_AR_RACE_EV_MAX) == 0);
+    assert(fpvos_ar_race_step(&r, 10.5, ar_v3(-5.0, 0.0, -5.0), ev, FPVOS_AR_RACE_EV_MAX) == 0);
     n = fpvos_ar_race_step(&r, 11.5, ar_v3(5.0, 0.0, -5.0), ev, FPVOS_AR_RACE_EV_MAX);
     assert(n == 2 && ev[0].kind == FPVOS_AR_EV_LAP && fabs(ev[0].lap_s - 10.0) < 1e-6 && ev[0].best == 1);
     assert(r.laps == 1 && fabs(r.best_s - 10.0) < 1e-6);

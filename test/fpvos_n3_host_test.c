@@ -127,6 +127,8 @@ static void loader(void) {
     assert(!touches(&bad));
     bad = own, bad.l1c_len = 0;
     assert(!touches(&bad));
+    bad.l1c_len = (size_t)TG_S2DSP_L1C_STANDALONE_MAX + 1u;
+    assert(!touches(&bad));
     assert(!touches(NULL));
 }
 

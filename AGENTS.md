@@ -27,7 +27,7 @@
 | `preload/` | `dji_glasses` preload library: Select Aircraft row, DJI UI, OSD, recorder, radio guard (`fpvos_preload.c`) |
 | `service/` | Out-of-process `fpvos_view` binary (session supervisor, radio loader, Open8030 MAC, video/HUD) |
 | `dsp/` | Sparrow2 CEVA-XC DSP & Cortex-M7 bridge sources / assembler tooling |
-| `test/` | Host C unit tests (`cc -std=c11 -Wall -Wextra -Werror`) |
+| `test/` | Host C unit tests (`cc -std=c11 -Wall -Wextra -Werror`), and the simulated link: the modem's own firmware on the PC (`fpvos_twin.sh`, Linux) |
 | `docs/` | `architecture.md` (how it works, air interface), `status.md` (state, how to run it, open items), `n3.md` (Goggles N3) and `tx_power_and_cal.md` (transmit power) |
 
 ## Verification before committing
@@ -37,6 +37,9 @@
 cc -std=c11 -Wall -Wextra -Werror -Iinclude \
   service/open8030_mac.c test/open8030_mac_test.c -o /tmp/open8030_mac_test
 /tmp/open8030_mac_test
+
+# 1b. The whole link, simulated, after changes to the bridge or the DSP's receiver (Linux; on a Mac in docker)
+sh test/fpvos_twin.sh
 
 # 2. Validate manifest, regenerate contract header, and build ARM64 release zip
 cd /path/to/tinkerglass

@@ -1,4 +1,5 @@
-/* What an air unit's transmitter does to a wide link's signal, taken back (20 and 40 MHz, the DSP's other program, fpvos_burst.h):
+/* What an air unit's transmitter does to a wide link's signal, taken back (20 and 40 MHz, the DSP's other program, fpvos_burst.h. Not at 10 MHz: the curve would work on
+ * whatever else is on the air beside the link, too):
  *
  * - At full power its amplifier squashes the peaks (23 dBm: 5.6 dB over the mean are left of 8.7), which by itself takes 16-QAM to 10 to 16
  *   passes a half burst. Undone on the samples by a curve over the size, one family for all air units and widths, chosen by how squashed a

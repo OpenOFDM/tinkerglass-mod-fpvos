@@ -118,7 +118,7 @@ enum fpvos_l1c_status {
 #define FPVOS_L1C_GAIN_STAY  0x7ffffffe
 /* Optional bit in CMD_TUNE / CMD_SET_RATE a1: request Door 2 planar 16-bit 4-ant DMA. */
 #define FPVOS_L1C_FLAG_DOOR2 (1u << 16)
-/* With it, at 44.8 MS/s: the long ring (FPVOS_L1C_DOOR2_RING_LONG), which holds a whole burst of 40 MHz. */
+/* With it, at 22.4 and 44.8 MS/s: the long ring (FPVOS_L1C_DOOR2_RING_LONG), which holds a whole burst of 20 or 40 MHz. */
 #define FPVOS_L1C_FLAG_LONG  (1u << 17)
 
 struct fpvos_l1c_mbox {
@@ -666,13 +666,17 @@ static inline uint32_t fpvos_l1c_rxdfe_d34(uint32_t shift_6db) {
 #define FPVOS_L1C_DOOR2_BURST_20M      0x0400u
 #define FPVOS_L1C_DOOR2_LANE_STRIDE    286720u /* from one antenna's ring to the next: room for the long one */
 #define FPVOS_L1C_DOOR2_RING_WORDS     44800u  /* 4 x 11,200 32-bit complex samples per antenna */
-#define FPVOS_L1C_DOOR2_RING_LONG      71680u  /* 1.6 ms at 44.8 MS/s: more than a burst of 40 MHz (Door 2 takes it: goggles, 2026-12-29) */
+#define FPVOS_L1C_DOOR2_RING_LONG      71680u  /* 1.6 ms at 44.8 MS/s, 3.2 at 22.4: more than a burst of 40 or 20 MHz (Door 2 takes it: goggles, 2026-12-29, at 44.8) */
 
 /* The rates it runs at. An antenna's ring holds 4 ms at 11.2 MS/s, 2 at 22.4 and 1 at 44.8; the latter two are for the bench's
- * recorder only so far (S2_WIDE_QUAD), and were not run before 2026-12-25. With FPVOS_L1C_FLAG_LONG the ring at 44.8 MS/s is
- * FPVOS_L1C_DOOR2_RING_LONG samples, 1.6 ms: the link's, at 40 MHz. */
+ * recorder only so far (S2_WIDE_QUAD), and were not run before 2026-12-25. With FPVOS_L1C_FLAG_LONG the ring at 22.4 and
+ * 44.8 MS/s is FPVOS_L1C_DOOR2_RING_LONG samples, 3.2 and 1.6 ms: the link's, at 20 and 40 MHz. At 11.2 the short one holds a burst already. */
 static inline int fpvos_l1c_door2_rate(uint32_t rate_mode) {
     return rate_mode == FPVOS_L1C_RATE_11M2 || rate_mode == FPVOS_L1C_RATE_22M4 || rate_mode == FPVOS_L1C_RATE_44M8;
+}
+/* An antenna's ring in samples, if the long one was asked for or not */
+static inline uint32_t fpvos_l1c_door2_words(uint32_t rate_mode, uint32_t want_long) {
+    return want_long && (rate_mode == FPVOS_L1C_RATE_22M4 || rate_mode == FPVOS_L1C_RATE_44M8) ? FPVOS_L1C_DOOR2_RING_LONG : FPVOS_L1C_DOOR2_RING_WORDS;
 }
 
 static inline uint32_t fpvos_l1c_door2_ctl(uint32_t ant_mask, uint32_t burst_code) {

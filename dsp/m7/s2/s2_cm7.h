@@ -115,13 +115,16 @@ static inline void s2_cp_mpu_init_fpvos(uint32_t mrc_shm_base)
     cm7_isb();
 }
 #else
-static inline void cm7_dsb(void) { __asm__ volatile("dsb sy" ::: "memory"); }
-static inline void cm7_isb(void) { __asm__ volatile("isb sy" ::: "memory"); }
-static inline void cm7_dmb(void) { __asm__ volatile("dmb sy" ::: "memory"); }
+#ifndef CM7_ASM /* (test/fpvos_twin.c, on the host, has its own) */
+#define CM7_ASM(x) __asm__ volatile(x ::: "memory")
+#endif
+static inline void cm7_dsb(void) { CM7_ASM("dsb sy"); }
+static inline void cm7_isb(void) { CM7_ASM("isb sy"); }
+static inline void cm7_dmb(void) { CM7_ASM("dmb sy"); }
 static inline void cm7_nop(void) { __asm__ volatile("nop"); }
-static inline void cm7_wfi(void) { __asm__ volatile("wfi" ::: "memory"); }
-static inline void cm7_irq_disable(void) { __asm__ volatile("cpsid i" ::: "memory"); }
-static inline void cm7_irq_enable(void)  { __asm__ volatile("cpsie i" ::: "memory"); }
+static inline void cm7_wfi(void) { CM7_ASM("wfi"); }
+static inline void cm7_irq_disable(void) { CM7_ASM("cpsid i"); }
+static inline void cm7_irq_enable(void)  { CM7_ASM("cpsie i"); }
 
 static inline void cm7_dcache_invalidate_range(uint32_t addr, uint32_t len)
 {

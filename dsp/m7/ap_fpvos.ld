@@ -2,7 +2,8 @@
  * ap_fpvos.ld — Standalone bare-metal Sparrow2 AP Cortex-M7 linker script (zv902 01.00.1600).
  *
  * Replaces stock ap.img completely:
- *   - ITCM entry: 0x00000400 (LK `chain 0x400` loads SP=[0x400], PC=[0x404]), 160 KiB budget
+ *   - ITCM entry: 0x00000400 (LK `chain 0x400` loads SP=[0x400], PC=[0x404]), 300 KiB:
+ *                 to 0x0004b400, as far as DJI's own ap.img goes (0x0004baf4 on zv902 01.00.1600). The boot loader that puts it there runs elsewhere (0x61100000)
  *   - DTCM:       0x20000000..0x2006e500 (441 KiB 0-wait-state RAM for .bss and stack)
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -11,7 +12,7 @@ ENTRY(Reset_Handler)
 
 MEMORY
 {
-    ITCM (rx)  : ORIGIN = 0x00000400, LENGTH = 0x00028000
+    ITCM (rx)  : ORIGIN = 0x00000400, LENGTH = 0x0004b000
     DTCM (rwx) : ORIGIN = 0x20000000, LENGTH = 0x0006e500
 }
 

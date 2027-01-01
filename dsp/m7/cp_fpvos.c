@@ -10,9 +10,8 @@
  *   - On FPVOS_CP_REQ_HEADER: invalidates Y_HEAD, computes 4x4 regularized MMSE-IRC
  *     precision Q = (R_nn + lambda*I)^-1, per-antenna channel H[a][k], per-subcarrier
  *     Q15 weights W[a][k] + effective power[k], rate/slope/coherence, cleans W_BUF & SAID
- *   - On FPVOS_CP_REQ_PILOTS: invalidates P_PILOT (4x96 or 4x48 scattered pilots), updates
- *     per-antenna H[a][k] with joint CPE reference + 7-pilot raised-cosine smoothing,
- *     writes double-buffered W_BUF[next_slot], cleans cache, increments w_gen
+ *   - Those weights stay for the whole burst: the DSP itself follows the channel behind them
+ *   - 10 MHz (m = 2) are the middle 864 tones of the DSP's rows, which are 1,728 long at every width
  */
 #define S2_CUSTOM_HARDFAULT 1
 #include "s2/s2_crt0.h"
@@ -38,12 +37,7 @@ static int16_t g_pwr16[FPVOS_CP_MRC_MAX_TONES];
 __attribute__((noinline))
 static void cp_copy32(void *dst_p, const void *src_p, uint32_t nbytes)
 {
-#ifdef FPVOS_HOST_SIM
-    volatile uint32_t *d32 = (volatile uint32_t *)dst_p;
-    const volatile uint32_t *s32 = (const volatile uint32_t *)src_p;
-    uint32_t nwords = nbytes >> 2;
-    for (uint32_t i = 0u; i < nwords; i++) d32[i] = s32[i];
-#else
+#if defined(__arm__)
     uint32_t dst = (uint32_t)(uintptr_t)dst_p;
     uint32_t src = (uint32_t)(uintptr_t)src_p;
     uint32_t bulk = nbytes & ~31u;
@@ -63,8 +57,12 @@ static void cp_copy32(void *dst_p, const void *src_p, uint32_t nbytes)
     uint32_t rem = (nbytes - bulk) >> 2;
     uint32_t *d32 = (uint32_t *)(uintptr_t)dst;
     const uint32_t *s32 = (const uint32_t *)(uintptr_t)src;
-    while (rem--) *d32++ = *s32++;
+#else /* simulated: sim/, test/fpvos_twin.c */
+    uint32_t rem = nbytes >> 2;
+    uint32_t *d32 = (uint32_t *)dst_p;
+    const uint32_t *s32 = (const uint32_t *)src_p;
 #endif
+    while (rem--) *d32++ = *s32++;
 }
 
 static void pack_power_dup(uint32_t base, const int16_t *pwr16, uint32_t tones)
@@ -89,9 +87,11 @@ static void pack_power_dup(uint32_t base, const int16_t *pwr16, uint32_t tones)
     }
 }
 
-static void publish_wbuf(uint32_t w_base, uint32_t ants, uint32_t tones)
+/* `on`: the link's first tone in a row. What is beside its own tones the DSP does not look at. */
+static void publish_wbuf(uint32_t w_base, uint32_t ants, uint32_t tones, uint32_t on)
 {
     const uint32_t row_bytes = tones * (uint32_t)sizeof(fpvos_cp_ci16);
+    w_base += on * (uint32_t)sizeof(fpvos_cp_ci16);
     for (uint32_t a = 0u; a < ants; a++) {
         cp_copy32(S2_PHYS_PTR(void, w_base + a * FPVOS_CP_W_ANT_STRIDE), g_mrc.w_local[a], row_bytes);
     }
@@ -137,10 +137,10 @@ static void cp_load_sym0_from_dmem(struct fpvos_cp_mrc_state *st)
 {
     const volatile uint32_t *dmem_sym0 =
         S2_PHYS_PTR(const volatile uint32_t, (uint32_t)TG_S2DSP_DSP_DMEM_AXI + FPVOS_BURST_AT_SYM0);
-    const uint32_t tones = st->tones;
+    const uint32_t tones = st->tones, row = FPVOS_BURST_ROW(st->m), on = FPVOS_BURST_ON(st->m);
     for (uint32_t w = 0u; w < 2u; w++) {
         for (uint32_t i = 0u; i < tones; i++) {
-            int16_t re = (int16_t)(dmem_sym0[w * tones + i] & 0xffffu);
+            int16_t re = (int16_t)(dmem_sym0[w * row + on + i] & 0xffffu);
             st->sym0[w][i] = (re > 0) ? 1 : (re < 0) ? -1 : 0;
         }
     }
@@ -163,10 +163,8 @@ static void handle_reset(void)
     } else {
         g_mrc.valid_tables = 0u;
     }
-    g_mrc.cur_slot = 0u;
     g_mrc.sure     = 0u;
     fpvos_cp_mrc_reset_spur(&g_mrc);
-    g_ctrl.w_slot        = 0u;
     g_ctrl.w_gen         = 0u;
     g_ctrl.out_spur      = 0u;
     g_ctrl.out_sym0_eo_q8 = 0u;
@@ -200,7 +198,7 @@ static void hop_rest(uint32_t seq)
     if (!g_hop_rest.due) return;
     g_hop_rest.due = 0u;
     g_spur_scan.due = 0u;
-    const uint32_t row_bytes = g_mrc.tones * (uint32_t)sizeof(fpvos_cp_ci16);
+    const uint32_t row_bytes = FPVOS_BURST_ROW(g_mrc.m) * (uint32_t)sizeof(fpvos_cp_ci16);
     const fpvos_cp_ci16 *y1[4], *w[4];
     for (uint32_t a = 0u; a < 4u; a++) {
         y1[a] = S2_PHYS_PTR(const fpvos_cp_ci16, g_hop_rest.y1 + a * row_bytes);
@@ -217,8 +215,7 @@ static void handle_header(uint32_t flags)
     const uint32_t ants       = g_ctrl.req_ants;
     const uint32_t air_id     = g_ctrl.req_air_id;
     const uint32_t y_addr     = g_ctrl.req_y_head_addr;
-    const uint32_t w_addr0    = g_ctrl.req_w_buf_addr[0];
-    const uint32_t w_addr1    = g_ctrl.req_w_buf_addr[1];
+    const uint32_t w_addr     = g_ctrl.req_w_buf_addr;
     const uint32_t said_addr  = g_ctrl.req_said_addr;
     const uint32_t signs_hint = g_ctrl.req_signs_hint;
     const uint32_t clip_mask  = g_ctrl.req_clip_mask;
@@ -226,15 +223,12 @@ static void handle_header(uint32_t flags)
 
     if ((m != 2u && m != 4u) || ants < 1u || ants > FPVOS_CP_MRC_MAX_ANTS) return;
     const uint32_t tones      = m * FPVOS_BURST_TONES;
-    const uint32_t row_bytes  = tones * (uint32_t)sizeof(fpvos_cp_ci16);
+    const uint32_t row_bytes  = FPVOS_BURST_ROW(m) * (uint32_t)sizeof(fpvos_cp_ci16);
+    const uint32_t on_bytes   = FPVOS_BURST_ON(m) * (uint32_t)sizeof(fpvos_cp_ci16);
     const uint32_t head_bytes = 3u * ants * row_bytes;
     const uint32_t said_bytes = 3u * row_bytes;
 
-    if (!shm_range_ok(y_addr, head_bytes) ||
-        !shm_range_ok(w_addr0, FPVOS_CP_W_SLOT_BYTES) ||
-        !shm_range_ok(w_addr1, FPVOS_CP_W_SLOT_BYTES)) {
-        return;
-    }
+    if (!shm_range_ok(y_addr, head_bytes) || !shm_range_ok(w_addr, FPVOS_CP_W_BYTES)) return;
 
     if (!g_mrc.valid_tables || g_mrc.m != m || (air_id != 0xffffffffu && g_mrc.air_id != (air_id & 0xffu))) {
         fpvos_cp_mrc_init_wide(&g_mrc, m, air_id == 0xffffffffu ? 0u : air_id);
@@ -267,7 +261,7 @@ static void handle_header(uint32_t flags)
     const fpvos_cp_ci16 *y_head[3][FPVOS_CP_MRC_MAX_ANTS];
     for (uint32_t s = 0u; s < 3u; s++) {
         for (uint32_t a = 0u; a < ants; a++) {
-            uint32_t off = (s * ants + a) * row_bytes;
+            uint32_t off = (s * ants + a) * row_bytes + on_bytes;
             y_head[s][a] = S2_PHYS_PTR(const fpvos_cp_ci16, y_addr + off);
         }
         for (uint32_t a = ants; a < FPVOS_CP_MRC_MAX_ANTS; a++) {
@@ -275,8 +269,6 @@ static void handle_header(uint32_t flags)
         }
     }
 
-    /* Always write header weights into slot 0 so every burst begins on a clean deterministic slot. */
-    const uint32_t slot = 0u;
     fpvos_cp_ci16 *w_local[FPVOS_CP_MRC_MAX_ANTS];
     for (uint32_t a = 0u; a < FPVOS_CP_MRC_MAX_ANTS; a++) w_local[a] = g_mrc.w_local[a];
 
@@ -293,7 +285,7 @@ static void handle_header(uint32_t flags)
     fpvos_cp_ci16 *said_dst[3];
     for (uint32_t s = 0u; s < 3u; s++) {
         said_dst[s] = write_said
-                    ? S2_PHYS_PTR(fpvos_cp_ci16, said_addr + s * row_bytes)
+                    ? S2_PHYS_PTR(fpvos_cp_ci16, said_addr + s * row_bytes + on_bytes)
                     : g_mrc.scratch_said[s];
     }
 
@@ -306,8 +298,8 @@ static void handle_header(uint32_t flags)
                            said_dst, &hout);
 
     if (later && fpvos_hop_command(5u * m, (const volatile uint32_t *)(const void *)said_dst[1]) == FPVOS_HOP_COMMAND) {
-        g_hop_rest.y1    = y_addr + ants * row_bytes;
-        g_hop_rest.said1 = said_addr + row_bytes;
+        g_hop_rest.y1    = y_addr + ants * row_bytes + on_bytes;
+        g_hop_rest.said1 = said_addr + row_bytes + on_bytes;
         g_hop_rest.lead1 = lead[1];
         g_hop_rest.due   = 1u;
     } else if (m == 4u && ants == 4u && g_mrc.sure &&
@@ -317,13 +309,17 @@ static void handle_header(uint32_t flags)
         g_spur_scan.lead0 = lead[0];
         g_spur_scan.lead1 = lead[1];
         g_spur_scan.due   = 1u;
+    } else if (m != 4u) {
+        g_spur_scan.due       = 0u;
+        g_ctrl.out_spur       = 0u;
+        g_ctrl.out_sym0_eo_q8 = 0u;
+        g_ctrl.out_bad_tones  = 0u;
     }
 
-    /* Burst-copy finished W_BUF[0] sequentially to SHARERAM (32B STMIA bursts + DSB). */
-    publish_wbuf(w_addr0, ants, tones);
+    /* Burst-copy finished W_BUF sequentially to SHARERAM (32B STMIA bursts + DSB). */
+    publish_wbuf(w_addr, ants, tones, FPVOS_BURST_ON(m));
     const uint32_t cyc = (uint32_t)(cm7_cycles() - t0);
 
-    g_mrc.cur_slot         = slot;
     g_ctrl.out_signs       = hout.signs;
     g_ctrl.out_slope[0]    = hout.slope[0];
     g_ctrl.out_slope[1]    = hout.slope[1];
@@ -338,66 +334,11 @@ static void handle_header(uint32_t flags)
     g_ctrl.out_sfo_q32     = g_mrc.sfo_q32;
     for (uint32_t a = 0u; a < 4u; a++) g_ctrl.out_share_q8[a] = hout.share_q8[a];
 
-    g_ctrl.w_slot          = slot;
     g_ctrl.w_gen           = g_ctrl.w_gen + 1u;
     g_ctrl.header_cnt      = g_ctrl.header_cnt + 1u;
     g_ctrl.last_header_cyc = cyc;
     if (cyc > g_ctrl.max_header_cyc) g_ctrl.max_header_cyc = cyc;
     if (hout.irc_active) g_ctrl.irc_used_cnt = g_ctrl.irc_used_cnt + 1u;
-}
-
-static void handle_pilots(uint32_t flags)
-{
-    if (!(flags & FPVOS_CP_F_FOLLOW) || !g_mrc.valid_tables) return;
-    const uint32_t d       = g_ctrl.req_sym_d;
-    const uint32_t p_addr  = g_ctrl.req_pilot_addr;
-    const uint32_t cur     = g_mrc.cur_slot & 1u;
-    const uint32_t nxt     = cur ^ 1u;
-    const uint32_t w_in_a  = g_ctrl.req_w_buf_addr[cur];
-    const uint32_t w_out_a = g_ctrl.req_w_buf_addr[nxt];
-    const uint32_t ants    = g_mrc.ants;
-    const uint32_t np      = g_mrc.n_pilots;
-    const uint32_t p_bytes = ants * np * (uint32_t)sizeof(fpvos_cp_ci16);
-
-    if (d >= 24u || ants < 1u || ants > FPVOS_CP_MRC_MAX_ANTS ||
-        !shm_range_ok(p_addr, p_bytes) ||
-        !shm_range_ok(w_in_a, FPVOS_CP_W_SLOT_BYTES) ||
-        !shm_range_ok(w_out_a, FPVOS_CP_W_SLOT_BYTES)) {
-        return;
-    }
-
-    const uint32_t t0 = cm7_cycles();
-    cm7_dsb();
-
-    fpvos_cp_ci16 y_pil_local[FPVOS_CP_MRC_MAX_ANTS][FPVOS_CP_MRC_MAX_PILOTS];
-    const fpvos_cp_ci16 *y_pil[FPVOS_CP_MRC_MAX_ANTS];
-    const uint32_t pil_row = np * (uint32_t)sizeof(fpvos_cp_ci16);
-    for (uint32_t a = 0u; a < ants; a++) {
-        cp_copy32(y_pil_local[a], S2_PHYS_PTR(const void, p_addr + a * pil_row), pil_row);
-        y_pil[a] = y_pil_local[a];
-    }
-    for (uint32_t a = ants; a < FPVOS_CP_MRC_MAX_ANTS; a++) y_pil[a] = y_pil_local[0];
-
-    fpvos_cp_ci16 *w_local_mut[FPVOS_CP_MRC_MAX_ANTS] = {
-        g_mrc.w_local[0], g_mrc.w_local[1], g_mrc.w_local[2], g_mrc.w_local[3]
-    };
-    const fpvos_cp_ci16 *w_local_in[FPVOS_CP_MRC_MAX_ANTS] = {
-        g_mrc.w_local[0], g_mrc.w_local[1], g_mrc.w_local[2], g_mrc.w_local[3]
-    };
-
-    if (fpvos_cp_mrc_follow(&g_mrc, d, y_pil, w_local_in, w_local_mut, g_pwr16)) {
-        publish_wbuf(w_out_a, ants, g_mrc.tones);
-        g_mrc.cur_slot = nxt;
-        g_ctrl.w_slot  = nxt;
-        g_ctrl.w_gen   = g_ctrl.w_gen + 1u;
-    }
-    g_ctrl.out_pil_sum[0] = g_mrc.last_pil_sum[0];
-    g_ctrl.out_pil_sum[1] = g_mrc.last_pil_sum[1];
-    g_ctrl.out_pil_sym_d  = d;
-    g_ctrl.out_sfo_q32    = g_mrc.sfo_q32;
-    const uint32_t cyc = (uint32_t)(cm7_cycles() - t0);
-    g_ctrl.pilot_cnt      = g_ctrl.pilot_cnt + 1u;
-    g_ctrl.last_pilot_cyc = cyc;
 }
 
 static void cp_clk_init_624(void)
@@ -446,7 +387,6 @@ void s2_cp_sim_step(void)
         const uint32_t flags = g_ctrl.req_flags;
         if (flags & FPVOS_CP_REQ_RESET)       handle_reset();
         else if (flags & FPVOS_CP_REQ_HEADER) handle_header(flags);
-        else if (flags & FPVOS_CP_REQ_PILOTS) handle_pilots(flags);
         g_cp_sim_seen_seq = req;
         cm7_dsb();
         g_ctrl.ack_seq = g_cp_sim_seen_seq;
@@ -485,7 +425,6 @@ int main(void)
             const uint32_t flags = g_ctrl.req_flags;
             if (flags & FPVOS_CP_REQ_RESET)       handle_reset();
             else if (flags & FPVOS_CP_REQ_HEADER) handle_header(flags);
-            else if (flags & FPVOS_CP_REQ_PILOTS) handle_pilots(flags);
             seen_seq = req;
             cm7_dsb();
             g_ctrl.ack_seq = seen_seq;

@@ -366,12 +366,12 @@ void     s2_mmio_clear_traces(void);
 
 | Global Range | Size | Aperture / Alias | Linker Budget (`dsp/m7/*.ld`) | Notes / Invariants |
 | --- | ---: | --- | --- | --- |
-| `0x00000000..0x00056fff` | 348 KiB | AP ITCM (local `0x00000000`) | `ap_fpvos.ld`: `0x00000400`, `0x28000` (160 KiB) | Backed for AP boot/vector reads only; code executes natively on host. |
+| `0x00000000..0x00056fff` | 348 KiB | AP ITCM (local `0x00000000`) | `ap_fpvos.ld`: `0x00000400`, `0x4b000` (300 KiB) | Backed for AP boot/vector reads only; code executes natively on host. |
 | `0x60200000..0x6029ffff` | 640 KiB | **AP DTCM global** (AP local `0x20000000`) | `ap_fpvos.ld`: `0x6e500` (~441.25 KiB) | Confirmed by KB `DISC-01` (CP/L1C MPU R2 expose lower 512 KiB `0x60200000..0x6027ffff`). |
 | `0x61000000..0x611fffff` | **2 MiB** | **Shared AXI SRAM** | `s2_ap_mpu_init_fpvos` R3 = `2M` | `0x61000000` `ipc.bin`, `0x61000400` `cp_ops`, `0x610004a8` `l1c_assert_flag`, `0x610004e8` `l1c_assert_info`, `0x61000800` `cp_nvram`, `0x61128000..0x6112e67f` `s2_dwc3_dma_area` (`0x6680` = **26,240 B**, fits 32 KiB gap before `0x61130000`), `0x61130000..0x6115ffff` `IPC_POOL`. |
-| `0x70000000..0x7007ffff` | 512 KiB | CP ITCM | `cp_fpvos.ld`: `0x10000` (64 KiB; `mod.json:147` max `65536`) | Optional boot staging buffer for `s2_loader` tests. |
+| `0x70000000..0x7007ffff` | 512 KiB | CP ITCM | `cp_fpvos.ld`: `0x64000` (400 KiB) | Optional boot staging buffer for `s2_loader` tests. |
 | `0x70200000..0x7029ffff` | 640 KiB | **CP DTCM global** (CP local `0x20000000`) | `cp_fpvos.ld`: `0x6de50` (~439.6 KiB) | **`0x70200100`**: `struct fpvos_cp_ctrl` (`TG_S2DSP_CP_CTRL_GLOBAL`). |
-| `0x71000000..0x7104ffff` | 320 KiB | L1C ITCM | `l1c_fpvos.ld`: `0x4c800` (306 KiB; `mod.json:142` max `65536`) | Read-only from AP (`L1C_ITCM_RO_MIN..MAX`). |
+| `0x71000000..0x7104ffff` | 320 KiB | L1C ITCM | `l1c_fpvos.ld`: `0x4b000` (300 KiB) | Read-only from AP (`L1C_ITCM_RO_MIN..MAX`). |
 | `0x71200000..0x7129ffff` | 640 KiB | **L1C DTCM global** (L1C local `0x20000000`) | `l1c_fpvos.ld`: `0x6f000` (444 KiB) | **`0x71200000`**: `fpvos_l1c_mbox` (`<= 0x100`, 252 B); **`0x71200100`**: `fpvos_l1c_tx_tlm` (64 B); **`0x71200180`**: `fpvos_l1c_hop` (32 B in 64 B slot); **`0x712001c0`**: `fpvos_l1c_temp` (64 B); `0x7120bd88`: `txdfe_5g_widx_axi`. |
 | `0x72000000..0x7207ffff` | 512 KiB | **CEVA-XC DSP DMEM AXI** | — | `0x100` `DSP_MB`, `0x130` `STRIDE`, `0x138` `COMB`/`AT_QUAD`, `0x13c` `AT_CP_MRC`, `0x150..0x164` CP MRC ptrs, `0x200` `AT_NUM`, `0x3c0` `DSP_COV`/`AT_HEAD`, `0x480` `AT_COV`, `0x4c0` `AT_TURNS`, `0x5c0` `DSP_WEIGHTS`, `0x6d0` `AT_DC`, `0x2300` `AT_COV4`, `0x7e80` `AT_SYM0`, `0x1e000` `DSP_TAB`, `0x2b540` `AT_BEND`, `0x2c000` `PLANES`, `0x36800` `AT_SAID`. |
 | `0x73000000..0x733fffff` | **4 MiB** | **SHARERAM** | Mapped Normal Non-Cacheable on AP & CP | Full breakdown in Table B below. |
@@ -391,10 +391,9 @@ void     s2_mmio_clear_traces(void);
 | `0x73150800..0x73150fff` | 2 KiB | `dsp_burst_boot_base` | Wide DSP bootstrap (placeholder in sim). |
 | `0x73151000..0x7316bfff` | 108 KiB | `dsp_burst_thin_base` | `4 * 24 * 1152 = 110,592 B` thin-rate cell tables. |
 | `0x73180000..0x73197fff` | 96 KiB | `cp_mrc_yhead_base` (`cp_mrc_shm_base`) | `Y_head[3][4][1728]`. **Inside CP `shm_range_ok()` `[0x73180000, 0x731c0000)`.** |
-| `0x73198000..0x7319bfff` | 16 KiB | `cp_mrc_pilot_base` | Scattered pilots `4 x 96 ci16`. |
 | `0x7319c000..0x731a3fff` | 32 KiB | `cp_mrc_said_base` | Header `said[3][1728]`. |
-| `0x731a4000..0x731acfff` | 36 KiB | `cp_mrc_wbuf0_base` | CP `W_BUF[0]` (`0x8c00` used, `0x9000` slot, 64-B aligned). |
-| `0x731ad000..0x731b5fff` | 36 KiB | `cp_mrc_wbuf1_base` | CP `W_BUF[1]` (`0x8c00` used, `0x9000` slot; ends `0x731b6000`). |
+| `0x731a4000..0x731acfff` | 36 KiB | `cp_mrc_wbuf_base` | CP `W_BUF` (`0x8c00` used, 64-B aligned). |
+| `0x731ad000..0x731befff` | 72 KiB | `dsp_burst10_ten_base` | 10 MHz cell tables, MCS 10 and 5; those of the other rates lie at `0x7314a200`, `0x7316c000` and `0x731f0000` (`include/fpvos_burst_cells.h`). |
 | `0x731c0000..0x731f7fff` | 224 KiB | `cp_mrc_stash_base` | DSP 24-sym `Z[3..26]` stash (40 MHz `burst_keeps_all()`). **Outside CP `shm_range_ok()`.** |
 | `0x731f8000..0x73224fff` | 180 KiB | `dsp_burst_base` | Wide DSP image slot (shifted -32 KiB from `0x73200000` on 2026-12-29). |
 | `0x73225000..0x73263fff` | 252 KiB | `dsp_burst_cells_base` | `4 * 56 * 1152 = 258,048 B` MCS 6/8/10 cell tables. |
@@ -481,7 +480,7 @@ bool sim_ap_is_faulted(void);
 /* sim_cp.h — wraps dsp/m7/cp_fpvos.c (non-blocking step + modeled latency) */
 int  sim_cp_init(bool enabled);
 void sim_cp_step(uint64_t now_bb64);
-void sim_cp_set_latency(uint32_t hdr_us, uint32_t hdr_hop_us, uint32_t pil_us);
+void sim_cp_set_latency(uint32_t hdr_us, uint32_t hdr_hop_us);
 bool sim_cp_is_ready(void);
 bool sim_cp_is_faulted(void);
 
@@ -501,7 +500,6 @@ typedef struct sim_dsp_latency {
     uint32_t op_bins_us;
     uint32_t op_gather_us;
     uint32_t op_reply_us;
-    uint32_t burst_sym_10m_us;
     uint32_t burst_sym_20m_us;
     uint32_t burst_sym_40m_us;
     uint32_t burst_hdr_us;
@@ -536,7 +534,6 @@ bool sim_dsp_is_burst_mode(void);
 | LK quiet time (`lk_quiet_ms`) | **20 ms** | `contract.json` | **3 ms** | `docs/n3.md:83`. |
 | L1C Band-4 retune / hop | **~1.4 ms** (awake; `<15 ms` cold) | `l1c_fpvos.c:9,298`, `rfic.c:714` | **~1.4 ms** *(unmeasured separately)* | `HOP_AHEAD = 43008` ticks = **350 us** (`ap_fpvos.c:494`). |
 | CP header (4-ant MRC+IRC) | **509–519 us** (`439–530` bench; `635` max) | `docs/status.md:79,224,775` | **509–519 us** *(same CP FW)* | Default sim: **515 us** (`+92 us` only if hop-in-header; `hop_rest` defers it). |
-| CP scattered-pilot update | **284 us** | `docs/status.md:79,82` | **284 us** | Runs in parallel with DSP demap/LDPC. |
 | DSP 5 MHz `OP_DDC` (2:1) | **~67 us** (41,982 pkts @ 624+ MHz ref) | `dsp/README.md:11` | same | Live 819 MHz faster; cap 1,100 us (`DSP_JOB_MAX_BB`). |
 | DSP 5 MHz `OP_GATHER` (2-ant) | **~44 us** (27,180 pkts) | `dsp/README.md:12` | same | `OP_SEEK`: 114,216 pkts; `OP_BINS`: 63k–91.6k pkts. |
 | DSP 5 MHz `OP_REPLY` (1 sym) | **~12 us** (7,526 pkts) | `dsp/README.md:23` | same | 14 symbols/reply. |
@@ -560,7 +557,7 @@ bool sim_dsp_is_burst_mode(void);
    - **Never** advance `cm7_cycles()` without advancing `BB_TIMER_0` (and vice versa), unless `s2_sim_set_bb_frozen(true)` is explicitly requested by a test — otherwise `ap_calibrate_clock()` (`ap_fpvos.c:367`) or `rxdfe_start()` (`rxdfe.c:473`) diverges.
    - Inside `rxdfe_start()` (`rxdfe.c:473-477`), `cm7_nop()` advances `BB_TIMER_0` cleanly so the `[100000, 101000)` / `[112000, 113000)` subframe alignment window is always hit within `<= 1` ms virtual time (far below `400,000` nops).
 3. **Modeled IPC/DSP completion latency (prevents zero-time spin bugs):**
-   - `sim_cp_step()` observes `g_ctrl.req_seq != seen_seq` and sets `done_at_bb = now + lat_bb`, completing `handle_header` / `handle_pilots` **after** `done_at_bb` (publishing `ack_seq` and `w_gen` atomically, then `hop_rest` / `spur_scan_after_header`). Note: execute the C math right away into staging or at `done_at_bb` so AP's `cp_run_header()` loop (`ap_fpvos.c:2365`) naturally interleaves `burst_ahead()` DSP jobs while CP is busy — matching real silicon!
+   - `sim_cp_step()` observes `g_ctrl.req_seq != seen_seq` and sets `done_at_bb = now + lat_bb`, completing `handle_header` **after** `done_at_bb` (publishing `ack_seq` and `w_gen` atomically, then `hop_rest` / `spur_scan_after_header`). Note: execute the C math right away into staging or at `done_at_bb` so AP's `cp_run_header()` loop (`ap_fpvos.c:2365`) naturally interleaves `burst_ahead()` DSP jobs while CP is busy — matching real silicon!
    - `sim_dsp_step()` similarly stamps `done_at_bb = now + op_lat_bb` and clears `DSP_MB + 4u` when `now_bb64 >= done_at_bb`.
 4. **Hard deadlock watchdog:**
    - Track `last_progress_wall_ms` (updated whenever any mailbox seq, `heartbeat`, `ev_idx`, `door2_wr_cnt`, or `bb_ticks` advances) and `max_wall_ms` (default 10 s). On stall: invoke `sim_sched_dump_state()`, fail the test with non-zero exit code, request stop, and unblock `sim_ap` so `pthread_join()` always exits cleanly.
@@ -672,7 +669,7 @@ const sim_air_stats_t *sim_air_stats(void);
 
 | Parameter | 5 MHz | 10 MHz | 20 MHz | 40 MHz |
 | --- | ---: | ---: | ---: | ---: |
-| Baseband rate (`per_ms`) | `5.6 MS/s` (radio `11.2 MS/s`) | `11.2 MS/s` | `22.4 MS/s` | `44.8 MS/s` |
+| Baseband rate (`per_ms`) | `5.6 MS/s` (radio `11.2 MS/s`) | `22.4 MS/s`, the middle tones of a 20 MHz row | `22.4 MS/s` | `44.8 MS/s` |
 | FFT / CP / symbol | `512 / 32 / 544` | `1024 / 64 / 1088` | `2048 / 128 / 2176` | `2048 / 128 / 2176` (2× speed) |
 | Used tones (`m * 432`) | `432` (`m=1`) | `864` (`m=2`, note `contract.json` `tones_10m=866` incl. guards) | `1728` (`m=4`) | `1728` (`m=4`) |
 | TDD cycle (`fpvos_wide.h:35`) | **`5,633.96 us`** (`177,229,057` Q8) | **`5,633.96 us`** | **`5,633.96 us`** | **`4,233.64 us`** (`133,178,799` Q8) |
@@ -764,7 +761,7 @@ All host builds/tests execute in **WSL2** (`gcc` AND `clang`, `-std=c11 -Wall -W
 | **2** | Compile gate (`ap/cp/l1c_fpvos_sim.o`) | `gcc`, `clang` (G3, N3, N3-RX-only) | Clean compilation of real `dsp/m7/*.c` with `-std=c11 -Wall -Wextra -Werror` | **0 errors, 0 warnings** across all 3 cores × 3 board configs = 9 object builds |
 | **3** | `w3_boot_ipc_test` | `gcc`, `clang`, ASan+UBSan+TSan | Full cold boot AP+CP+L1C+DSP: `ap_thermal_init` EOC, `s2_dwc3_init` SS enum, `l1c` `PF1L` heartbeat & AFE lock, `cp` `FPCM` 624 MHz & `ready=1`, `dsp_boot` `0x44565046`, 100% deterministic under same seed | Boot `< 50 ms` virtual, `< 2 s` wall; 0 races under TSan; `pmu_lock_violations == 0` |
 | **3** | `w3_usb_loader_test` | `gcc`, `clang`, ASan+UBSan+TSan | Real `service/s2_loader.c` over `sim_usb`: `RDSHM`, `WRSHM` (4 KiB), `TUNE_5G`, `TX_INFO`, `TX_PWR`, `DSP_CTL`, `SCHED_CTL`, `STREAM_FIQ`, `STREAM_DUPLEX`, HS 512 B fallback, ZLP skips, `FPVS_FAIL_DATA` drain, disconnect recovery | Byte-exact SHM readback, `slot_unfold()` matches, clean recovery on every injected fault |
-| **3** | `w3_cp_mrc_dsp_test` | `gcc`, `clang`, ASan+UBSan | Real AP→CP `REQ_HEADER` (4-ant) + `REQ_PILOTS`, `cp_mrc` vs host reference, `DSP_OP_OTHER` switch 5↔wide, Door 2 4-ant `burst_clock()`, `TX_LOOPBACK` PA-OFF invariant (`RF_GPIO_BANK1 == 0`) | Bit-exact `W_BUF` / `out_signs` / `out_rate` match; `cold_sw_violations == 0`; `loopback_pa_off == true` |
+| **3** | `w3_cp_mrc_dsp_test` | `gcc`, `clang`, ASan+UBSan | Real AP→CP `REQ_HEADER` (4-ant), `cp_mrc` vs host reference, `DSP_OP_OTHER` switch 5↔wide, Door 2 4-ant `burst_clock()`, `TX_LOOPBACK` PA-OFF invariant (`RF_GPIO_BANK1 == 0`) | Bit-exact `W_BUF` / `out_signs` / `out_rate` match; `cold_sw_violations == 0`; `loopback_pa_off == true` |
 | **4** | `w4_e2e_link_test` (G3 & N3) | `gcc`, `clang`, ASan+UBSan | Full closed-loop link: AP+CP+L1C+DSP+`sim_usb`+`sim_air`+`sim_channel` across **5, 10, 20, 40 MHz**, MCS `-1, 0, 3, 5, 6, 8, 10`, pairing CH 15, UL replies scheduled & decoded | `0` missed bursts post-lock, `0` failed LDPC words at clean SNR, `tx_burst <= 2.0 ms`, `duty <= 50%`, `cold_sw_violations == 0`, identical trace hash across 2 runs with same `--seed` |
 | **4** | `w4_hop_width_fade_test` (G3 & N3) | `gcc`, `clang`, ASan+UBSan | Dynamic width step 5→10→20→40→5 MHz, CH hop (incl. `hop_rest()` at 40 MHz), 100 ns multipath @ 20 m/s, **+12 dB co-channel interferer** (CP-MRC vs 4x4 MMSE-IRC), PA `80/85 °C` thermal throttle/cutoff/recovery, forced 1 s air-unit silence → relink | Hop followed with `0` late bursts, MMSE-IRC recovers `0` failed words where pure MRC fails, `-6 dB` throttle @ `80 °C`, hard PA-off @ `85 °C`, auto-resume `< 80 °C`, clean shutdown `< 10 s` wall |
 | **4** | `w4_stream_test` (G3 & N3) | `gcc`, ASan+UBSan | The bridge's own receive loop: `s2_bridge_stream_duplex()` (`RING`, `DDC`, `QUAD`) while `ap_fpvos.c` finds, follows and decodes `sim_air`'s bursts; 20 and 40 MHz at MCS 6, 8, 10; 24 changes 20 <-> 40 MHz. Not in it: 5 and 10 MHz, the login, replies that reach the air unit, fading | No half burst wrong; none missing but the first and the last; hardly a pass of the error correction; no search after the one at the start |
@@ -782,7 +779,7 @@ All host builds/tests execute in **WSL2** (`gcc` AND `clang`, `-std=c11 -Wall -W
 | D2 | **AP header `"no cp.img"`** | `ap_fpvos.c:5` says `"no cp.img"`. | Live `ap_fpvos.c:2221-2398` + `s2_loader.c:596-637` boot & coordinate `fpvos_cp.bin` via `0x70200100`. |
 | D3 | **CP/AP MPU & SHARERAM cacheability** | KB `03_ap_m7_usb_ipc.md:25` / `04_cp_mac_control.md:92` report stock `PRIVDEFENA = 0` & unaligned AP R11 (`0x733c0000 -> 0x73380000`). Stale `cp_fpvos.c:8-9` & `fpvos_cp_mrc.h:146` say WB-WA + D-cache clean. | Live `s2/s2_cm7.h:155,179-180,193,202,217,231` + `cp_fpvos.c:231-233` enable `CM7_MPU_PRIVDEFENA` and map full 4 MiB `0x73000000` **Normal Non-Cacheable RW/XN** (zero DCIMVAC/DCCMVAC loops). |
 | D4 | **N3 `tx_live`** | `l1c_fpvos.c:31` comment describes N3 with `tx_live = 0` (RX-only). | `contract.json` sets `"tx_live": { "zv902": 1, "zv300": 1 }` (both G3 & N3 transmit; RX-only is an optional build override per `docs/n3.md:54-56`). |
-| D5 | **Linker comments vs lengths & `mod.json`** | `l1c_fpvos.ld:5` says `"max 64 KiB"`; `cp_fpvos.ld:5` says `"max 440 KiB"`. | `l1c_fpvos.ld:13` allocates `0x4c800` (306 KiB) while `mod.json:142` caps `fpvos_l1c_standalone.bin` at `65536`; `cp_fpvos.ld:13` allocates `0x10000` (64 KiB), matching `mod.json:147` (`65536`). |
+| D5 | **Firmware size limits** | 300 KiB AP and L1C, 400 KiB CP: `*_standalone_max` in `contract.json`, `max` in `mod.json` and `LENGTH` in `dsp/m7/*.ld` have to agree. | Bounded by what DJI's own images take in the same memories. |
 | D6 | **RX gain LUT entries** | KB `05_l1c_rfic_fem_gain.md:311` lists 46-entry table in `rf_nvram.bin` (`0x73002b54`, entry 45 `[OPEN]`). | Live `fpvos_l1c_lite.h:47,305-315` uses **44 entries** (`0x16..0x80`, +45..-41 dB, 2 dB/step). |
 | D7 | **RX-only guard gap (`DISC-05`)** | KB `SPARROW2_SOC_DATASHEET.md` notes legacy `s2_hw.h` missed `TXBRP_TOP` (`0x520b0000..0x520b0137`). | Live `test/fpvos_l1c_n3_test.c:60-61` ALREADY blocks both `0x52080000..0x5209ffff` and `0x520b0000..0x520b0fff`. `s2_mmio.c` matches. |
 | D8 | **TDD cycle `period_q8` & 40 MHz** | `contract.json` `ar8030.tdd_cycle_us = 5634` (5/10/20 MHz only); `fpvos_tx_sched.h:47` comment says `177,227,162`. | Live `fpvos_wide.h:35` uses **`177229057u`** (`5633.96 us`) for 5/10/20 MHz and **`133178799u`** (`4233.64 us`) for 40 MHz. |
@@ -799,7 +796,7 @@ All host builds/tests execute in **WSL2** (`gcc` AND `clang`, `-std=c11 -Wall -W
 3. **Under-sized AXI SRAM aperture (`audit_fw.md` §2.3):** Listed `0x61000000..0x6115ffff` (1.375 MiB). **Fixed** to full hardware `0x61000000..0x611fffff` (2 MiB, matching KB `SPARROW2_SOC_DATASHEET.md` §4.3 & `s2_ap_mpu_init_fpvos` R3 `CM7_RASR_SIZE_2M`).
 4. **Expanded `WIDE_RING` & Door 2 long-ring flush end:** `audit_fw.md` §7 left `WIDE_RING` unexpanded. **Fixed** directly from `ap_fpvos.c:1702-1713`: `WIDE_RING = 716800u`, `WIDE_PARTS = 6u`, `WIDE_PARTS4 = 12u`, `DOOR2_LANE_STRIDE = 286720u`, `DOOR2_RING_WORDS = 44800u`, `DOOR2_RING_LONG = 71680u` (4 long rings end flush at `MBOX_BASE = 0x733f8000`).
 5. **Added 3 critical MMIO/hardware invariants omitted by `audit_fw.md`:** (a) Door 2 `0x521100e4` monotonic free-running counter across stop/re-arm (`rxdfe.c:272`), (b) `BB_TIMER_0` (`0x52000028`) continuous-fresh read + `0x52000130` latch (`rxdfe.c:32`, `ap_fpvos.c:356`), (c) `PMU_DSP_PLL_CTRL` (`0x40004020`) bit-31 polled **before** mult `63u` write in `rfic.c:405-417` vs **after** in `ap_fpvos.c:1058-1067`.
-6. **Corrected `mod.json` line citations:** `"max": 65536` is at `mod.json:142` (`fpvos_l1c_standalone.bin`) and `mod.json:147` (`fpvos_cp.bin`), not `:141`/`:146`.
+6. **Firmware size limits** are the `max` of each image in `mod.json`; see D5.
 7. **Noted `ap_fpvos.c:4082` exit reason threshold:** Loop condition at `:3936` is `idle_ms < 500u`, while `exit_why = 3u` classification at `:4082` triggers at `idle_ms >= 250u`.
 8. **Noted `s2_dwc3.h:211` 4% delay discrepancy** (`400000u` cyc/ms vs `416000u` AP clock) and **exact `cp_fpvos.c:109` `shm_range_ok()` boundary** (`[0x73180000, 0x731c0000)` excludes `cp_mrc_stash_base = 0x731c0000`).
 9. **Specified Windows→WSL2 toolchain constraint:** Verified native Windows `PATH` has `wsl.EXE` only (no `cc`/`gcc`/`clang`), so Wave 2–4 build/test steps target WSL2.

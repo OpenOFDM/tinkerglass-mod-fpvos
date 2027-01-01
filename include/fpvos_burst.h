@@ -1,6 +1,7 @@
 /* The other program in the Sparrow2 radio DSP's image (dsp/ceva/build_fpvos_burst.py): for the wide links it takes a burst symbol by
  * symbol straight out of the sample ring, as they arrive, not in blocks of 1 ms. What it, the AP bridge and the host agree on.
- * A link of 5, 10 or 20 MHz has m = 1, 2 or 4 times 432 used tones; 40 MHz is the signal of 20 MHz played twice as fast.
+ * A link of 5, 10 or 20 MHz has m = 1, 2 or 4 times 432 used tones; 40 MHz is the signal of 20 MHz played twice as fast, and 10 MHz are the
+ * middle tones of 20 MHz: one program receives all three.
  * service/ar8030_burst.c is the same in C, bit for bit.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later */
@@ -13,6 +14,9 @@
 
 #define FPVOS_BURST_TONES     432    /* times m: a symbol's used tones, a row */
 #define FPVOS_BURST_PILOTS    24     /* times m, of a data symbol */
+/* 5 MHz has m = 1, 20 and 40 have 4, and so has 10: its tones are 20 MHz's middle ones, taken at the same rate. `link`: 1, 2, 4 for 5, 10 and the others */
+#define FPVOS_BURST_ON(link)  ((link) == 2 ? 432 : 0) /* so far on in a row the link's first tone is */
+#define FPVOS_BURST_ROW(link) (FPVOS_BURST_TONES * ((link) == 1 ? 1 : 4)) /* a row, and from one to the next */
 #define FPVOS_BURST_HALF      12     /* data symbols of a half burst, which has up to 6 m pairs of code words */
 #define FPVOS_BURST_PAIRS     24     /* at MCS 10; 16 at 6 and 8 */
 #define FPVOS_BURST_ANTS      2
@@ -76,7 +80,7 @@
 #define FPVOS_BURST_ODD(i)    (~(i) & 1)
 
 /* Where they are in DMEM, besides the 5 MHz program's mailbox: jobs 1 (a0 = 1,408 samples in the ring, a2 = its end, a3 = its size: what the
- * antennas have together, as fpvos_comb_measure() has it), 2 (a0 = symbol k's window there, a1 = k | how many << 8 | 1 << 16: the channel follows the pilots, 20 and 40 MHz only; a2, a3), 3 (a0 = pair p's
+ * antennas have together, as fpvos_comb_measure() has it), 2 (a0 = symbol k's window there, a1 = k | how many << 8 | FPVOS_BURST_KEEP and the others; a2, a3), 3 (a0 = pair p's
  * cells, a1 = p | how many << 8, a2 = where the bits go, a3 = passes there are left for it, a4 = where the numbers and the head go, or 0), 6, and 9: back to the 5 MHz program, whose job 9
  * comes here. Each fetches its own constants, which stay in the image in SHARERAM */
 #define FPVOS_BURST_AT_NUM    0x200
@@ -90,10 +94,9 @@
 #define FPVOS_BURST_AT_QUAD   0x138
 #define FPVOS_BURST_AT_CP_MRC 0x13c   /* 1: per-subcarrier 4-ant MRC/IRC via CP; 0: wideband */
 #define FPVOS_BURST_AT_LANES  0x140   /* [4] */
-#define FPVOS_BURST_AT_CP_W_ADDR 0x150 /* SHARERAM addr of active CP W_BUF slot (W[0..3] + power_dup) */
+#define FPVOS_BURST_AT_CP_W_ADDR 0x150 /* SHARERAM addr of the CP's W_BUF (W[0..3] + power_dup) */
 #define FPVOS_BURST_AT_CP_W_GEN  0x154 /* CP w_gen matching AT_CP_W_ADDR (reloaded on change) */
-#define FPVOS_BURST_AT_CP_YHEAD  0x15c /* SHARERAM addr for header Y_head[3][4][tones] */
-#define FPVOS_BURST_AT_CP_PILOT  0x160 /* SHARERAM addr for scattered pilots Y_pil[4][24*m] (0=skip) */
+#define FPVOS_BURST_AT_CP_YHEAD  0x15c /* SHARERAM addr for header Y_head[3][4][row] */
 #define FPVOS_BURST_AT_CP_EXCL   0x164 /* 4-bit clip-exclusion mask for header UP peak scan */
 /* HARQ Chase combining mailbox for OP_PAIRS (0x174 is occupied by GP_HI+4 in sub_gather_pilots, so LOAD uses 0x198). */
 #define FPVOS_BURST_AT_HARQ_SAVE  0x178 /* SHARERAM base of save slot's llr[0], or 0 disabled */
@@ -113,7 +116,8 @@
 #define FPVOS_BURST_RAW_MOST  10
 #define FPVOS_BURST_AT_SYM0   0x7e80 /* the two symbols 0 there are, a row each: the air unit's own, the one without a link */
 #define FPVOS_BURST_AT_SAID   0x36800 /* the three header symbols by the channel, row after row, until the next symbols come */
-#define FPVOS_BURST_AT_BEND   0x2b540 /* the transmitter's flaws, 20 and 40 MHz: fpvos_bend.h */
+#define FPVOS_BURST_AT_BEND   0x2b540 /* the transmitter's flaws: fpvos_bend.h */
+#define FPVOS_BURST_OP_LINK   7      /* a job: a0 = 1: the link has 10 MHz from now on, 0: 20 or 40, as at the start. Fetches the constants that differ */
 #define FPVOS_BURST_MAGIC     0xb    /* times the other one's, bit by bit */
 #define FPVOS_BURST_VECS(rate) ((rate) == 2u || (rate) == 4u ? 7u : (rate) == 7u ? 6u : 5u) /* 64 bytes each, a pair's bits */
 static inline uint32_t fpvos_burst_pairs(uint32_t rate, uint32_t m) { return rate < 1u || rate > FPVOS_BURST_RATES ? 0u : rate == 7u ? 6u * m : rate < 3u ? 4u * m : rate < 5u ? 2u * m : rate == 5u ? m : m / 2u; }
@@ -121,7 +125,7 @@ static inline uint32_t fpvos_burst_pairs(uint32_t rate, uint32_t m) { return rat
 static inline uint32_t fpvos_burst_fails(uint32_t word) { return word & 0xffff0fffu; }
 static inline uint32_t fpvos_burst_took(uint32_t word) { return word >> 12 & 15u; }
 static inline uint32_t fpvos_burst_high(uint32_t rate) { return rate < 3u || rate == 7u; } /* MCS 6, 8, 10 */
-/* Where a pair's cells are: bytes from dsp_burst_cells_base (fpvos_burst_high()), or from dsp_burst_thin_base */
+/* Where a pair's cells are: bytes from dsp_burst_cells_base (fpvos_burst_high()), or from dsp_burst_thin_base. Those of 10 MHz: fpvos_burst_cells.h */
 static inline uint32_t fpvos_burst_cells(uint32_t rate, uint32_t pair) {
     return 4u * FPVOS_BURST_THIN * (rate == 1u || rate == 3u ? pair : rate == 2u ? 16u + pair : rate == 7u ? 32u + pair : rate == 4u ? 8u + pair : rate == 5u ? 16u + pair : 20u + 2u * pair);
 }
@@ -136,12 +140,12 @@ typedef char fpvos_burst_fits[64 + FPVOS_BURST_BYTES <= FPVOS_BURST_SLOT_TLM ? 1
 #define FPVOS_BURST_ORDER     0x100u
 #define FPVOS_BURST_ORDER_NOW 0x200u /* bench: at once */
 #define FPVOS_BURST_ORDER_LEAVE 0x400u /* back to 5 MHz, once the air unit has gone there. An order for 20 MHz at 40, or for 40 at 20, is
-                                        * carried out in the same way: these have one program */
+                                        * carried out in the same way, and so is one for or from 10: these have one program */
 /* The bridge gives itself these orders (fpvos_reply_loop.h). From the host comes only, once for each width: a0 = this | MHz, a1 as above */
 #define FPVOS_BURST_ORDER_SHIFT 0x1000u
 
-/* The channel follows the pilots within a burst on a link of `mhz`: the program for 20 and 40 MHz does it, that for 10 MHz cannot. */
-static inline uint32_t fpvos_burst_follows(uint32_t mhz) { return mhz >= 20u; }
+/* The channel follows the pilots within a burst on a link of `mhz`: the wide links' program does it, that for 5 MHz cannot. */
+static inline uint32_t fpvos_burst_follows(uint32_t mhz) { return mhz >= 10u; }
 /* Job 2's a1 for `n` symbols from k on */
 static inline uint32_t fpvos_burst_windows(uint32_t k, uint32_t n) { return k | n << 8; }
 

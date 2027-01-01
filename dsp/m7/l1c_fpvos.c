@@ -236,7 +236,7 @@ static L1C_COLD enum fpvos_l1c_status handle_tune(uint32_t freq_arg, uint32_t mo
                        ant_mask == g_mbox.ant_mask &&
                        rate_mode == g_mbox.rate_mode &&
                        expect_d2 == g_mbox.door2_en &&
-                       (!expect_d2 || g_rx_door2_words == ((g_rx_door2_long && rate_mode == FPVOS_L1C_RATE_44M8) ? DOOR2_RING_LONG : DOOR2_RING_WORDS)) &&
+                       (!expect_d2 || g_rx_door2_words == fpvos_l1c_door2_words(rate_mode, g_rx_door2_long)) &&
                        rcfg.lpf_mult == g_cur_lpf_mult);
 
     /* Run live per-port MEASURE_RC once on first tune (after AP has booted, keeping cold boot <30 ms). */

@@ -49,6 +49,7 @@
 #include "ar8030_rx_wide.h"
 #include "ar8030_tx.h"
 #include "fpvos_burst.h"
+#include "fpvos_burst_cells.h"
 #include "fpvos_combine.h"
 #include "fpvos_cp_mrc.h"
 #include "fpvos_l1c_lite.h"
@@ -89,16 +90,12 @@
 #define DOOR2_RING_BYTES   (DOOR2_RING_WORDS * 4u)                          /* 286720 */
 #define IQ_RING_BASE       ((uint32_t)TG_S2DSP_IQ_RING_BASE)
 
-#define BURST_CELLS_BASE   ((uint32_t)TG_S2DSP_DSP_BURST_CELLS_BASE)
-#define BURST_THIN_BASE    ((uint32_t)TG_S2DSP_DSP_BURST_THIN_BASE)
 #define BURST_OUT_BASE     ((uint32_t)TG_S2DSP_DSP_BURST_OUT_BASE)
 
 #define CP_CTRL_ADDR       ((uint32_t)TG_S2DSP_CP_CTRL_GLOBAL)
 #define CP_YHEAD_ADDR      ((uint32_t)TG_S2DSP_CP_MRC_YHEAD_BASE)
-#define CP_PILOT_ADDR      ((uint32_t)TG_S2DSP_CP_MRC_PILOT_BASE)
 #define CP_SAID_ADDR       ((uint32_t)TG_S2DSP_CP_MRC_SAID_BASE)
-#define CP_WBUF0_ADDR      ((uint32_t)TG_S2DSP_CP_MRC_WBUF0_BASE)
-#define CP_WBUF1_ADDR      ((uint32_t)TG_S2DSP_CP_MRC_WBUF1_BASE)
+#define CP_WBUF_ADDR       ((uint32_t)TG_S2DSP_CP_MRC_WBUF_BASE)
 
 #define UL_TX_SAMPLES      20480u /* 20 * 1024 <= 25600 max */
 #define UL_LAT_TOTAL       ((uint32_t)TG_S2DSP_RFC_START_LATENCY_TICKS)
@@ -222,11 +219,12 @@ static uint32_t build_ofdm_burst(const ar8030_burst_tables *t, int mcs,
     static const float k_size6[4] = { 3.0f, 5.0f, 1.0f, 7.0f };
 
     const int n       = t->tones;
+    const int on      = FPVOS_BURST_ON(t->link); /* 10 MHz: the middle tones of 20 */
     const int fft     = t->fft;
     const int cp      = fft / 16;
     const int rate_no = rate_of_mcs(mcs);
     CHECK(rate_no >= 1 && rate_no <= FPVOS_BURST_RATES);
-    const int pairs   = (int)fpvos_burst_pairs((uint32_t)rate_no, (uint32_t)t->m);
+    const int pairs   = (int)fpvos_burst_pairs((uint32_t)rate_no, (uint32_t)t->link);
     CHECK(pairs >= 1);
     const int r       = rate_no - 1;
     const int len     = B_LEAD + 27 * t->symbol + 512;
@@ -287,7 +285,7 @@ static uint32_t build_ofdm_burst(const ar8030_burst_tables *t, int mcs,
     memset(g_air_cf, 0, (size_t)len * sizeof(*g_air_cf));
     for (int s = 0; s < 27; s++) {
         memset(bins, 0, sizeof(bins));
-        for (int i = 0; i < n; i++) {
+        for (int i = on; i < n - on; i++) {
             ar8030_cf *to = &bins[i < n / 2 ? fft - n / 2 + i : i - n / 2 + 1];
             if (s == 0) {
                 /* 33.6 deg header rotation (FPVOS_BURST_SYM0_RE/IM ~ 1.25 / 0.83) */
@@ -301,6 +299,7 @@ static uint32_t build_ofdm_burst(const ar8030_burst_tables *t, int mcs,
         if (s >= 3) {
             for (int j = 0; j < 24 * t->m; j++) {
                 const int i = t->pilots[s - 3][j];
+                if (t->signs[s - 3][j] == 0) continue;
                 bins[i < n / 2 ? fft - n / 2 + i : i - n / 2 + 1] = (ar8030_cf){ t->signs[s - 3][j], 0.0f };
             }
         }
@@ -511,14 +510,14 @@ static void run_width_mcs_case(uint32_t bw_mhz, int mcs)
     const uint32_t ring_end = IQ_RING_BASE + DOOR2_RING_BYTES;
     const bool use_cp_mrc  = (m >= 2); /* 10/20/40 MHz use 4-ant CP-MRC; 5 MHz uses wideband */
 
-    if (g_bt.m != m) {
+    if (g_bt.link != m) {
         CHECK(ar8030_burst_tables_make(&g_bt, m) == 0);
         uint32_t sym0_row[AR8030_BURST_TONES];
         int nwords = ar8030_burst_sym0_row(m, air_xor_id(), sym0_row);
-        CHECK(nwords == g_bt.tones);
-        for (int i = 0; i < g_bt.tones; i++) {
+        CHECK(nwords == m * FPVOS_BURST_TONES);
+        for (int i = 0; i < nwords; i++) {
             int16_t re = (int16_t)(sym0_row[i] & 0xffffu);
-            g_bt.sym0[0][i] = (re > 0) ? 1 : (re < 0) ? -1 : 0;
+            g_bt.sym0[0][FPVOS_BURST_ON(m) + i] = (re > 0) ? 1 : (re < 0) ? -1 : 0;
         }
     }
 
@@ -534,8 +533,9 @@ static void run_width_mcs_case(uint32_t bw_mhz, int mcs)
                              g_air_ci16, rate_hz, true, false);
     CHECK(s2_mmio_door2_wr_cnt() >= wr0 + burst_len);
 
-    /* Program wide DSP mailbox for this width and custom XOR air_id. */
-    sim_dsp_set_wide_m(m);
+    /* Program wide DSP mailbox for this width and custom XOR air_id. 10 MHz and the others differ by one job. */
+    sim_dsp_set_wide_m(m == 1 ? 1 : 0);
+    if (m != 1) dsp_submit_and_wait(FPVOS_BURST_OP_LINK, m == 2 ? 1u : 0u, 0u, 0u, 0u, 0u);
     sim_dsp_set_air_id(air_xor_id());
 
     int32_t unity_w[4][2] = { { 8192, 0 }, { 8192, 0 }, { 8192, 0 }, { 8192, 0 } };
@@ -558,9 +558,8 @@ static void run_width_mcs_case(uint32_t bw_mhz, int mcs)
     write_dmem_u32(FPVOS_BURST_AT_CP_MRC, use_cp_mrc ? 1u : 0u);
     CHECK(s2_bus_write(DSP_DMEM_BASE + FPVOS_BURST_AT_LANES, lanes, sizeof(lanes)) == 0);
     write_dmem_u32(FPVOS_BURST_AT_CP_YHEAD, CP_YHEAD_ADDR);
-    write_dmem_u32(FPVOS_BURST_AT_CP_PILOT, CP_PILOT_ADDR);
     write_dmem_u32(FPVOS_BURST_AT_CP_EXCL, 0u);
-    write_dmem_u32(FPVOS_BURST_AT_CP_W_ADDR, CP_WBUF0_ADDR);
+    write_dmem_u32(FPVOS_BURST_AT_CP_W_ADDR, CP_WBUF_ADDR);
     write_dmem_u32(FPVOS_BURST_AT_CP_W_GEN, 0u);
 
     uint32_t num_zero[FPVOS_BURST_NUM_WORDS];
@@ -598,17 +597,14 @@ static void run_width_mcs_case(uint32_t bw_mhz, int mcs)
 
         uint32_t hdr_seq = cp.req_seq + 1u;
         if (hdr_seq == 0u) hdr_seq = 1u;
-        cp.req_flags         = FPVOS_CP_REQ_HEADER | FPVOS_CP_F_IRC | FPVOS_CP_F_FOLLOW;
+        cp.req_flags         = FPVOS_CP_REQ_HEADER | FPVOS_CP_F_IRC;
         cp.req_m             = (uint32_t)m;
         cp.req_ants          = 4u;
-        cp.req_sym_d         = 0u;
         cp.req_signs_hint    = 0u;
         cp.req_clip_mask     = 0u;
         cp.req_air_id        = air_xor_id();
         cp.req_y_head_addr   = CP_YHEAD_ADDR;
-        cp.req_pilot_addr    = CP_PILOT_ADDR;
-        cp.req_w_buf_addr[0] = CP_WBUF0_ADDR;
-        cp.req_w_buf_addr[1] = CP_WBUF1_ADDR;
+        cp.req_w_buf_addr    = CP_WBUF_ADDR;
         cp.req_said_addr     = CP_SAID_ADDR;
         cp.req_rates_mask    = 0x7fu;
         cp.req_lead[0]       = turns[FPVOS_BURST_LEAD + 0];
@@ -638,10 +634,7 @@ static void run_width_mcs_case(uint32_t bw_mhz, int mcs)
         write_dmem_u32(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_SHIFT, (uint32_t)cp.out_shift);
         write_dmem_u32(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_DUE, (uint32_t)cp.out_due);
 
-        uint32_t cur_slot = cp.w_slot & 1u;
-        uint32_t cur_gen  = cp.w_gen;
-        write_dmem_u32(FPVOS_BURST_AT_CP_W_ADDR, cur_slot ? CP_WBUF1_ADDR : CP_WBUF0_ADDR);
-        write_dmem_u32(FPVOS_BURST_AT_CP_W_GEN, cur_gen);
+        write_dmem_u32(FPVOS_BURST_AT_CP_W_GEN, cp.w_gen);
 
         for (uint32_t half = 0u; half < 2u; half++) {
             const uint32_t k0 = (half == 0u) ? 3u : 15u;
@@ -649,7 +642,6 @@ static void run_width_mcs_case(uint32_t bw_mhz, int mcs)
             for (uint32_t k = k0; k < k1; k += 4u) {
                 uint32_t batch = (k1 - k >= 4u) ? 4u : (k1 - k);
                 uint32_t off = (uint32_t)(B_LEAD + g_bt.fft / 32 + (int)k * g_bt.symbol) * 4u;
-                write_dmem_u32(FPVOS_BURST_AT_CP_PILOT, 0u);
                 dsp_submit_and_wait(2u, IQ_RING_BASE + off,
                                     fpvos_burst_windows(k, batch) | FPVOS_BURST_KEEP,
                                     ring_end, DOOR2_RING_BYTES, 0u);
@@ -662,12 +654,11 @@ static void run_width_mcs_case(uint32_t bw_mhz, int mcs)
             uint32_t out_addr = BURST_OUT_BASE + half * (uint32_t)FPVOS_BURST_SLOT;
             s2_bus_zero(out_addr, (size_t)FPVOS_BURST_SLOT);
             uint32_t left_passes = 12u * pairs;
-            uint32_t tab_base = fpvos_burst_high(rate_no) ? BURST_CELLS_BASE : BURST_THIN_BASE;
             for (uint32_t p = 0u; p < pairs; p += 2u) {
                 uint32_t now = (pairs - p >= 2u) ? 2u : 1u;
                 uint32_t is_last = (p + now >= pairs);
                 dsp_submit_and_wait(3u,
-                                    tab_base + fpvos_burst_cells(rate_no, p),
+                                    fpvos_burst_cells_at(rate_no, p, (uint32_t)m),
                                     p | (now << 8),
                                     out_addr + (uint32_t)FPVOS_BURST_BITS + 64u * vecs * p,
                                     left_passes,
@@ -714,12 +705,11 @@ static void run_width_mcs_case(uint32_t bw_mhz, int mcs)
             uint32_t out_addr = BURST_OUT_BASE + half * (uint32_t)FPVOS_BURST_SLOT;
             s2_bus_zero(out_addr, (size_t)FPVOS_BURST_SLOT);
             uint32_t left_passes = 12u * pairs;
-            uint32_t tab_base = fpvos_burst_high(rate_no) ? BURST_CELLS_BASE : BURST_THIN_BASE;
             for (uint32_t p = 0u; p < pairs; p += 2u) {
                 uint32_t now = (pairs - p >= 2u) ? 2u : 1u;
                 uint32_t is_last = (p + now >= pairs);
                 dsp_submit_and_wait(3u,
-                                    tab_base + fpvos_burst_cells(rate_no, p),
+                                    fpvos_burst_cells_at(rate_no, p, (uint32_t)m),
                                     p | (now << 8),
                                     out_addr + (uint32_t)FPVOS_BURST_BITS + 64u * vecs * p,
                                     left_passes,

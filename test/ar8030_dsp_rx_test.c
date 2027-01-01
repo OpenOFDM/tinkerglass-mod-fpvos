@@ -744,6 +744,78 @@ static void test_slot_words_base(int mcs, double noise) {
     for (int i = 0; i < L; i++) assert(got[i] == word[mcs < 0 ? 0 : i / (L / 2)][i % (L / 2)]);
 }
 
+/* MCS 3 near the least it takes, 2.2 dB with the channel known: pairs whose words both begin with more than 440 checks failing (the limit until 2026-12-31, over which they
+ * got no pass) come right */
+static void test_slot_words_weak(void) {
+    enum { N = AR8030_TONES_5M, S = AR8030_HALF_SYMS, D = AR8030_WIDE_DATA_TONES, P = AR8030_WIDE_PILOTS, L = AR8030_LDPC_N, PAIR = AR8030_PAIR_IDX };
+    static uint16_t pilots[24 * P], data[24 * D], map[4 * L];
+    static int8_t signs[24 * P];
+    static uint8_t in_phase[24 * D], quadrature[24 * D], word[4][L], got[4 * L], hard[L];
+    static uint32_t tab[FPVOS_TAB_WORDS], maps[FPVOS_MAPS_WORDS];
+    static uint8_t out[FPVOS_WORDS_END], sent[S][D][2], sees[S][D][2];
+    static ar8030_words_tab w;
+    static ar8030_soft_state st;
+    const double size = 2500.0 * 2500.0 / 32768.0 * 16.0 / 24.0, noise = 0.55;
+    int high = 0;
+    ar8030_gen_pilots_5m(pilots, signs, data);
+    ar8030_tone_signs(data, D, in_phase, quadrature);
+    tab[FPVOS_TAB_MAPS] = 1u;
+    for (int i = 0; i < 2 * L; i++) {
+        const int j = (int)(xorshift32() % (uint32_t)(i + 1));
+        map[i] = map[j];
+        map[j] = (uint16_t)i;
+    }
+    for (int i = 0; i < 2 * L; i++) map[i + 2 * L] = (uint16_t)(map[i] + 2 * L);
+    assert(ar8030_words_table(&w, map, 4, AR8030_LDPC_R12, 2) == 0 && w.pairs == 2 && !w.twice);
+    memcpy(maps, w.idx, 2u * PAIR * 4u);
+    for (int turn = 0; turn < 16; turn++) {
+        memset(&st, 0, sizeof st);
+        st.rate = 1;
+        for (int t = 0; t < N; t++) st.h[t] = (ar8030_ci16){ 4000, 0 };
+        for (int v = 0; v < 4; v++) {
+            uint8_t info[L / 2];
+            for (int i = 0; i < L / 2; i++) info[i] = (uint8_t)(xorshift32() >> 31);
+            ar8030_ldpc_encode_word(info, word[v]);
+            for (int i = 0; i < L; i++) sent[map[v * L + i] / (2 * D)][map[v * L + i] % (2 * D) / 2][map[v * L + i] % 2] = word[v][i] ^ (i < L / 2);
+        }
+        for (int k = 3; k < 15; k++) {
+            const int row = k - 3;
+            double x[N][2] = { { 0.0 } };
+            for (int j = 0; j < P; j++) x[pilots[row * P + j]][0] = 1.0;
+            for (int j = 0; j < D; j++) for (int a = 0; a < 2; a++) {
+                x[data[row * D + j]][a] = sent[row][j][a] != (a ? quadrature : in_phase)[row * D + j] ? sqrt(0.5) : -sqrt(0.5);
+            }
+            for (int t = 0; t < N; t++) {
+                int16_t z[2];
+                for (int a = 0; a < 2; a++) {
+                    double g = -6.0;
+                    for (int i = 0; i < 12; i++) g += xorshift32() / 4294967296.0;
+                    x[t][a] += noise * g;
+                    z[a] = (int16_t)lround(4.0 * size * x[t][a]);
+                }
+                st.kept[row][t] = (ar8030_ci16){ z[0], z[1] };
+            }
+            for (int j = 0; j < D; j++) for (int a = 0; a < 2; a++) sees[row][j][a] = (x[data[row * D + j]][a] > 0.0) != (a ? quadrature : in_phase)[row * D + j];
+            st.by[row] = (ar8030_ci16){ 2500 * 4, 0 };
+            st.twice[row] = 2;
+            ar8030_slot_words(&st, tab, maps, k, out);
+        }
+        int first[4];
+        for (int v = 0; v < 4; v++) {
+            for (int i = 0; i < L; i++) hard[i] = sees[map[v * L + i] / (2 * D)][map[v * L + i] % (2 * D) / 2][map[v * L + i] % 2] ^ (i < L / 2);
+            first[v] = ar8030_ldpc_syndrome_at(AR8030_LDPC_R12, hard, NULL, NULL);
+        }
+        high += (first[0] > 440 && first[2] > 440) + (first[1] > 440 && first[3] > 440);
+        uint32_t head[FPVOS_WORDS_FAILS + 2];
+        memcpy(head, out + FPVOS_WORDS_AT, sizeof head);
+        assert(head[0] == 1u && head[1] == 0u && head[2] == 2u && !head[FPVOS_WORDS_FAILS] && !head[FPVOS_WORDS_FAILS + 1]);
+        ar8030_words_bits(out + FPVOS_WORDS_AT + FPVOS_WORDS_HEAD, AR8030_LDPC_R12, 2, got);
+        for (int i = 0; i < 2 * L; i++) assert(got[i] == word[i / (L / 2)][i % (L / 2)]);
+    }
+    printf("ar8030_dsp_rx_test: MCS 3 at 2.2 dB: %d of 32 pairs begin with more than 440 checks failing in both words, all come right\n", high);
+    assert(high > 0);
+}
+
 static void test_nco_and_2m5_resampler(void) {
     /* Generate a complex tone at -240 kHz sampled at 15.36 MS/s, mix by +240 kHz to DC,
      * and resample 35/192 -> 2.8 MS/s (exact 2.5 MHz bind mode rate). */
@@ -1550,6 +1622,7 @@ int main(void) {
     test_slot_words_base(-1, 0.1);
     test_slot_words_base(-1, 1.05);  /* -3.4 dB */
     test_slot_words_base(3, 0.03);
+    test_slot_words_weak();
     test_slot_words_base(3, 1.0);
     test_slot_words_rate();
     test_nco_and_2m5_resampler();

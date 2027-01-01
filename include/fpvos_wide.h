@@ -19,6 +19,7 @@
 
 typedef struct {
     uint32_t mhz, m, per_ms, fft, symbol, before; /* samples: what is on the air ahead of symbol 0's prefix, a pattern we make no use of */
+    uint32_t row, on;         /* the DSP's rows are so many tones long, and the link's own `m` times 432 begin there: 10 MHz are the middle of 20 */
     uint32_t div;             /* 35 of our units are so many of the radio's ticks (122.88 MHz) */
     uint32_t wrap;
     uint32_t period_q8;       /* a cycle, in ticks / 256 */
@@ -28,8 +29,10 @@ static inline int fpvos_wide_shape_of(uint32_t mhz, fpvos_wide_shape *s) {
     if (mhz != 5u && mhz != 10u && mhz != 20u && mhz != 40u) return -1;
     s->mhz = mhz;
     s->m = mhz == 40u ? 4u : mhz / 5u;
-    s->per_ms = mhz == 40u ? 44800u : mhz == 20u ? 22400u : 11200u;
-    s->fft = s->m == 4u ? 2048u : 1024u;
+    s->row = FPVOS_BURST_ROW(s->m);
+    s->on = FPVOS_BURST_ON(s->m);
+    s->per_ms = mhz == 40u ? 44800u : mhz == 5u ? 11200u : 22400u;
+    s->fft = mhz == 5u ? 1024u : 2048u;
     s->symbol = s->fft + s->fft / 16u;
     s->before = s->fft / 16u * 31u;
     s->div = 268800u / s->per_ms;
@@ -73,27 +76,36 @@ static inline int32_t fpvos_wide_step(const fpvos_wide_shape *s, int32_t narrow)
 }
 
 /* The air unit says in its header that it is about to change its width: the last two bursts at the old one have these tones turned
- * round, the first at the new one follows (found 2026-12-24; so it was in all of 28 changes, whatever the new width). The bits are not
- * known by name: internal PHY command 5 with its count-down is what they belong to. `said`: header symbol 1's row, and the
- * next one's behind it, as the DSP leaves them. 20 and 40 MHz have the same ones; at 10 none are known. */
+ * round, the first at the new one follows (found 2026-12-24; so it was in all of 28 changes, whatever the new width). They are four bits
+ * of the control message (fpvos_hop.h: command 5, length 3, the width), at 20 MHz eight tones each. `said`: header symbol 1's row, and the next one's behind it, as the
+ * DSP leaves them. 20 and 40 MHz have the same ones; at 10 none are known. */
 static const uint16_t k_fpvos_says5[6]   = { 148, 208, 447, 488 | 0x8000, 547, 619 | 0x8000 };
 static const uint16_t k_fpvos_says20[32] = { /* | 0x8000: usually negative */
     885, 929, 942 | 0x8000, 994 | 0x8000, 998, 1004, 1018, 1048 | 0x8000, 1104, 1131, 1134, 1277, 1297 | 0x8000, 1305 | 0x8000, 1323, 1342,
     1359, 1361 | 0x8000, 1405, 1409 | 0x8000, 1430 | 0x8000, 1434, 1461 | 0x8000, 1469, 1479 | 0x8000, 1486, 1495 | 0x8000, 1620 | 0x8000,
     1628 | 0x8000, 1644, 1680 | 0x8000, 1710 | 0x8000,
 };
+/* Each tone counts by its strength: one that is gone in a fade is wrong half of the time, and says nothing. (Until 2026-12-31 28 of the 32 had to be right, 5 of the 6:
+ * now and then one of the two announcements was missed on a good signal, and with it the first two bursts at the new width.) */
 static inline int fpvos_wide_says(uint32_t mhz, const volatile uint32_t *said) {
     const uint16_t *at = mhz == 5u ? k_fpvos_says5 : k_fpvos_says20;
     const uint32_t n = mhz == 5u ? 6u : 32u;
-    uint32_t turned = 0u;
+    int32_t turned = 0, all = 0;
     if (mhz == 10u) return 0;
-    for (uint32_t i = 0u; i < n; i++) turned += (said[at[i] & 0x7fffu] >> 15 & 1u) != (uint32_t)(at[i] >> 15);
-    return 8u * turned >= 7u * n - 6u; /* 5 of 6, 28 of 32 */
+    for (uint32_t i = 0u; i < n; i++) {
+        const int32_t v = (int16_t)(said[at[i] & 0x7fffu] & 0xffffu);
+        turned += at[i] & 0x8000u ? v : -v;
+        all += v < 0 ? -v : v;
+    }
+    return 2 * turned > all;
 }
 
 /* Symbol 0 is the same again after half its length, and what is on the air ahead of it goes on like that: it fits half a symbol early
  * too, or several. Header symbol 1 (`said`: its row, of `m` times 432 tones) does not: its tones, one bit each, then lie anywhere and not
- * along I. Measured: 2.7 to 6.8 times as much along it as across, else 1.2 to 1.5. */
+ * along I. Measured: 2.7 to 6.8 times as much along it as across, else 1.2 to 1.5. (The limit was 2 until 2026-12-31: a fade over
+ * these tones made 1.97 of a burst at its place.)
+ * Only for windows at their place: with the CP's weights, which it has every 16 tones, the header is not to be read from 64 samples off it on either way
+ * (1.4 us at 40 MHz), and looks like this too. Until 2026-12-31 that moved a burst half a symbol away that was 3 us off: fpvos_wide_aligned_n() first. */
 static inline int fpvos_wide_half(const volatile uint32_t *said, uint32_t m) {
     uint32_t along = 0u, across = 0u;
     for (uint32_t i = 225u * m; i < 225u * m + 128u; i++) {
@@ -102,7 +114,7 @@ static inline int fpvos_wide_half(const volatile uint32_t *said, uint32_t m) {
         along += (uint32_t)(re < 0 ? -re : re);
         across += (uint32_t)(im < 0 ? -im : im);
     }
-    return along < 2u * across;
+    return 4u * along < 7u * across;
 }
 
 /* The same by the tones that fpvos_sway_head() takes: they are there without more work. All over the band, so the rows have to be by the channel */
@@ -117,15 +129,16 @@ static inline int fpvos_wide_half_sway(const volatile uint32_t *said, uint32_t m
         along += (uint32_t)(re < 0 ? -re : re);
         across += (uint32_t)(im < 0 ? -im : im);
     }
-    return along < 2u * across;
+    return 4u * along < 7u * across;
 }
 
 /* A window next to symbol 0 still shows how far: from one even tone to the next but one the turn is the delay's. `row`: symbol 0's
- * tones as they came, `sym0`: the values sent (fpvos_burst_sym0()). Samples, up to a quarter of a symbol either way, as it is the same
- * again after half of one. Returns 0 if it is not that symbol. */
-static inline int fpvos_wide_aligned(const volatile uint32_t *row, const volatile uint32_t *sym0, const fpvos_wide_shape *s, int32_t *late) {
+ * tones as they came, from the link's first on, `sym0`: the values sent (fpvos_burst_sym0()), too. Samples, up to a quarter of a symbol either way, as it is the same
+ * again after half of one. Returns 0 if it is not that symbol. The rows of `ants` antennas, one behind the other: they all turn alike. */
+static inline int fpvos_wide_aligned_n(const volatile uint32_t *rows, uint32_t ants, const volatile uint32_t *sym0, const fpvos_wide_shape *s, int32_t *late) {
     int64_t re = 0, im = 0, power = 0;
-    for (uint32_t part = 0u; part < 2u; part++) {
+    for (uint32_t ant = 0u; ant < ants; ant++) for (uint32_t part = 0u; part < 2u; part++) {
+        const volatile uint32_t *row = rows + ant * s->row;
         const uint32_t first = part ? 288u * s->m + 1u : 72u * s->m; /* even tones: the middle one has no place in the row */
         int32_t x = 0, y = 0;
         for (uint32_t i = 0u; i < 64u; i++) {
@@ -141,6 +154,58 @@ static inline int fpvos_wide_aligned(const volatile uint32_t *row, const volatil
     if (power == 0 || 4 * (re * re + im * im) < power * power) return 0;
     *late = -(int32_t)(((int64_t)fpvos_angle((int32_t)re, (int32_t)im) * (int32_t)(s->fft / 2u)) >> 32);
     return 1;
+}
+static inline int fpvos_wide_aligned(const volatile uint32_t *row, const volatile uint32_t *sym0, const fpvos_wide_shape *s, int32_t *late) {
+    return fpvos_wide_aligned_n(row, 1u, sym0, s, late);
+}
+
+/* `late` from fpvos_wide_aligned_n() is right up to a quarter of a symbol only, 11 us at 40 MHz, as symbol 0 is the same again after half of one, and so is what is on the air
+ * ahead of it. Which half it is, up to 50 us either way (the air unit is 14 to 20 us late after some 7 of 100 changes of width, and was 92 once):
+ * - The window is late: part of symbol 1 is in it, and that is on the odd tones too, which symbol 0 leaves empty. Their share is that part's, up to half (recordings:
+ *   0.002 for a window that is early, 0.17 for one 9 us late, 0.45 for 23). Noise is on them as well, so the antenna with the least counts.
+ * - It is early: the next symbol's window has the rest of symbol 0, and by how much it is like this one tells. It is 1/16 of a symbol further on in what repeats.
+ * `rows`: symbol 0's as above, and the next symbol's behind them. Returns the right `late`. One that is over half a symbol late has too little of symbol 0 to be seen: then look
+ * a symbol sooner. */
+static inline int32_t fpvos_wide_aligned_far(const volatile uint32_t *rows, uint32_t ants, const fpvos_wide_shape *s, int32_t late) {
+    static const int8_t k_cos[16] = { 64, 59, 45, 24, 0, -24, -45, -59, -64, -59, -45, -24, 0, 24, 45, 59 };
+    const int32_t fft = (int32_t)s->fft, in_next = -late - fft / 32; /* so much of symbol 1: up to there it is still symbol 0's, by its prefix */
+    const int32_t here = in_next > 0 ? in_next : 0, there = in_next + fft / 2 < fft / 2 ? in_next + fft / 2 : fft / 2;
+    uint32_t least = 1024u;
+    int64_t like = 0, power = 0, all = 0;
+    if (fft != 2048) return late;
+    for (uint32_t ant = 0u; ant < ants; ant++) {
+        const volatile uint32_t *row = rows + ant * s->row, *next = row + ants * s->row;
+        int64_t re = 0, im = 0;
+        uint64_t p[2] = { 0u, 0u };
+        for (uint32_t i = 0u; i < 256u; i++) {
+            const uint32_t at = (i & 128u ? 288u * s->m + 1u : 72u * s->m) + (i & 127u), v = row[at];
+            const int32_t a = (int16_t)(v & 0xffffu), b = (int32_t)v >> 16;
+            p[i & 1u] += (uint32_t)(a * a) + (uint32_t)(b * b);
+            if (i & 1u) continue;
+            const uint32_t w = next[at], turn = (at + (i >> 7)) % 16u;
+            const int32_t c = (int16_t)(w & 0xffffu), d = (int32_t)w >> 16, x = (c * a + d * b) / 256, y = (d * a - c * b) / 256;
+            re += (int64_t)x * k_cos[turn] + (int64_t)y * k_cos[(turn + 12u) % 16u];
+            im += (int64_t)y * k_cos[turn] - (int64_t)x * k_cos[(turn + 12u) % 16u];
+        }
+        uint32_t down = 0u; /* (no division of 64 bits on the bridge) */
+        while ((p[0] + p[1]) >> down >= 1u << 22) down++;
+        const uint32_t share = (uint32_t)(p[1] >> down) * 1024u / ((uint32_t)((p[0] + p[1]) >> down) + 1u);
+        if (share < least) least = share;
+        re = re < 0 ? -re : re, im = im < 0 ? -im : im;
+        like += re > im ? re + im * 3 / 8 : im + re * 3 / 8; /* its size, +7 % at most */
+        power += ((int64_t)p[0] - (int64_t)p[1]) / 4;
+        all += (int64_t)(p[0] + p[1]) / 4;
+    }
+    if (2u * least * (uint32_t)fft > 1024u * (uint32_t)(here + there) && 2 * like < all) return late - fft / 2;
+    if (power <= 0) return late;
+    while (power >= 1 << 20) power /= 2, like /= 2; /* (shifts) */
+    const int32_t odd = (int32_t)least * (fft / 1024), rest = like >= 2 * power ? 2 * fft : (int32_t)((uint32_t)like * (uint32_t)fft / (uint32_t)power); /* as parts of a symbol */
+    for (int32_t i = 0; i < 2; i++) { /* as it is, or half a symbol on: to which are the two nearer? The odd tones count double, as two symbols can be alike by chance (0.1, seldom 0.2) */
+        const int32_t is = late - fft / 16 > 0 ? late - fft / 16 : 0, on = late - fft / 16 + fft / 2, in = i ? 0 : here;
+        if (2 * rest * (on - is) - 8 * odd * in <= on * on - is * is - 4 * in * in) break;
+        late += fft / 2;
+    }
+    return late;
 }
 
 /* A burst without symbol 0 as it is at this width, but in the middle 5 MHz only (`row` as above): the air unit is there. Without a link it
@@ -165,11 +230,14 @@ static inline int32_t fpvos_wide_aside(uint32_t tries) {
 }
 
 /* The air unit stops its frames for a change of width and starts them again: they come that much later from then on, us, +-5,
- * seldom 14 to 20, once 92 (measured 2026-12-24) */
+ * seldom 14 to 20, once 92 (measured 2026-12-24; from 5 to 10 and to 40 MHz on 2027-01-01). No pause of its own: Open8030 re-arms its
+ * radio when its code gets there, and waits up to 100 us for a packet that is still coming in. Another firmware can have others. */
 static inline uint32_t fpvos_wide_stops(uint32_t from, uint32_t to) {
     if (from == to) return 0u;
     if (to == 5u) return from == 40u ? 204u : 193u;
-    return to == 40u ? 128u : from == 40u ? 151u : 86u;
+    if (to == 40u) return from == 5u ? 73u : 128u;
+    if (from == 40u) return 151u;
+    return from == 5u && to == 10u ? 33u : 86u;
 }
 
 /* A change of width. The replies stay where they are in the cycle, but at 40 MHz the time ahead of them is 1,400 us shorter. So the
@@ -178,7 +246,7 @@ static inline uint32_t fpvos_wide_stops(uint32_t from, uint32_t to) {
 #define FPVOS_WIDE_SHORTER 172032u /* 1,400 us */
 static inline uint32_t fpvos_wide_carry(uint32_t from, uint32_t to, uint32_t tx, uint32_t *frac, uint32_t now, uint32_t least) {
     fpvos_wide_shape s;
-    (void)fpvos_wide_shape_of(to, &s);
+    if (fpvos_wide_shape_of(to, &s) != 0) return tx;
     if (to == 40u && from != 40u) tx = fpvos_sched_sub(tx, FPVOS_WIDE_SHORTER);
     if (to != 40u && from == 40u) tx = (tx + FPVOS_WIDE_SHORTER) % FPVOS_SCHED_WRAP;
     tx = (tx + fpvos_wide_stops(from, to) * 12288u / 100u) % FPVOS_SCHED_WRAP;
@@ -259,7 +327,7 @@ static inline int fpvos_wide_odd(uint32_t s) {
 }
 
 /* The pilots are on the same tones again after FPVOS_PILOT_APART symbols: what the carrier turns in that time is known but for whole turns.
- * One turn, as a step: 1,716 Hz at 10 and 20 MHz of 11.2 and 22.4 MS/s, 3,431 at 40. */
+ * One turn, as a step: 1,716 Hz at 10 and 20 MHz, 3,431 at 40. */
 static inline int32_t fpvos_wide_turn(const fpvos_wide_shape *s) { return (int32_t)(0xffffffffu / (FPVOS_PILOT_APART * s->symbol)); }
 
 /* Bursts have stayed away and are searched for: with which carrier. `good`: the one while they came. Half a turn off a burst is not known
@@ -318,7 +386,7 @@ static inline int32_t fpvos_sway_due(const fpvos_sway *w, uint32_t k, uint32_t n
  * the combined rows have had taken off, is one turn for all tones: that of the carrier the header was turned by, w->step[0]. So the bridge
  * knows the carrier of a burst as soon as the DSP has transformed its header, half a millisecond before the CP has read it. */
 static inline int fpvos_sway_head_raw(fpvos_sway *w, const fpvos_wide_shape *s, const volatile uint32_t *rows, uint32_t ants) {
-    const uint32_t n = 432u * s->m, look = 96u;
+    const uint32_t n = 432u * s->m, look = 96u; /* (the pointers are to the link's first tone) */
     for (uint32_t part = 0u; part < 2u; part++) {
         int64_t re = 0, im = 0, all = 0;
         for (uint32_t j = 0u; j < look; j++) {
@@ -326,7 +394,7 @@ static inline int fpvos_sway_head_raw(fpvos_sway *w, const fpvos_wide_shape *s, 
             if (i >= n / 2u) i++;
             int32_t x = 0, y = 0; /* (the antennas' products first: they all turn alike, their noise does not) */
             for (uint32_t ant = 0u; ant < ants; ant++) {
-                const uint32_t p = rows[((part * ants + ant) * n) + i], q = rows[(((part + 1u) * ants + ant) * n) + i];
+                const uint32_t p = rows[((part * ants + ant) * s->row) + i], q = rows[(((part + 1u) * ants + ant) * s->row) + i];
                 const int32_t a = (int16_t)(p & 0xffffu), b = (int32_t)p >> 16, u = (int16_t)(q & 0xffffu), v = (int32_t)q >> 16;
                 x += (u * (a / 2) + v * (b / 2)) >> 12;
                 y += (v * (a / 2) - u * (b / 2)) >> 12;
@@ -380,13 +448,13 @@ static inline void fpvos_sway_heard_pair(fpvos_sway *w, const fpvos_wide_shape *
  * turn from one to the next, 2,570 Hz either way at 20 MHz. `said`: their rows by the channel, which goes out again. Returns 0 if they do not
  * show it. */
 static inline int fpvos_sway_head(fpvos_sway *w, const fpvos_wide_shape *s, const volatile uint32_t *said) {
-    const uint32_t n = 432u * s->m, look = 96u;
+    const uint32_t n = 432u * s->m, look = 96u; /* (the pointers are to the link's first tone) */
     for (uint32_t part = 0u; part < 2u; part++) {
         int64_t re = 0, im = 0, all = 0;
         for (uint32_t j = 0u; j < look; j++) {
             uint32_t i = j * (n / look) & ~1u;  /* symbol 0 has the even tones only, and the row leaves out the middle one */
             if (i >= n / 2u) i++;
-            const uint32_t p = said[part * n + i], q = said[(part + 1u) * n + i];
+            const uint32_t p = said[part * s->row + i], q = said[(part + 1u) * s->row + i];
             const int32_t a = (int16_t)(p & 0xffffu), b = (int32_t)p >> 16, u = (int16_t)(q & 0xffffu), v = (int32_t)q >> 16;
             const int32_t x = (u * (a / 2) + v * (b / 2)) >> 10, y = (v * (a / 2) - u * (b / 2)) >> 10;
             re += (int64_t)x * x - (int64_t)y * y;

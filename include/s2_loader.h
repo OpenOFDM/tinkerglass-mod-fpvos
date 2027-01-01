@@ -83,9 +83,11 @@ int s2_bridge_tune_5g(uint32_t freq_mhz, uint32_t bw_code, s2_rx_stats *out, int
 /* Our own DSP image: stage loader + sections and arm the swap (done in the next ring stream, once the search is held) */
 /* After s2_bridge_dsp_image(): the image's other part, the program for links of 10, 20 and 40 MHz, and the places of its code words' cells: into
  * memory the L1C does not use. The DSP then starts with both. The bridge goes over to it on an order (FPVOS_BURST_ORDER). _check: is all of it still there? 0: yes */
-int s2_bridge_burst_image(const uint8_t *boot, size_t boot_len, const uint8_t *image, size_t image_len, const uint32_t cells[FPVOS_BURST_CELLS_ALL], const uint32_t thin[FPVOS_BURST_THIN_ALL]);
-/* Its symbol 0 (ar8030_burst_sym0_row()) is to be another: returns where it has to be written, 0: nowhere. Only for the check to know it. */
-uint32_t s2_bridge_burst_sym0(const uint32_t *row, size_t words);
+int s2_bridge_burst_image(const uint8_t *boot, size_t boot_len, const uint8_t *image, size_t image_len, const uint32_t cells[FPVOS_BURST_CELLS_ALL], const uint32_t thin[FPVOS_BURST_THIN_ALL],
+                          const uint32_t *cells10, const uint32_t *thin10); /* 10 MHz's own, made as the others; 0: none */
+/* Its symbol 0 for links of `link` (1, 2, 4: fpvos_burst.h) is to be another, ar8030_burst_sym0_row(): returns where it has to be written, 0: nowhere.
+ * Only for the check to know it. */
+uint32_t s2_bridge_burst_sym0(int link, const uint32_t *row, size_t words);
 int s2_bridge_burst_check(void);
 int s2_bridge_dsp_image(const uint8_t *boot, size_t boot_len, const uint8_t *image, size_t image_len);
 int s2_bridge_dsp_status(uint32_t out[16], int timeout_ms);
@@ -119,7 +121,7 @@ int s2_bridge_tx_stage(const void *iq_ci16, size_t n_samples, int timeout_ms);
 /* On USB such a slot is short: up to these words, then the telemetry and the last word */
 #define S2_WIRE_WORDS        3072u
 #define S2_WIRE_WORDS_TLM    2752u
-#define S2_WIRE_TLM_BYTES    176u
+#define S2_WIRE_TLM_BYTES    184u
 #define S2_FIQ_RAW2_BYTES    44800u      /* payload of a slot at 11.2 MS/s: the radio's rate once our DSP image runs */
 #define S2_FIQ_DDC_BYTES     22400u      /* payload of a slot our DSP image has resampled (ar8030_slot_ddc) */
 #define S2_FIQ_MAX_FRAMES    4096u       /* max continuous frames per CMD_STREAM_FIQ call */
@@ -218,7 +220,10 @@ int s2_bridge_stream_fiq(uint32_t ant_select, uint32_t n_frames,
 #define S2_FIQ_ANT_DIV_OFF   61664u /* 1 word: 6R/4T diversity status (fpvos_ant_sel_pack_status) */
 #define S2_FIQ_ANT_RSSI_OFF  61668u /* 1 word: 4x uint8 calibrated dBm+128 for ANT0..3 (fpvos_ant_sel_pack_rssi) */
 #define S2_FIQ_RATE_BLK_OFF  61672u /* 1 word: next-rate backoff cooldown telemetry (fpvos_rate_block_report) */
-#define S2_FIQ_SFO_OFF       61676u /* 1 word: signed sfo_q32 (Q32 turns/tone/sym, + TX clock faster) */
+#define S2_FIQ_NOT_ASKED_OFF 61676u /* 2 words: half bursts that could not be read and were not asked for again (fpvos_again.h), 8 bits each: first halves and
+                                     * second halves known after the reply's header was out, those the reply was spoilt for already, those after too many in
+                                     * a row; the next word: us after the burst's begin at which the last one known too late was known */
+#define S2_FIQ_SFO_OFF       61684u /* 1 word: signed sfo_q32 (Q32 turns/tone/sym, + TX clock faster) */
 #define S2_FIQ_PWR_OFF       61596u /* 1 word: FPVOS_PWR_REPORT */
 #define S2_FIQ_CORRECT_OFF   61580u /* 2 words: a wide link's correction jobs so far: their time in ticks of 122.88 MHz; their passes (20 bits) and how many (12) */
 #define S2_DUPLEX_MAX_FRAMES 65535u
