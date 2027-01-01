@@ -444,7 +444,7 @@ static void draw_fill_rect(fpvos_ar_renderer *r, int x0, int y0, int x1, int y1,
 }
 
 static void draw_gate_number(fpvos_ar_renderer *r, int num, int cx, int cy, uint32_t rgb) {
-    char buf[8];
+    char buf[16];
     snprintf(buf, sizeof buf, "%d", num);
     draw_text_pill(r, buf, cx, cy - 7, 2, 1, rgb, 165);
 }
@@ -452,7 +452,7 @@ static void draw_gate_number(fpvos_ar_renderer *r, int num, int cx, int cy, uint
 static void draw_race_hud(fpvos_ar_renderer *r, const fpvos_ar_race_text *rt, const fpvos_ar_look *look) {
     if (!rt) return;
     if (rt->perf_show) {
-        char pbuf[48];
+        char pbuf[64];
         snprintf(pbuf, sizeof pbuf, "AR %.1fMS %uT %s%s",
                  (double)rt->perf_us / 1000.0, rt->perf_tiles,
                  rt->perf_hw ? "OSD0" : "GFX1", rt->perf_low ? " LOW" : "");
@@ -482,7 +482,7 @@ static void draw_race_hud(fpvos_ar_renderer *r, const fpvos_ar_race_text *rt, co
         draw_text_pill(r, buf, rx, ry, 2, 2, look->accent, 170);
         ry += 24;
     } else if (rt->show && !rt->summary_show && !rt->summary.show) {
-        char buf[40], tb[20];
+        char buf[48], tb[20];
         if (rt->in_lap) {
             fpvos_ar_format_time(rt->lap_s, tb, sizeof tb);
             snprintf(buf, sizeof buf, "L%d %s", rt->lap_num, tb);
