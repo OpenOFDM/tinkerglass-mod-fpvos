@@ -81,6 +81,11 @@ typedef struct {
     char             course[48];
     char             flash[80];
     int              flash_best;
+    int              perf_show;
+    uint32_t         perf_us;
+    uint32_t         perf_tiles;
+    int              perf_hw;  /* 1: OSD0 hardware-scaled, 0: GFX1 NEON fallback */
+    int              perf_low; /* 1: budget guard low_detail */
     fpvos_ar_summary summary;
 } fpvos_ar_race_text;
 

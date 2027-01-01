@@ -305,6 +305,13 @@ static void draw_gate_number(fpvos_ar_renderer *r, int num, int cx, int cy, uint
 
 static void draw_race_hud(fpvos_ar_renderer *r, const fpvos_ar_race_text *rt, const fpvos_ar_look *look) {
     if (!rt) return;
+    if (rt->perf_show) {
+        char pbuf[48];
+        snprintf(pbuf, sizeof pbuf, "AR %.1fMS %uT %s%s",
+                 (double)rt->perf_us / 1000.0, rt->perf_tiles,
+                 rt->perf_hw ? "OSD0" : "GFX1", rt->perf_low ? " LOW" : "");
+        draw_text_pill(r, pbuf, 18, 16, 2, 0, look->accent, 180);
+    }
     const int rx = FPVOS_AR_CANVAS_W - 18;
     int ry = 16;
 

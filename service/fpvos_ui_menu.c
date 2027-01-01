@@ -347,7 +347,7 @@ void fpvos_ui_menu_list(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, in
     case FPVOS_ROW_AR_GHOST:
     case FPVOS_ROW_AR_RECORD: add(c, 0, "OFF"); add(c, 1, "ON"); break;
     case FPVOS_ROW_AR_COURSE:
-        add(c, 0, "NONE"); add(c, -1, "RECORD NEW"); add(c, -2, "FINISH REC"); add(c, -3, "TO GATE 1");
+        add(c, 0, "NONE"); add(c, -4, "DEMO (NO GPS)"); add(c, -1, "RECORD NEW"); add(c, -2, "FINISH REC"); add(c, -3, "TO GATE 1");
         for (int i = 1; i <= 8; i++) { char b[16]; snprintf(b, sizeof b, "COURSE %d", i); add(c, i, b); }
         break;
     case FPVOS_ROW_AR_FOV:

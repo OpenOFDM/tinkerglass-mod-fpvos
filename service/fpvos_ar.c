@@ -49,6 +49,9 @@ struct fpvos_ar {
     int               skip_next;
     int               low_detail;
     int               hw_plane_state; /* 0: untried, 1: OSD0 open, -1: unavailable (use GFX1 fallback) */
+    int               demo_mode;
+    double            demo_t0;
+    uint64_t          demo_log_us;
     /* USER1 course recording button state */
     int               user_known, user1, user1_held;
     uint64_t          user1_down_us;
@@ -243,6 +246,28 @@ void fpvos_ar_set_ghost(fpvos_ar *ar, int ghost_on) {
 
 void fpvos_ar_menu_course(fpvos_ar *ar, int action_val) {
     if (!ar) return;
+    if (action_val == -4) {
+        pthread_mutex_lock(&ar->mu);
+        ar->demo_mode = 1;
+        ar->demo_t0 = -1.0;
+        ar->demo_log_us = 0u;
+        fpvos_ar_gate_ned g[4] = {
+            { ar_v3(25.0,  0.0, -6.0),   0.0, 6.0 },
+            { ar_v3(55.0, 25.0, -8.0),  90.0, 6.0 },
+            { ar_v3(25.0, 50.0, -6.0), 180.0, 6.0 },
+            { ar_v3(-5.0, 25.0, -7.0), 270.0, 6.0 },
+        };
+        fpvos_ar_smooth_headings(g, 4);
+        memcpy(ar->session.gates, g, sizeof g);
+        ar->session.n_gates = 4;
+        ar->session.recording = 0;
+        snprintf(ar->session.course_name, sizeof ar->session.course_name, "DEMO OVAL");
+        fpvos_ar_race_set_gates(&ar->session.race, g, 4);
+        for (int i = 0; i < 4; i++) ar->session.pass_t[i] = -1e9;
+        pthread_mutex_unlock(&ar->mu);
+        printf("ar: DEMO (NO GPS) mode enabled\n");
+        return;
+    }
     char cmd[48], rep[80];
     if (action_val == 0) snprintf(cmd, sizeof cmd, "none");
     else if (action_val == -1) snprintf(cmd, sizeof cmd, "record");
@@ -251,6 +276,7 @@ void fpvos_ar_menu_course(fpvos_ar *ar, int action_val) {
     else if (action_val >= 1) snprintf(cmd, sizeof cmd, "select course-%d", action_val);
     else return;
     pthread_mutex_lock(&ar->mu);
+    ar->demo_mode = 0;
     if (fpvos_ar_session_command(&ar->session, ar->last_t, cmd, rep, sizeof rep)) {
         if (action_val >= 0 || action_val == -2) ar_save_state_locked(ar);
     }
@@ -492,33 +518,106 @@ static int ar_render_step_locked(fpvos_ar *ar, uint64_t wall_us) {
         return 0;
     }
 
-    const uint64_t resets = fpvos_ar_imu_resets(&ar->imu);
     const double wall_s = (double)wall_us * 1e-6;
-    double raw_t = ar->have_clock ? ((double)ar->last_cap_us * 1e-6) : wall_s;
-    double use_t = raw_t;
-    (void)fpvos_ar_pclock_take(&ar->pclock, raw_t, wall_s, &use_t);
-
-    if (resets != ar->imu_resets) {
-        ar->imu_resets = resets;
-        fpvos_ar_session_gyro_reset(&ar->session, use_t);
-    }
-
-    const int64_t t_us = (int64_t)llround(use_t * 1e6);
-    fpvos_ar_quat q;
-    if (fpvos_ar_imu_orientation_at(&ar->imu, t_us, &q)) {
-        fpvos_ar_session_gyro(&ar->session, use_t, q);
-        double u[3], samples = 0.0, sum_g2 = 0.0;
-        if (fpvos_ar_imu_velocity_at(&ar->imu, t_us, u, &samples, &sum_g2)) {
-            fpvos_ar_session_accel(&ar->session, use_t, ar_v3(u[0], u[1], u[2]), samples, sum_g2);
-        }
-    }
-
-    const double draw_t = use_t + fpvos_ar_lead_s(&ar->lead);
-    ar->last_t = draw_t;
-
     fpvos_ar_pose pose;
     fpvos_ar_race_text rt;
-    fpvos_ar_session_step(&ar->session, draw_t, &pose, &rt);
+    double draw_t = wall_s;
+    double use_t = wall_s;
+
+    if (ar->demo_mode) {
+        if (ar->demo_t0 < 0.0) ar->demo_t0 = wall_s;
+        const double dt = wall_s - ar->demo_t0;
+        /* Smooth 12 s oval passing cleanly through the 4 demo gates: center (25, 25), rx=30, ry=25 */
+        const double om = 2.0 * FPVOS_AR_PI / 12.0;
+        const double ang = om * dt - FPVOS_AR_PI * 0.5;
+        const double px = 25.0 + 30.0 * sin(ang);
+        const double py = 25.0 - 25.0 * cos(ang);
+        const double pz = -6.75 - 1.0 * sin(ang);
+        const double vx = 30.0 * om * cos(ang);
+        const double vy = 25.0 * om * sin(ang);
+        const double vz = -1.0 * om * cos(ang);
+        double hdg = atan2(vy, vx) / FPVOS_AR_DEG;
+        if (hdg < 0.0) hdg += 360.0;
+        const double roll = 22.0; /* banked right into oval */
+        const double pitch = -12.0;
+        memset(&pose, 0, sizeof pose);
+        pose.att = pose.north = pose.pos = 1;
+        pose.p = ar_v3(px, py, pz);
+        pose.v = ar_v3(vx, vy, vz);
+        pose.q = ar_qmul(ar_from_euler(roll, pitch, hdg), ar_camera_mount(15.0));
+
+        /* Step race & events directly with synthetic position */
+        fpvos_ar_session *s = &ar->session;
+        s->n_events = fpvos_ar_race_step(&s->race, dt, pose.p, s->events, FPVOS_AR_RACE_EV_MAX);
+        for (int i = 0; i < s->n_events; i++) {
+            const fpvos_ar_race_event *e = &s->events[i];
+            if (e->gate >= 0 && e->gate < s->n_gates) {
+                s->pass_t[e->gate] = e->t;
+                s->pass_p[e->gate] = pose.p;
+            }
+            if (e->kind == FPVOS_AR_EV_LAP) {
+                s->flash_until = dt + 3.0;
+                s->flash_lap = e->lap_s;
+                s->flash_best = e->best;
+            }
+        }
+        memset(&rt, 0, sizeof rt);
+        rt.show = 1;
+        rt.gps_fix = 3;
+        rt.gps_sats = 18;
+        rt.gates = s->n_gates;
+        rt.next_gate = s->race.next_gate;
+        rt.in_lap = s->race.in_lap;
+        rt.lap_num = s->race.in_lap ? s->race.laps + 1 : 0;
+        rt.lap_s = s->race.in_lap ? (dt - s->race.lap_t0) : 0.0;
+        rt.best_s = s->race.best_s;
+        rt.have_delta = s->race.have_delta;
+        rt.delta_s = s->race.delta_s;
+        snprintf(rt.course, sizeof rt.course, "DEMO OVAL");
+        if (dt < s->flash_until) {
+            char tb[24];
+            fpvos_ar_format_time(s->flash_lap, tb, sizeof tb);
+            snprintf(rt.flash, sizeof rt.flash, "%s%s", s->flash_best ? "BEST LAP " : "LAP ", tb);
+            rt.flash_best = s->flash_best;
+        }
+        rt.perf_show = 1;
+        rt.perf_us = ar->renderer->last_render_us;
+        rt.perf_tiles = ar->renderer->dirty_tiles;
+        rt.perf_hw = ar->hw_plane_state == 1 ? 1 : 0;
+        rt.perf_low = ar->low_detail;
+        draw_t = dt;
+        ar->last_t = dt;
+        if (wall_us - ar->demo_log_us >= 2000000u) {
+            ar->demo_log_us = wall_us;
+            printf("ar: demo render=%uus tiles=%u plane=%s low=%d\n",
+                   ar->renderer->last_render_us, ar->renderer->dirty_tiles,
+                   ar->hw_plane_state == 1 ? "OSD0" : "GFX1", ar->low_detail);
+        }
+    } else {
+        const uint64_t resets = fpvos_ar_imu_resets(&ar->imu);
+        double raw_t = ar->have_clock ? ((double)ar->last_cap_us * 1e-6) : wall_s;
+        use_t = raw_t;
+        (void)fpvos_ar_pclock_take(&ar->pclock, raw_t, wall_s, &use_t);
+
+        if (resets != ar->imu_resets) {
+            ar->imu_resets = resets;
+            fpvos_ar_session_gyro_reset(&ar->session, use_t);
+        }
+
+        const int64_t t_us = (int64_t)llround(use_t * 1e6);
+        fpvos_ar_quat q;
+        if (fpvos_ar_imu_orientation_at(&ar->imu, t_us, &q)) {
+            fpvos_ar_session_gyro(&ar->session, use_t, q);
+            double u[3], samples = 0.0, sum_g2 = 0.0;
+            if (fpvos_ar_imu_velocity_at(&ar->imu, t_us, u, &samples, &sum_g2)) {
+                fpvos_ar_session_accel(&ar->session, use_t, ar_v3(u[0], u[1], u[2]), samples, sum_g2);
+            }
+        }
+
+        draw_t = use_t + fpvos_ar_lead_s(&ar->lead);
+        ar->last_t = draw_t;
+        fpvos_ar_session_step(&ar->session, draw_t, &pose, &rt);
+    }
 
     fpvos_ar_look look;
     fpvos_ar_look_from_theme(&look, ar->theme_idx);
