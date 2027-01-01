@@ -51,6 +51,7 @@ typedef void (*fpvos_rx_burst_cb)(const fpvos_rx_burst_info *info, void *ctx);
 typedef void (*fpvos_rx_beacon_cb)(int half, const uint8_t *payload, size_t len, void *ctx);
 typedef void (*fpvos_rx_mac_cb)(const open8030_mac_packet *pkt, void *ctx);
 typedef void (*fpvos_rx_osd_cb)(const ar8030_osd_screen *screen, void *ctx);
+typedef void (*fpvos_rx_audio_cb)(const uint8_t *data, size_t len, int port, void *ctx);
 
 typedef struct {
     int workers;             /* demodulator threads for bursts on a locked rhythm; 0: on the caller's */
@@ -67,6 +68,7 @@ typedef struct {
     fpvos_rx_mac_cb    on_mac;          /* optional decoded 0x58 MAC packet callback */
     fpvos_rx_osd_cb    on_osd;          /* optional complete OSD screen callback */
     void             (*on_osd_bytes)(const uint8_t *data, size_t len, void *ctx); /* optional: the OSD port as it comes */
+    fpvos_rx_audio_cb  on_audio;        /* optional: stock audio packets (port 2 type-6 or port 3 PS audio) */
     void              *cb_ctx;          /* opaque user pointer passed to callbacks */
 } fpvos_rx_config;
 
@@ -125,6 +127,8 @@ int64_t fpvos_rx_host_ns(void);
 void fpvos_rx_flush(fpvos_rx *rx);
 /* Discard queued MAC reorder state and partial video records on reconnect / login recovery. */
 void fpvos_rx_flush_video(fpvos_rx *rx);
+/* Gate scanning of port 2 (type-6) and port 3 (PS audio) for air-unit microphone packets. Thread-safe. */
+void fpvos_rx_set_audio_scan(fpvos_rx *rx, int on);
 
 /* Query cumulative RX pipeline statistics and latest OSD/air telemetry. */
 void fpvos_rx_get_stats(const fpvos_rx *rx, fpvos_rx_stats *out);

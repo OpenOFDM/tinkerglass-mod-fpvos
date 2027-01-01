@@ -295,6 +295,8 @@ typedef struct {
     uint16_t         strip_picture;
     uint32_t         lead_sent;     /* the last request to its camera */
     int              lead_holds;    /* it was asked to hold it */
+    int              audio_sent;    /* last AR8030_CMD_AUDIO_SEND sent (-1: none) */
+    uint32_t         audio_run;     /* air unit's run ID when audio send was set */
     int              turn;          /* the picture is to be turned: the video mode has to be sent again */
     int              armed;         /* 1: the flight controller is, as far as the air unit's power tells */
     char             vtx[96];       /* what run/fpvos/vtx says */
@@ -416,6 +418,8 @@ static void join_on_osd(const ar8030_osd_screen *s, void *ctx) {
 }
 
 static void join_on_osd_bytes(const uint8_t *data, size_t len, void *ctx) { fpvos_ui_air_bytes(((join_ctx *)ctx)->ui, data, len); }
+
+static void join_on_audio(const uint8_t *data, size_t len, int port, void *ctx) { fpvos_ui_audio(((join_ctx *)ctx)->ui, data, len, port); }
 
 /* au_mu held: drop queued pictures waiting for the decoder, keeping any picture currently being submitted. */
 static uint32_t join_flush_auq_locked(join_ctx *c, uint64_t now, int wait_key) {
@@ -1233,6 +1237,37 @@ static void join_lead(join_ctx *c, int linked) {
     c->lead_holds = period != 0u;
 }
 
+/* DVR Audio (AR8030_CMD_AUDIO_SEND = 0x2b, payload {0, en}): ask the air unit for its microphone while recording. */
+static void join_audio(join_ctx *c, int linked) {
+    const int want = fpvos_ui_audio_wanted(c->ui) ? 1 : 0;
+    if (!linked || !c->live_tx) {
+        c->audio_sent = -1;
+        if (c->rx) fpvos_rx_set_audio_scan(c->rx, want);
+        return;
+    }
+    pthread_mutex_lock(&c->rx_mu);
+    const uint32_t run = fpvos_rx_osd(c->rx)->air.run;
+    pthread_mutex_unlock(&c->rx_mu);
+    if (want && c->rx) fpvos_rx_set_audio_scan(c->rx, 1); /* scan before sending en=1 */
+    if (!want && c->audio_sent <= 0) {
+        if (c->rx) fpvos_rx_set_audio_scan(c->rx, 0);
+        return;
+    }
+    if (want == c->audio_sent && run == c->audio_run) {
+        if (!want && c->rx) fpvos_rx_set_audio_scan(c->rx, 0);
+        return;
+    }
+    const uint8_t d[2] = { 0u, (uint8_t)want };
+    pthread_mutex_lock(&c->s_mu);
+    const int busy = c->link.set_left != 0u;
+    if (!busy) fpvos_link_ask_set(&c->link, AR8030_CMD_AUDIO_SEND, d, sizeof d);
+    pthread_mutex_unlock(&c->s_mu);
+    if (busy) return;
+    c->audio_sent = want;
+    c->audio_run = run;
+    if (!want && c->rx) fpvos_rx_set_audio_scan(c->rx, 0); /* stop scanning after en=0 */
+    printf("join: audio: send %s (cmd 0x2b)\n", want ? "ON" : "OFF");
+}
 /* "Max MCS" and "Link profile": the modem takes them up as the link runs */
 static void join_rate_setting(join_ctx *c) {
     const int mcs = fpvos_setting_max_mcs(), profile = fpvos_setting_profile();
@@ -2426,6 +2461,7 @@ static void *join_ctl_worker(void *arg) {
         c->keys_was = keys;
         if (c->mode.width && !login) join_mode(c, k, now);
         if (c->session && c->vout) join_lead(c, !login && !unpaired);
+        if (c->session && c->ui) join_audio(c, !login && !unpaired);
         if (login) k->video_t0 = now;
         if (!login && now - k->last_key >= JOIN_KEY_EVERY_US) {
             fpvos_rx_stats ks;
@@ -3286,6 +3322,7 @@ int cmd_join(int argc, char **argv) {
         rcfg.on_osd = join_on_osd;
         rcfg.on_damage = join_on_lost;
         rcfg.on_osd_bytes = join_on_osd_bytes;
+        rcfg.on_audio = join_on_audio;
         rcfg.cb_ctx = c;
         if (c->session) fpvos_ui_video_prepare(c->data);
         c->vout = fpvos_video_open(FPVOS_CODEC_HEVC, c->mode.width ? (int)c->mode.width : 1920, c->mode.width ? (int)c->mode.height : 1080, 1, c->strips_use);

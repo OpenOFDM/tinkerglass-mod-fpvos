@@ -238,6 +238,14 @@ static int stale_picture(ar8030_video_stream *s, uint32_t cap32) {
 
 static void handle_record(ar8030_video_stream *s, const uint8_t *rec) {
     s->records++;
+    const uint8_t *pay = rec + AR8030_REC_HEADER_LEN + rec[31];
+    const size_t len = (size_t)rec[4] | ((size_t)rec[5] << 8) | ((size_t)rec[6] << 16) | ((size_t)rec[7] << 24);
+    /* Stock PS audio frame (UAV_FRAME_TYPE_AUDIO = 2): payload is 8-byte stock audio header (byte 1 = 0x10)
+     * + G.726LE data, not Annex-B. Handled before video picture tracking so its counter never perturbs video. */
+    if (rec[3] == 2u && len >= 9u && len <= 512u && pay[1] == 0x10u) {
+        if (s->on_audio) s->on_audio(pay, len, s->audio_ctx ? s->audio_ctx : s->ctx);
+        return;
+    }
     const int32_t counter = (int32_t)((uint32_t)rec[12] | ((uint32_t)rec[13] << 8));
     if (rec[AR8030_REC_TAG] == 'K' && (rec[AR8030_REC_FEATURES] & AR8030_FEATURE_TIMES)) {
         uint64_t cap64 = 0u;
@@ -258,8 +266,6 @@ static void handle_record(ar8030_video_stream *s, const uint8_t *rec) {
     take_times(s, rec);
     s->mode = (ar8030_picture_mode){ le16(rec + AR8030_REC_WIDTH), le16(rec + AR8030_REC_HEIGHT), rec[AR8030_REC_FPS] };
 
-    const uint8_t *pay = rec + AR8030_REC_HEADER_LEN + rec[31];
-    size_t len = (size_t)rec[4] | ((size_t)rec[5] << 8) | ((size_t)rec[6] << 16) | ((size_t)rec[7] << 24);
     const uint8_t strip = rec[AR8030_REC_SLICE];
     if ((strip & (AR8030_SLICE_MORE | AR8030_SLICE_LAST)) && (strip & AR8030_SLICE_STRIP) && rec[AR8030_REC_TAG] == 'K') {
         handle_strip(s, rec, pay, len);

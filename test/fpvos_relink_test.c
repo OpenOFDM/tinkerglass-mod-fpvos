@@ -182,6 +182,7 @@ fpvos_rx *fpvos_rx_create(const fpvos_rx_config *cfg) {
 }
 void fpvos_rx_destroy(fpvos_rx *rx) { free(rx); }
 void fpvos_rx_flush_video(fpvos_rx *rx) { (void)rx; }
+void fpvos_rx_set_audio_scan(fpvos_rx *rx, int on) { (void)rx; (void)on; }
 void fpvos_rx_use_air(fpvos_rx *rx, uint8_t id) { (void)id; rx->known = 1; }
 int fpvos_rx_use_search(fpvos_rx *rx, int on) { (void)on; return rx->known; }
 int fpvos_rx_searches(const fpvos_rx *rx) { return rx->known; }
@@ -252,6 +253,8 @@ static int join(int channel, int pair) {
 /* the fpvOS UI: off */
 int fpvos_ui_au(fpvos_ui *ui, const uint8_t *annexb, size_t len, int keyframe, uint64_t time_us) { (void)ui; (void)annexb; (void)len; (void)keyframe; (void)time_us; return 0; }
 void fpvos_ui_strip(fpvos_ui *ui, const uint8_t *annexb, size_t len) { (void)ui; (void)annexb; (void)len; }
+void fpvos_ui_audio(fpvos_ui *ui, const uint8_t *data, size_t len, int port) { (void)ui; (void)data; (void)len; (void)port; }
+int fpvos_ui_audio_wanted(const fpvos_ui *ui) { (void)ui; return 0; }
 void fpvos_ui_video_prepare(const char *data_dir) { (void)data_dir; }
 fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) { (void)cfg; return NULL; }
 void fpvos_ui_stop(fpvos_ui *ui) { (void)ui; }

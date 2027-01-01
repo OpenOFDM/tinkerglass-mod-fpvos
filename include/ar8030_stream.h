@@ -48,6 +48,7 @@ extern "C" {
 
 typedef void (*ar8030_au_cb)(const uint8_t *annexb, size_t len, int is_keyframe, void *ctx);
 typedef void (*ar8030_damage_cb)(void *ctx);
+typedef void (*ar8030_audio_cb)(const uint8_t *data, size_t len, void *ctx);
 
 /* One strip of a picture: an access unit of its own stream. Strips stack top to bottom in index order, and the picture is
  * whole only with all of them. */
@@ -75,6 +76,8 @@ typedef struct {
     ar8030_au_cb     on_au;
     ar8030_damage_cb on_damage;
     ar8030_strip_cb  on_strip; /* set after init; without it strips are dropped */
+    ar8030_audio_cb  on_audio; /* optional: stock PS audio frames (rec[3] == 2) */
+    void            *audio_ctx;
     void            *ctx;
 
     uint64_t records;

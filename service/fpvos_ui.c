@@ -204,6 +204,14 @@ void fpvos_ui_strip(fpvos_ui *ui, const uint8_t *annexb, size_t len) {
     ui_motion_picture(ui, annexb, len);
 }
 
+void fpvos_ui_audio(fpvos_ui *ui, const uint8_t *data, size_t len, int port) {
+    if (ui && ui->srec) fpvos_srec_audio(ui->srec, data, len, port);
+}
+
+int fpvos_ui_audio_wanted(const fpvos_ui *ui) {
+    return ui && ui->srec && fpvos_srec_wants_audio(ui->srec);
+}
+
 void fpvos_ui_picture(fpvos_ui *ui, const fpvos_lat_one *one, uint64_t shown_us, uint32_t lost) {
     if (!ui) return;
     uint32_t skipped = 0u;
@@ -596,6 +604,7 @@ static void ui_values(fpvos_ui *ui, const ar8030_osd_screen *screen, uint64_t no
     else if (!ui->rec_us) ui->rec_us = now;
     if (ui->rec_us) d.rec_s = (int)((now - ui->rec_us) / 1000000u);
     d.rec_stream = ui->srec && fpvos_srec_active(ui->srec);
+    if (ui->srec) fpvos_srec_screen_rec(ui->srec, ui->rec_us != 0u && !d.rec_stream);
     const char *why = ui->srec ? fpvos_srec_take_failure(ui->srec) : NULL;
     if (why) snprintf(ui->rec_why, sizeof ui->rec_why, "%s", why), ui->rec_failed_at = now;
     if (ui->rec_failed_at && now - ui->rec_failed_at < 5000000u) memcpy(d.rec_why, ui->rec_why, sizeof d.rec_why);
@@ -846,6 +855,7 @@ static void *ui_thread(void *arg) {
         const int theme = (int)on[FPVOS_ROW_THEME];
         /* what the recorder takes, the camera's stream or the screen, and Record on Arm: the preload's to act on */
         const int from = (on[FPVOS_ROW_SOURCE] != FPVOS_UI_MENU_UNSET ? on[FPVOS_ROW_SOURCE] : ui->menu.source_default) == 0 && ui->srec;
+        if (ui->srec) fpvos_srec_set_audio(ui->srec, on[FPVOS_ROW_AUDIO_REC] != 0);
         /* the fpvOS HUD draws its own REC: DJI's sign only while that HUD is not drawn */
         const int flags = from | (on[FPVOS_ROW_REC_ARM] == 1) << 1 | (on[FPVOS_ROW_HUD] && !dji) << 2 | sign << 3;
         if (flags != flags_was) {
@@ -1062,6 +1072,7 @@ fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) {
     char request[320];
     snprintf(request, sizeof request, "%s/fpvos/" TG_FPVOS_STREAM_REC_FILE, cfg->run_root);
     ui->srec = fpvos_srec_new(request, TG_FPVOS_CARD_MEDIA_DIR, TG_FPVOS_CARD_MOUNT, TG_FPVOS_RECORD_MAX_BYTES);
+    if (ui->srec) fpvos_srec_set_audio(ui->srec, ui->menu.want[FPVOS_ROW_AUDIO_REC] != 0);
     ui->picture_pct = fpvos_ui_picture_size(cfg->data_dir);
     const size_t bytes = (size_t)FPVOS_UI_HUD_W * FPVOS_UI_HUD_H * 4u;
     pthread_mutex_init(&ui->sc.mu, NULL);

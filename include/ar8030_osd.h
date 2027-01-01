@@ -54,6 +54,7 @@ extern "C" {
 #define AR8030_CMD_WIDTH     0x24u /* payload: 4 = 10 MHz, 5 = 20 MHz */
 #define AR8030_CMD_STRATEGY  0x25u
 #define AR8030_CMD_START_VID 0x28u
+#define AR8030_CMD_AUDIO_SEND 0x2bu /* payload: {u8 chn (0), u8 en (0/1)} — stock SG_MSG_ID_SET_AUDIO_SEND_EN */
 #define AR8030_CMD_STRIPS    0x44u /* payload: u8, the strips a picture is sent in, 1: whole. kestrel-air with strips= in its info */
 #define AR8030_CMD_CAM_LOCK  0x46u /* payload: u8 on, u32 LE a frame in us x 256, u32 LE the low half of a capture time, both by its clock. With camlock= */
 #define AR8030_CMD_CHAN_LIST 0x29u /* payload: u32 LE kHz each, the channels it may move to */

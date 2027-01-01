@@ -276,7 +276,66 @@ struct fpvos_rx {
     pthread_cond_t        done_cv;  /* a job finished */
     unsigned              job_next; /* next one to hand to a worker */
     int                   job_quit;
+
+    /* Air-unit microphone packets (port 2 com-msg type 6 and port 3 PS audio frames), scanned only while audio_scan != 0. */
+    int                   audio_scan; /* atomic */
+    uint8_t               audio_rx[16384];
+    size_t                audio_rx_len;
+    uint64_t              audio_pkts[4];
+    int                   audio_dumped;
 };
+
+static void emit_audio(fpvos_rx *rx, const uint8_t *data, size_t len, int port) {
+    if (port >= 0 && port < 4) rx->audio_pkts[port]++;
+    const uint64_t total = rx->audio_pkts[2] + rx->audio_pkts[3];
+    if (rx->audio_dumped < 3) {
+        rx->audio_dumped++;
+        printf("audio: port%d packet len=%zu head:", port, len);
+        for (size_t k = 0u; k < len && k < 32u; k++) printf(" %02x", data[k]);
+        printf("\n");
+    }
+    if (total == 1u || total % 200u == 0u) {
+        printf("audio: port2_pkts=%llu port3_pkts=%llu\n",
+               (unsigned long long)rx->audio_pkts[2], (unsigned long long)rx->audio_pkts[3]);
+    }
+    if (rx->cfg.on_audio) rx->cfg.on_audio(data, len, port, rx->cfg.cb_ctx);
+}
+
+static void on_stream_audio(const uint8_t *data, size_t len, void *ctx) {
+    fpvos_rx *rx = (fpvos_rx *)ctx;
+    if (__atomic_load_n(&rx->audio_scan, __ATOMIC_ACQUIRE)) emit_audio(rx, data, len, 3);
+}
+
+/* Reassemble FE A5 com-msg type 6 audio packets on port 2 (kestrel-gnd radio/ar8030_link_air.cpp). */
+static void feed_audio_ctrl(fpvos_rx *rx, const uint8_t *buf, size_t n) {
+    if (n >= sizeof rx->audio_rx) {
+        rx->audio_rx_len = 0u;
+        return;
+    }
+    if (rx->audio_rx_len + n > sizeof rx->audio_rx) rx->audio_rx_len = 0u;
+    memcpy(rx->audio_rx + rx->audio_rx_len, buf, n);
+    rx->audio_rx_len += n;
+
+    size_t i = 0u;
+    const size_t have = rx->audio_rx_len;
+    while (have - i >= 6u) {
+        const uint8_t *b = rx->audio_rx + i;
+        if (b[0] != 0xfeu || b[1] != 0xa5u || (uint8_t)(b[3] + b[4] + b[5]) != b[2]) { i++; continue; }
+        const size_t body = (size_t)((uint32_t)b[4] | ((uint32_t)b[5] << 8)) >> 4;
+        if (body < 1u || body > 0xffau) { i++; continue; }
+        const size_t len = 6u + body + 1u + 4u;
+        if (have - i < len) break;
+        const uint32_t want = (uint32_t)b[len - 4u] | ((uint32_t)b[len - 3u] << 8)
+                            | ((uint32_t)b[len - 2u] << 16) | ((uint32_t)b[len - 1u] << 24);
+        if (ar8030_crc32c_raw(b, len - 4u) != want) { i++; continue; }
+        if (b[6] == 6u && body > 8u) emit_audio(rx, b + 6u, body, 2);
+        i += len;
+    }
+    if (i > 0u) {
+        rx->audio_rx_len -= i;
+        if (rx->audio_rx_len > 0u) memmove(rx->audio_rx, rx->audio_rx + i, rx->audio_rx_len);
+    }
+}
 
 static void push_video_bytes(fpvos_rx *rx, const uint8_t *data, size_t len) {
     if (!rx->vstream_ok || !data || len == 0u) return;
@@ -292,6 +351,7 @@ static void push_video_bytes(fpvos_rx *rx, const uint8_t *data, size_t len) {
 static void push_osd_bytes(fpvos_rx *rx, const uint8_t *data, size_t len) {
     if (!data || len == 0u) return;
     if (rx->cfg.on_osd_bytes) rx->cfg.on_osd_bytes(data, len, rx->cfg.cb_ctx);
+    if (__atomic_load_n(&rx->audio_scan, __ATOMIC_ACQUIRE)) feed_audio_ctrl(rx, data, len);
     const int fresh = ar8030_osd_push(&rx->osd, data, len);
     rx->stats.osd_screens = rx->osd.screen.count;
     rx->stats.air = rx->osd.air;
@@ -1638,6 +1698,8 @@ fpvos_rx *fpvos_rx_create(const fpvos_rx_config *cfg) {
     if (ar8030_stream_init(&rx->vstream, cfg->on_au, cfg->on_damage, cfg->cb_ctx) == 0) {
         rx->vstream_ok = 1;
         rx->vstream.on_strip = cfg->on_strip;
+        rx->vstream.on_audio = on_stream_audio;
+        rx->vstream.audio_ctx = rx;
     }
     ar8030_osd_init(&rx->osd);
 
@@ -1967,6 +2029,11 @@ void fpvos_rx_flush(fpvos_rx *rx) {
     reset_burst_accum(rx);
     for (uint32_t i = 0u; i < FPVOS_ORDER_WAIT; i++) fpvos_order_block(&rx->order);
     hand_out(rx);
+}
+
+void fpvos_rx_set_audio_scan(fpvos_rx *rx, int on) {
+    if (!rx) return;
+    __atomic_store_n(&rx->audio_scan, on ? 1 : 0, __ATOMIC_RELEASE);
 }
 
 void fpvos_rx_flush_video(fpvos_rx *rx) {
