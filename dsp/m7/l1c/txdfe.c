@@ -18,6 +18,13 @@
 #include "../../../include/fpvos_l1c_lite.h"
 #include "../../../include/fpvos_thermal.h"
 
+#ifndef S2_PHYS_PTR
+#define S2_PHYS_PTR(T, addr)        ((T *)(uintptr_t)(addr))
+#endif
+#ifndef S2_L1C_LOCAL_TO_GLOBAL
+#define S2_L1C_LOCAL_TO_GLOBAL(ptr) ((uint32_t)(uintptr_t)(ptr) + 0x51200000u)
+#endif
+
 #define TXDFETOP_MMIO       0x52080000u
 /* "TXDFE2" and "AFE_TX2" name the lane this goggles transmits on: lane 2 on the Goggles 3, lane 0 on the N3 (contract). The
  * digital lanes are 0x3000 apart from 0x52081000, the analog ones 0x100 apart from 0x48059400. */
@@ -186,36 +193,28 @@ static uint32_t tx_lpf_mult_from_sel(uint32_t sel)
 
 static void tx_solve(const struct fpvos_tx_pwr_query *q, struct fpvos_tx_pwr_solution *sol)
 {
-    const volatile uint8_t *pwr  = (const volatile uint8_t *)(uintptr_t)FPVOS_TX_PWR_TABLE_ADDR;
-    const volatile uint8_t *rfnv = (const volatile uint8_t *)(uintptr_t)FPVOS_TX_RF_NVRAM_ADDR;
-    const volatile uint8_t *amt  = (const volatile uint8_t *)(uintptr_t)FPVOS_TX_AMT_TABLE_ADDR;
-#if defined(S2_BOARD_N3)
-    /* The solver's step for heat lowers only the cap: here also 6 dB off what is asked for, so the power does drop. */
+    const volatile uint8_t *pwr  = S2_PHYS_PTR(const volatile uint8_t, FPVOS_TX_PWR_TABLE_ADDR);
+    const volatile uint8_t *rfnv = S2_PHYS_PTR(const volatile uint8_t, FPVOS_TX_RF_NVRAM_ADDR);
+    const volatile uint8_t *amt  = S2_PHYS_PTR(const volatile uint8_t, FPVOS_TX_AMT_TABLE_ADDR);
+    /* The solver's step for heat lowers only the cap: also 6 dB off what is asked for, so the power does drop. */
     struct fpvos_tx_pwr_query hot = *q;
     if (g_tx_temps.throttle) hot.req_pwr_hdb = (int8_t)(hot.req_pwr_hdb - 12);
     q = &hot;
-#endif
     fpvos_tx_pwr_solve(q, pwr, rfnv, amt, g_tx_blobs_mask, g_tx_user_cap_hdb, &g_tx_temps, sol);
 }
 
-/* The solved channel's resonator and analog filter: the Goggles 3's registers, the N3 keeps those it was tuned with. */
+/* Apply the solved channel's TX resonator and RC-calibrated analog LPF on the TX RFIC. */
 static enum fpvos_l1c_status tx_apply_rf(const struct fpvos_tx_pwr_solution *sol, uint32_t lpf_mult)
 {
-#if defined(S2_BOARD_N3)
-    (void)sol;
-    (void)lpf_mult;
-    return FPVOS_L1C_OK;
-#else
     return rfic_apply_tx_rf_cal(sol->tx_lane, sol, lpf_mult, &g_tx_lpf_cap);
-#endif
 }
 
 static enum fpvos_l1c_status tx_pwr_init(uint32_t region_id, int32_t user_cap_hdb,
                                          volatile struct fpvos_l1c_tx_tlm *tlm)
 {
-    const volatile uint8_t *pwr  = (const volatile uint8_t *)(uintptr_t)FPVOS_TX_PWR_TABLE_ADDR;
-    const volatile uint8_t *rfnv = (const volatile uint8_t *)(uintptr_t)FPVOS_TX_RF_NVRAM_ADDR;
-    const volatile uint8_t *amt  = (const volatile uint8_t *)(uintptr_t)FPVOS_TX_AMT_TABLE_ADDR;
+    const volatile uint8_t *pwr  = S2_PHYS_PTR(const volatile uint8_t, FPVOS_TX_PWR_TABLE_ADDR);
+    const volatile uint8_t *rfnv = S2_PHYS_PTR(const volatile uint8_t, FPVOS_TX_RF_NVRAM_ADDR);
+    const volatile uint8_t *amt  = S2_PHYS_PTR(const volatile uint8_t, FPVOS_TX_AMT_TABLE_ADDR);
     uint32_t crc = 0u;
     g_tx_blobs_mask = fpvos_tx_pwr_validate_blobs(pwr, rfnv, amt, &crc);
     g_tx_blobs_crc  = crc;
@@ -349,7 +348,6 @@ static void tx_pwr_recheck_on_retune(uint32_t new_freq_khz, volatile struct fpvo
     tx_publish_tlm(tlm);
 }
 
-#if !defined(S2_BOARD_N3) /* IQMC/LO trims from the loopback calibration, which the N3 does not run */
 static enum fpvos_l1c_status tx_cal_set(uint32_t a0, uint32_t a1, uint32_t a2,
                                         volatile struct fpvos_l1c_tx_tlm *tlm)
 {
@@ -368,9 +366,7 @@ static enum fpvos_l1c_status tx_cal_set(uint32_t a0, uint32_t a1, uint32_t a2,
     tx_publish_tlm(tlm);
     return FPVOS_L1C_OK;
 }
-#endif
 
-#if !defined(S2_BOARD_N3)
 static uint32_t tx_nco_step_494m(int32_t offset_hz)
 {
     uint32_t rem = (uint32_t)(offset_hz < 0 ? -offset_hz : offset_hz);
@@ -386,7 +382,6 @@ static uint32_t tx_nco_step_494m(int32_t offset_hz)
     if (rem >= TXDFE_DAC_CLK_HZ / 2u) step++;
     return (offset_hz < 0) ? (0u - step) : step;
 }
-#endif
 
 static void afe_tx_power_mask(uint32_t ch_mask, uint32_t on)
 {
@@ -464,15 +459,13 @@ static uint32_t txdfe2_init(void)
     uint32_t rst_mask = 1u;
     for (uint32_t ch = 0u; ch < TXDFE_NUM_CH; ch++) rst_mask |= (1u << (TXDFE_LANE + ch + 1u));
     S2_REG32(MDM_RST_BASE + 0x0008u) = 0x00736867u;
-#if !defined(S2_BOARD_N3)
     /* Enable TXDFE sample clock divider & global clocks/resets (stock 0x71030bbc / 0x73018a30). */
     S2_REG32(MDM_RST_BASE + 0x0164u) = 0x000f0000u;
     S2_REG32(MDM_RST_BASE + 0x0030u) = 0x000f8000u;
     S2_REG32(MDM_RST_BASE + 0x0054u) = 0x008f8000u;
     S2_REG32(MDM_RST_BASE + 0x0058u) = 0x008f8000u;
     cm7_dsb();
-#endif
-    /* Pulse TXDFE lane reset(s) (bit 0 = common, bit lane+1 = lane) and clear TXDFETOP latches. */
+    /* Pulse TXDFE lane reset(s) (bit 0 = common, bit lane+1 = lane) and clear/mask TXDFETOP latches. */
     S2_REG32(MDM_RST_BASE + 0x00d8u) = rst_mask;
     cm7_dsb();
     for (volatile uint32_t d = 0u; d < 128u; d++) cm7_nop();
@@ -482,15 +475,9 @@ static uint32_t txdfe2_init(void)
     S2_REG32(TXDFETOP_MMIO + 0x14u) = 0x0fffffffu;
     S2_REG32(TXDFETOP_MMIO + 0x28u) = 0x0fffffffu;
     S2_REG32(TXDFETOP_MMIO + 0x3cu) = 0x0fffffffu;
-#if defined(S2_BOARD_N3) /* as it has run on the N3 */
     S2_REG32(TXDFETOP_MMIO + 0x10u) = 0x0fffffffu;
     S2_REG32(TXDFETOP_MMIO + 0x24u) = 0x0fffffffu;
     S2_REG32(TXDFETOP_MMIO + 0x38u) = 0x0fffffffu;
-#else
-    S2_REG32(TXDFETOP_MMIO + 0x10u) = 0u;
-    S2_REG32(TXDFETOP_MMIO + 0x24u) = 0u;
-    S2_REG32(TXDFETOP_MMIO + 0x38u) = 0u;
-#endif
 
     for (uint32_t ch = 0u; ch < TXDFE_NUM_CH; ch++) {
         uint32_t lane = TXDFE_LANE + ch;
@@ -499,14 +486,12 @@ static uint32_t txdfe2_init(void)
             for (uint32_t i = 0u; i < TXDFE_DESC_WORDS; i++) g_txdfe_cfg_ring[ch][s][i] = 0u;
             for (uint32_t i = 0u; i < TXDFE_STS_WORDS; i++)  g_txdfe_sts_ring[ch][s][i] = 0u;
         }
-#if !defined(S2_BOARD_N3)
         /* Zero DPD (+0x0500) and TX FIR (+0x2900) tables cleanly */
         for (uint32_t off = 0x0500u; off < 0x0700u; off += 4u) S2_REG32(mmio + off) = 0u;
         for (uint32_t off = 0x2900u; off < 0x2a00u; off += 4u) S2_REG32(mmio + off) = 0u;
-#endif
 
-        uint32_t cfg_global = (uint32_t)(uintptr_t)g_txdfe_cfg_ring[ch] + DTCM_TO_GLOBAL;
-        uint32_t sts_global = (uint32_t)(uintptr_t)g_txdfe_sts_ring[ch] + DTCM_TO_GLOBAL;
+        uint32_t cfg_global = S2_L1C_LOCAL_TO_GLOBAL(g_txdfe_cfg_ring[ch]);
+        uint32_t sts_global = S2_L1C_LOCAL_TO_GLOBAL(g_txdfe_sts_ring[ch]);
 
         S2_REG32(mmio + 0x50u) = 0u;
         cm7_dsb();
@@ -551,7 +536,7 @@ static uint32_t txdfe_submit_ring_ch(uint32_t ch, const volatile uint32_t *src,
         uint32_t ns = d0[35] & 0x3ffffu;
         uint32_t tail = 0x73100000u + (q << 3) + (ns << 2);
         if (tail >= 0x73100000u && tail + (cdd_qwords << 3) <= 0x7313c000u) {
-            volatile uint32_t *z = (volatile uint32_t *)(uintptr_t)tail;
+            volatile uint32_t *z = S2_PHYS_PTR(volatile uint32_t, tail);
             for (uint32_t i = 0u; i < cdd_qwords * 2u; i++) z[i] = 0u;
             uint32_t q2 = (q + cdd_qwords) & 0x3ffffu;
             d0[33] = q2;
@@ -608,7 +593,6 @@ static int tx_n3_program(const uint32_t *spi, uint32_t sc, uint32_t *desc, uint3
 }
 #endif
 
-#if defined(S2_BOARD_N3)
 static void seq0_halt(void)
 {
     S2_REG32(MDM_SEQ0_CTRL + 0x10u) = 0u;
@@ -617,30 +601,27 @@ static void seq0_halt(void)
     S2_REG32(MDM_SEQ0_CTRL + 0x1cu) = 0u;
     cm7_dsb();
 }
-#endif
 
 static void tx_force_safe_off(void)
 {
-#if defined(S2_BOARD_N3)
     /* A program still in its wait would turn the amplifier on after we turned it off. */
     if (g_rx_timer_started) seq0_halt();
-#else
+#if !defined(S2_BOARD_N3)
     S2_REG32(RF_GPIO_BANK1) = 0u;
 #endif
     afe_tx2_power(0u);
     rfic_emergency_tx_off();
     g_tx_active = 0u;
-    struct l1c_rfc_cmd_shm *cmd = (struct l1c_rfc_cmd_shm *)(uintptr_t)L1C_RFC_CMD_ADDR;
+    struct l1c_rfc_cmd_shm *cmd = S2_PHYS_PTR(struct l1c_rfc_cmd_shm, L1C_RFC_CMD_ADDR);
     cmd->txdfe_en = 0u;
-    struct fpvos_sched *sc = (struct fpvos_sched *)(uintptr_t)FPVOS_SCHED_BASE;
+    struct fpvos_sched *sc = S2_PHYS_PTR(struct fpvos_sched, FPVOS_SCHED_BASE);
     for (uint32_t k = 0u; k < 2u; k++) {
         if (sc->slot[k].state == FPVOS_SLOT_PLAYING) sc->slot[k].state = FPVOS_SLOT_FREE;
     }
     cm7_dsb();
 }
 
-#if !defined(S2_BOARD_N3)
-/* Zero-emission internal RFIC1 TX->RX loopback burst for TX IQMC & LO-leakage calibration.
+/* Zero-emission internal TX->RX loopback burst for TX IQMC & LO-leakage calibration.
  * External 5.8 GHz FEM Bank 1 is HARD-HELD at 0x00 before, during, and after the burst. */
 static enum fpvos_l1c_status tx_run_loopback(uint32_t a0, uint32_t a1, uint32_t a2,
                                              volatile struct fpvos_l1c_mbox *mb,
@@ -686,11 +667,12 @@ static enum fpvos_l1c_status tx_run_loopback(uint32_t a0, uint32_t a1, uint32_t 
         return (st != FPVOS_L1C_OK) ? st : FPVOS_L1C_TX_REJECTED;
     }
 
-    /* Configure RXDFE on RFIC1 lanes (0x0c, 27.0 MS/s 16-bit -> IQ_RING_DEFAULT). */
+    /* Configure RXDFE on the TX RFIC's two lanes (0x0c on G3, 0x03 on N3; 27.0 MS/s 16-bit -> IQ_RING_DEFAULT). */
+    const uint32_t lb_rx_mask = 0x03u << TXDFE_LANE;
     struct fpvos_l1c_rxdfe_cfg rc;
     (void)fpvos_l1c_rate_params(FPVOS_L1C_RATE_27M0, &rc);
     if (dcoc_byp) rc.d6 |= 0x00400000u;
-    g_rx_active_mask = 0x0cu;
+    g_rx_active_mask = lb_rx_mask;
     g_rx_rate_mode   = FPVOS_L1C_RATE_27M0;
     g_rx_resamp_step = rc.d32;
     g_rx_nco_step    = 0u;
@@ -700,7 +682,7 @@ static enum fpvos_l1c_status tx_run_loopback(uint32_t a0, uint32_t a1, uint32_t 
     g_rx_ring_len    = rc.block_bytes * rc.ring_blocks;
     rxdfe_start_modem_timer();
     for (unsigned l = 0u; l < RXDFE_NUM_LANES; l++) {
-        if (0x0cu & (1u << l)) rxdfe_init_lane(l, &rc, 0u, rc.d32);
+        if (lb_rx_mask & (1u << l)) rxdfe_init_lane(l, &rc, 0u, rc.d32);
         else S2_REG32(rxdfe_lane_base(l) + 0xa0u) = 0u;
     }
     S2_REG32(RXDFE_GLOB_BASE + 0x20u) = 0xd1d1d0d0u;
@@ -714,10 +696,10 @@ static enum fpvos_l1c_status tx_run_loopback(uint32_t a0, uint32_t a1, uint32_t 
     S2_REG32(RXDFE_GLOB_BASE + 0x60u) = 0x00000010u;
     rxdfe_door2_stop();
     rxdfe_arm_dump_dma(g_rx_ring_base, g_rx_ring_len);
-    S2_REG32(rxdfe_lane_base(2u) + 0xb4u) = 1u;
-    S2_REG32(rxdfe_lane_base(3u) + 0xb4u) = 1u;
-    g_rx_submitted[2] = 1u;
-    g_rx_submitted[3] = 1u;
+    S2_REG32(rxdfe_lane_base(TXDFE_LANE + 0u) + 0xb4u) = 1u;
+    S2_REG32(rxdfe_lane_base(TXDFE_LANE + 1u) + 0xb4u) = 1u;
+    g_rx_submitted[TXDFE_LANE + 0u] = 1u;
+    g_rx_submitted[TXDFE_LANE + 1u] = 1u;
     cm7_dsb();
 
     /* Build 1.000 ms CW or SHARERAM DMA loopback descriptor on the selected TXDFE lane (2 or 3 on G3). */
@@ -726,7 +708,7 @@ static enum fpvos_l1c_status tx_run_loopback(uint32_t a0, uint32_t a1, uint32_t 
     uint32_t d0[TXDFE_DESC_WORDS];
     for (uint32_t i = 0u; i < TXDFE_DESC_WORDS; i++) d0[i] = 0u;
     if (dma_mode) {
-        const volatile uint32_t *td = (const volatile uint32_t *)(uintptr_t)L1C_TXDFE_DESC_ADDR;
+        const volatile uint32_t *td = S2_PHYS_PTR(const volatile uint32_t, L1C_TXDFE_DESC_ADDR);
         for (uint32_t i = 0u; i < TXDFE_DESC_WORDS; i++) d0[i] = td[i];
     } else {
         int32_t cw_hz = (int32_t)(int16_t)(a1 & 0xffffu) * 1000;
@@ -782,9 +764,9 @@ static enum fpvos_l1c_status tx_run_loopback(uint32_t a0, uint32_t a1, uint32_t 
     S2_REG32(TXDFE_MMIO_OF(lane) + 0x64u) = 2u;
     cm7_dsb();
 
-    /* Exact stock simultaneous 1.000 ms TXDFE + RXDFE(2,3) loopback sequencer (PA STRICTLY OFF!). */
-    const uint32_t tm = 1u << (18u + lane); /* Lane 2 or 3 on G3 */
-    const uint32_t rm = 0x0cu << 18;        /* Lanes 2 & 3 */
+    /* Exact stock simultaneous 1.000 ms TXDFE + RXDFE loopback sequencer (PA STRICTLY OFF!). */
+    const uint32_t tm = 1u << (18u + lane); /* Lane 2/3 on G3, 0/1 on N3 */
+    const uint32_t rm = lb_rx_mask << 18;   /* Paired RX lanes on same RFIC */
     const uint32_t seq[16] = {
         0x00000001u,
         0x29000001u,               /* FEM Bank 1 = 0x00 (PA STRICTLY OFF!) */
@@ -829,7 +811,6 @@ static enum fpvos_l1c_status tx_run_loopback(uint32_t a0, uint32_t a1, uint32_t 
     tx_publish_tlm(tlm);
     return (g_tx_lb_fem_b1 == 0u) ? FPVOS_L1C_OK : FPVOS_L1C_TX_REJECTED;
 }
-#endif
 
 /* Load SPI FIFO + sanitized RFC descriptors into MDM_SEQ0 and trigger immediately. */
 static void seq0_load_and_fire(const uint32_t *spi, uint32_t sc,
@@ -863,9 +844,9 @@ static void seq0_load_and_fire(const uint32_t *spi, uint32_t sc,
 static void tx_on_1khz_tick(volatile struct fpvos_l1c_mbox *mb,
                             volatile struct fpvos_l1c_tx_tlm *tlm)
 {
-    volatile uint32_t *shm = (volatile uint32_t *)(uintptr_t)L1C_CTRL_SHM_ADDR;
-    struct fpvos_sched *sc = (struct fpvos_sched *)(uintptr_t)FPVOS_SCHED_BASE;
-    struct l1c_rfc_cmd_shm *cmd = (struct l1c_rfc_cmd_shm *)(uintptr_t)L1C_RFC_CMD_ADDR;
+    volatile uint32_t *shm = S2_PHYS_PTR(volatile uint32_t, L1C_CTRL_SHM_ADDR);
+    struct fpvos_sched *sc = S2_PHYS_PTR(struct fpvos_sched, FPVOS_SCHED_BASE);
+    struct l1c_rfc_cmd_shm *cmd = S2_PHYS_PTR(struct l1c_rfc_cmd_shm, L1C_RFC_CMD_ADDR);
 
     shm[4] = L1C_STAT_MAGIC_W;
     shm[5]++; /* ipc_calls */
@@ -930,10 +911,10 @@ static void tx_poll_completion(volatile struct fpvos_l1c_mbox *mb)
     if (S2_REG32(RF_GPIO_BANK1) != g_fem_rx_b1) {
         const uint32_t oneshot = !g_tx_from_sched;
         tx_force_safe_off();
-        if (oneshot) ((struct l1c_rfc_cmd_shm *)(uintptr_t)L1C_RFC_CMD_ADDR)->status = 0xe000002cu;
+        if (oneshot) S2_PHYS_PTR(struct l1c_rfc_cmd_shm, L1C_RFC_CMD_ADDR)->status = 0xe000002cu;
         mb->tx_wd_trips++;
         if (!oneshot) { /* the AP sets enable again by itself: latch it */
-            struct fpvos_sched *sc = (struct fpvos_sched *)(uintptr_t)FPVOS_SCHED_BASE;
+            struct fpvos_sched *sc = S2_PHYS_PTR(struct fpvos_sched, FPVOS_SCHED_BASE);
             g_tx_fault = 1u;
             sc->enable = 0u;
             sc->wd_trips++; /* wd= in the join log */
@@ -942,10 +923,10 @@ static void tx_poll_completion(volatile struct fpvos_l1c_mbox *mb)
     }
 #endif
     g_tx_active = 0u;
-    struct l1c_rfc_cmd_shm *cmd = (struct l1c_rfc_cmd_shm *)(uintptr_t)L1C_RFC_CMD_ADDR;
+    struct l1c_rfc_cmd_shm *cmd = S2_PHYS_PTR(struct l1c_rfc_cmd_shm, L1C_RFC_CMD_ADDR);
     cmd->txdfe_en = 0u;
     if (g_tx_from_sched) {
-        struct fpvos_sched *sc = (struct fpvos_sched *)(uintptr_t)FPVOS_SCHED_BASE;
+        struct fpvos_sched *sc = S2_PHYS_PTR(struct fpvos_sched, FPVOS_SCHED_BASE);
         struct fpvos_sched_slot *sl = &sc->slot[g_tx_slot & 1u];
         if (sl->state == FPVOS_SLOT_PLAYING) {
             sl->state = FPVOS_SLOT_FREE;
@@ -959,8 +940,8 @@ static void tx_poll_completion(volatile struct fpvos_l1c_mbox *mb)
 /* Service one-shot L1C_RFC_CMD ('RFC1') for `fpvos_view tx-cal`. */
 static void tx_poll_oneshot(volatile struct fpvos_l1c_mbox *mb)
 {
-    struct l1c_rfc_cmd_shm *cmd = (struct l1c_rfc_cmd_shm *)(uintptr_t)L1C_RFC_CMD_ADDR;
-    volatile uint32_t *shm = (volatile uint32_t *)(uintptr_t)L1C_CTRL_SHM_ADDR;
+    struct l1c_rfc_cmd_shm *cmd = S2_PHYS_PTR(struct l1c_rfc_cmd_shm, L1C_RFC_CMD_ADDR);
+    volatile uint32_t *shm = S2_PHYS_PTR(volatile uint32_t, L1C_CTRL_SHM_ADDR);
     if (cmd->arm_magic != L1C_RFC_ARM_MAGIC || g_tx_active) return;
 
     uint32_t bb_now = bb_timer_read();
@@ -999,25 +980,31 @@ static void tx_poll_oneshot(volatile struct fpvos_l1c_mbox *mb)
     int tx = (cmd->txdfe_en == 1u);
     int live_rfc = tx || !fpvos_sched_n3_quiet(spi_copy, scnt, desc_copy, dcnt);
     uint32_t b_ticks = 0u;
-    const volatile uint32_t *td = (const volatile uint32_t *)(uintptr_t)L1C_TXDFE_DESC_ADDR;
-#if defined(S2_BOARD_N3)
+    const volatile uint32_t *td = S2_PHYS_PTR(const volatile uint32_t, L1C_TXDFE_DESC_ADDR);
     const uint32_t play = tx ? fpvos_txdfe_play_ticks(td[1], td[12]) : 0u; /* at the rate it is sent, not 15.36 MS/s */
-    if (tx) b_ticks = play + TXDFE_TAIL_TICKS_V;
+    if (tx) {
+        if (play == 0u) {
+            cmd->status    = 0xe000002bu;
+            cmd->arm_magic = 0u;
+            shm[21]++;
+            mb->tx_rejects++;
+            cm7_dsb();
+            return;
+        }
+        b_ticks = play + TXDFE_TAIL_TICKS_V;
+    } else if (live_rfc) {
+        /* Live RFC splice without TXDFE samples (e.g. tx-cal --no-txdfe): still guard PA/thermal/duty. */
+        b_ticks = FPVOS_L1C_MAX_BURST_TICKS;
+    }
+#if defined(S2_BOARD_N3)
     const uint32_t n3_cm = tx ? fpvos_sched_spi_tx_mask(spi_copy, scnt) : 0u;
-    if ((tx && (play == 0u || n3_cm == 0u)) || !tx_n3_program(spi_copy, scnt, desc_copy, dcnt, n3_cm, b_ticks)) {
+    if ((tx && n3_cm == 0u) || !tx_n3_program(spi_copy, scnt, desc_copy, dcnt, n3_cm, b_ticks)) {
         cmd->status    = 0xe000002bu;
         cmd->arm_magic = 0u;
         shm[21]++;
         mb->tx_rejects++;
         cm7_dsb();
         return;
-    }
-#else
-    if (tx) {
-        b_ticks = ((((td[1] >> 14) & 0x3ffu) + 1u) << 13) + TXDFE_TAIL_TICKS_V;
-    } else if (live_rfc) {
-        /* Live RFC splice without TXDFE samples (e.g. tx-cal --no-txdfe): still guard PA/thermal/duty. */
-        b_ticks = FPVOS_L1C_MAX_BURST_TICKS;
     }
 #endif
     if (live_rfc) {
@@ -1089,8 +1076,8 @@ static void tx_poll_oneshot(volatile struct fpvos_l1c_mbox *mb)
 /* Autonomous one-reply-per-TDD-cycle scheduler (struct fpvos_sched @ 0x733f8500). */
 static void tx_poll_sched(volatile struct fpvos_l1c_mbox *mb, volatile struct fpvos_l1c_hop *hop)
 {
-    struct fpvos_sched *sc = (struct fpvos_sched *)(uintptr_t)FPVOS_SCHED_BASE;
-    struct l1c_rfc_cmd_shm *cmd = (struct l1c_rfc_cmd_shm *)(uintptr_t)L1C_RFC_CMD_ADDR;
+    struct fpvos_sched *sc = S2_PHYS_PTR(struct fpvos_sched, FPVOS_SCHED_BASE);
+    struct l1c_rfc_cmd_shm *cmd = S2_PHYS_PTR(struct l1c_rfc_cmd_shm, L1C_RFC_CMD_ADDR);
     if (sc->enable != FPVOS_SCHED_MAGIC || g_tx_active || cmd->arm_magic == L1C_RFC_ARM_MAGIC) return;
 #if defined(S2_BOARD_N3)
     /* The watchdog has tripped and the host is still silent: the AP, which enables us by itself, does not count. */

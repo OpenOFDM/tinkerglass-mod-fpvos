@@ -258,6 +258,12 @@ int main(void) {
     assert(fpvos_air_dbm(&r, 145 / 4.0f) == 26.0f && fabsf(fpvos_air_dbm(&r, 77 / 4.0f) - 13.0f) < 0.01f && fpvos_air_dbm(&r, 63.0f) == 26.0f);
     r.power = 25;
     assert(fpvos_air_dbm(&r, 145 / 4.0f) == 13.0f && fpvos_air_dbm(&r, 0.0f) == 0.0f);
+    /* Ascent Nexus X5 shares the Lite+ front end and detector scale */
+    ar8030_air_report nx = { .model = "Ascent Nexus X5", .power = 201 };
+    assert(fpvos_air_rough(&nx));
+    assert(fabsf(fpvos_air_dbm(&nx, 77 / 4.0f) - 13.0f) < 0.01f && fabsf(fpvos_air_dbm(&nx, 28.25f) - 19.88f) < 0.05f && fpvos_air_dbm(&nx, 32.0f) == 22.0f);
+    nx.power = 501;
+    assert(fpvos_air_dbm(&nx, 145 / 4.0f) == 26.0f);
     r.power = 501;
     for (int scale = 0; scale < 2; scale++) {
         begin(26, 44.0);

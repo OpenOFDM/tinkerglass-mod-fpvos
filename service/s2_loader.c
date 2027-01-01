@@ -34,6 +34,10 @@
 #include "tg_fpvos_contract.h"
 _Static_assert((uint32_t)TG_S2DSP_L1C_LITE_MAGIC == FPVOS_L1C_MAGIC, "l1c_lite_magic mismatch");
 _Static_assert((uint32_t)TG_S2DSP_L1C_DTCM_GLOBAL == FPVOS_L1C_MBOX_GLOBAL, "l1c_dtcm_global mismatch");
+#elif defined(FPVOS_SIM_USB)
+#include "fpvos_l1c_lite.h"
+#include "tg_fpvos_contract.h"
+#include "../sim/usb/sim_usb.h"
 #endif
 
 static uint32_t rd_le32(const uint8_t *p) {
@@ -72,8 +76,9 @@ static void sched_tlm_parse(const uint32_t *w, size_t nwords, s2_sched_tlm *out)
     }
 }
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(FPVOS_SIM_USB)
 
+#ifdef __ANDROID__
 #define AGENT_PROP "dji.sdrs_agent_service"
 #define AGENT_SVC  "init.svc.dji_sdrs_agent"
 #define AGENT_MS   3000
@@ -189,6 +194,28 @@ uint32_t s2_detect_region_block(char cc_out[4]) {
     }
     return fpvos_tx_region_from_cc(cc);
 }
+#else /* FPVOS_SIM_USB */
+static int read_pwr_region_slice(uint32_t region_blk, uint8_t out[FPVOS_TX_PWR_BLOCK_BYTES]) {
+    return sim_usb_get_region_slice(region_blk, out);
+}
+
+uint32_t s2_detect_region_block(char cc_out[4]) {
+    const char *env = getenv("FPVOS_SIM_REGION");
+    char cc[4] = { '-', '-', 0, 0 };
+    uint32_t blk = FPVOS_TX_REGION_CE;
+    if (env && *env) {
+        if (!strcmp(env, "FCC") || !strcmp(env, "0")) {
+            cc[0] = 'U'; cc[1] = 'S';
+            blk = FPVOS_TX_REGION_FCC;
+        } else if (strlen(env) == 2u) {
+            cc[0] = env[0]; cc[1] = env[1];
+            blk = fpvos_tx_region_from_cc(cc);
+        }
+    }
+    if (cc_out) memcpy(cc_out, cc, 4u);
+    return blk;
+}
+#endif
 
 static uint64_t mono_us(void) {
     struct timespec ts;
@@ -196,6 +223,7 @@ static uint64_t mono_us(void) {
     return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
 }
 
+#ifdef __ANDROID__
 static int s2_fail(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -657,12 +685,28 @@ done:
             (unsigned)TG_S2DSP_USB_VID, (unsigned)TG_S2DSP_USB_PID);
     return 0;
 }
+#else /* FPVOS_SIM_USB */
+static int usb_bulk(int fd, int ep, const void *data, unsigned len, unsigned ms) {
+    return sim_usb_bulk(fd, ep, data, len, ms);
+}
+
+int s2_radio_stock(int wait) {
+    return sim_usb_radio_stock(wait);
+}
+
+int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
+    return sim_usb_radio_load(plan, stop);
+}
+#endif
 
 struct __attribute__((packed)) fpvs_req { uint32_t magic, cmd, a0, a1; };
 struct __attribute__((packed)) fpvs_rsp { uint32_t magic, cmd, status, len; };
 
 /* Our AP firmware: interface 0, EP 0x01/0x81 */
 static int bridge_open(int *out_ep_in, int *out_ep_out) {
+#ifdef FPVOS_SIM_USB
+    return sim_usb_open_bridge(out_ep_in, out_ep_out);
+#else
     char path[64];
     if (!usb_find((int)TG_S2DSP_USB_VID, (int)TG_S2DSP_USB_PID, path)) return -1;
     int fd = open(path, O_RDWR | O_CLOEXEC);
@@ -675,6 +719,15 @@ static int bridge_open(int *out_ep_in, int *out_ep_out) {
     *out_ep_in = (int)TG_S2DSP_USB_EP_IN;
     *out_ep_out = (int)TG_S2DSP_USB_EP_OUT;
     return fd;
+#endif
+}
+
+static int usb_close_fd(int fd) {
+#ifdef FPVOS_SIM_USB
+    return sim_usb_close(fd);
+#else
+    return close(fd);
+#endif
 }
 
 /* Answers that nobody read: of a command whose answer was damaged, or that we gave up on. The next command would take one for its own. */
@@ -739,7 +792,7 @@ static int bridge_xfer_ex(uint32_t cmd, uint32_t a0, uint32_t a1,
                     got += (size_t)k;
                 }
             }
-            close(fd);
+            usb_close_fd(fd);
             if (ok) {
                 if (out_len) *out_len = rsp.len;
                 if (out_status) *out_status = rsp.status;
@@ -753,7 +806,11 @@ static int bridge_xfer_ex(uint32_t cmd, uint32_t a0, uint32_t a1,
                 if (!fpvs_cmd_again(cmd, a0, fail)) return -1;
             }
         }
+#ifdef FPVOS_SIM_USB
+        usleep(1000);
+#else
         usleep(100000);
+#endif
     } while (mono_us() < deadline);
     return -1;
 }
@@ -1169,6 +1226,47 @@ static void slot_unfold(uint8_t slot[S2_FIQ_SLOT_BYTES], size_t wire) {
     memcpy(slot + S2_FIQ_TLM_OFF, slot + S2_FIQ_TLM_OFF - wire, S2_FIQ_SLOT_BYTES - S2_FIQ_TLM_OFF);
 }
 
+static int urb_submit(int fd, struct usbdevfs_urb *u) {
+#ifdef FPVOS_SIM_USB
+    return sim_usb_urb_submit(fd, (int)u->endpoint, u->buffer, u->buffer_length, u->flags, u->usercontext);
+#else
+    return ioctl(fd, USBDEVFS_SUBMITURB, u);
+#endif
+}
+
+static int urb_reap(int fd, struct usbdevfs_urb **out, int blocking) {
+#ifdef FPVOS_SIM_USB
+    void *ctx = NULL;
+    int actual = 0, status = 0;
+    int rc = sim_usb_urb_reap(fd, &ctx, &actual, &status, blocking != 0);
+    if (rc < 0) return -1;
+    struct usbdevfs_urb *u = (struct usbdevfs_urb *)ctx;
+    u->actual_length = actual;
+    u->status = status;
+    *out = u;
+    return 0;
+#else
+    return ioctl(fd, blocking ? USBDEVFS_REAPURB : USBDEVFS_REAPURBNDELAY, out);
+#endif
+}
+
+static int urb_discard(int fd, struct usbdevfs_urb *u) {
+#ifdef FPVOS_SIM_USB
+    return sim_usb_urb_discard(fd, u->usercontext);
+#else
+    return ioctl(fd, USBDEVFS_DISCARDURB, u);
+#endif
+}
+
+static int urb_poll(int fd, int timeout_ms) {
+#ifdef FPVOS_SIM_USB
+    return sim_usb_poll(fd, timeout_ms);
+#else
+    struct pollfd pfd = { .fd = fd, .events = POLLOUT };
+    return poll(&pfd, 1, timeout_ms);
+#endif
+}
+
 static int stream_impl(uint32_t cmd, uint32_t ant_select, uint32_t n_frames,
                        s2_fiq_slot_cb cb, void *ctx,
                        s2_duplex_pull_cb pull, void *pull_ctx,
@@ -1220,7 +1318,7 @@ static int stream_impl(uint32_t cmd, uint32_t ant_select, uint32_t n_frames,
             urbs[i].buffer = ubufs[i];
             urbs[i].buffer_length = URB_CHUNK;
             urbs[i].usercontext = &urbs[i];
-            if (ioctl(fd, USBDEVFS_SUBMITURB, &urbs[i]) < 0) { ok = 0; break; }
+            if (urb_submit(fd, &urbs[i]) < 0) { ok = 0; break; }
             inflight++;
         }
 
@@ -1256,7 +1354,7 @@ static int stream_impl(uint32_t cmd, uint32_t ant_select, uint32_t n_frames,
                     h->buffer = obuf;
                     h->buffer_length = 16;
                     h->usercontext = h;
-                    if (ioctl(fd, USBDEVFS_SUBMITURB, h) < 0) { aborted = 1; break; }
+                    if (urb_submit(fd, h) < 0) { aborted = 1; break; }
                     opend[0]++;
                     out_inflight++;
                     end_sent = 1;
@@ -1284,11 +1382,10 @@ static int stream_impl(uint32_t cmd, uint32_t ant_select, uint32_t n_frames,
                 h->buffer = b;
                 h->buffer_length = (int)(16u + pk.len);
                 h->usercontext = h;
-                if (ioctl(fd, USBDEVFS_SUBMITURB, h) < 0) { ok = 0; break; }
+                if (urb_submit(fd, h) < 0) { ok = 0; break; }
                 opend[q]++;
                 out_inflight++;
             }
-            struct pollfd pfd = { .fd = fd, .events = POLLOUT };
             int rem_ms;
             if (continuous) {
                 rem_ms = 2;
@@ -1297,16 +1394,19 @@ static int stream_impl(uint32_t cmd, uint32_t ant_select, uint32_t n_frames,
                 if (rem_ms > (pull ? 2 : 50)) rem_ms = pull ? 2 : 50;
                 if (rem_ms <= 0) { ok = 0; break; }
             }
-            int pr = poll(&pfd, 1, rem_ms);
+            int pr = urb_poll(fd, rem_ms);
             if (pr < 0) {
                 if (errno == EINTR) continue;
                 ok = 0;
                 break;
             }
             if (pr == 0) continue;
-            while (inflight > 0 && (continuous || got_frames < n_frames) && !aborted) {
+            /* After each slot, what is to be sent comes first again: as long as there was more to take in, this went on for up to
+             * 12 ms, and replies missed their time (found by open-avatar). */
+            const uint32_t had_frames = got_frames;
+            while (inflight > 0 && (continuous || got_frames < n_frames) && !aborted && !(pull && got_frames != had_frames)) {
                 struct usbdevfs_urb *u = NULL;
-                if (ioctl(fd, USBDEVFS_REAPURBNDELAY, &u) < 0) {
+                if (urb_reap(fd, &u, 0) < 0) {
                     if (errno == EAGAIN || errno == EINTR) break;
                     ok = 0;
                     break;
@@ -1344,7 +1444,7 @@ static int stream_impl(uint32_t cmd, uint32_t ant_select, uint32_t n_frames,
                 if (!aborted && (continuous || got_frames < n_frames) && !(stop && *stop)) {
                     u->actual_length = 0;
                     u->status = 0;
-                    if (ioctl(fd, USBDEVFS_SUBMITURB, u) < 0) { ok = 0; break; }
+                    if (urb_submit(fd, u) < 0) { ok = 0; break; }
                     inflight++;
                 }
             }
@@ -1352,21 +1452,25 @@ static int stream_impl(uint32_t cmd, uint32_t ant_select, uint32_t n_frames,
         /* Let a host packet that is still going out finish (the AP may be mid-payload). */
         for (int w = 0; ok && out_inflight > 0 && w < 200; w++) {
             struct usbdevfs_urb *u = NULL;
-            if (ioctl(fd, USBDEVFS_REAPURBNDELAY, &u) == 0) {
+            if (urb_reap(fd, &u, 0) == 0) {
                 if (u >= &ourb[0] && u < &ourb[DUPLEX_OUTQ]) out_inflight--;
                 else inflight--;
             } else {
+#ifdef FPVOS_SIM_USB
+                (void)urb_poll(fd, 1);
+#else
                 usleep(1000);
+#endif
             }
         }
         /* Always discard & reap every remaining in-flight URB before freeing staging buffers! */
         if (inflight > 0 || out_inflight > 0) {
-            for (int i = 0; i < N_URBS; i++) (void)ioctl(fd, USBDEVFS_DISCARDURB, &urbs[i]);
+            for (int i = 0; i < N_URBS; i++) (void)urb_discard(fd, &urbs[i]);
             if (out_inflight > 0)
-                for (int i = 0; i < DUPLEX_OUTQ; i++) (void)ioctl(fd, USBDEVFS_DISCARDURB, &ourb[i]);
+                for (int i = 0; i < DUPLEX_OUTQ; i++) (void)urb_discard(fd, &ourb[i]);
             while (inflight > 0 || out_inflight > 0) {
                 struct usbdevfs_urb *u = NULL;
-                if (ioctl(fd, USBDEVFS_REAPURB, &u) == 0) {
+                if (urb_reap(fd, &u, 1) == 0) {
                     if (u >= &ourb[0] && u < &ourb[DUPLEX_OUTQ]) out_inflight--;
                     else inflight--;
                 } else if (errno != EINTR) {
@@ -1393,7 +1497,7 @@ static int stream_impl(uint32_t cmd, uint32_t ant_select, uint32_t n_frames,
         }
         if (aborted) ok = 0;
     }
-    close(fd);
+    usb_close_fd(fd);
     free(slot_buf);
     if (out_frames) *out_frames = got_frames;
     return (ok && !continuous && got_frames == n_frames) ? 0 : -1;
@@ -1776,7 +1880,7 @@ int s2_bridge_set_ant_sw(uint32_t b2_arg, uint32_t flags, uint32_t gain_arg,
     return -1;
 }
 
-#endif /* __ANDROID__ */
+#endif /* defined(__ANDROID__) || defined(FPVOS_SIM_USB) */
 
 void s2_sched_tlm_from_slot(const uint8_t slot[S2_FIQ_SLOT_BYTES], s2_sched_tlm *out) {
     if (!out) return;

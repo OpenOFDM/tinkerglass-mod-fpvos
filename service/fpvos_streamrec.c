@@ -24,9 +24,17 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "fpvos_g726.h"
+#include "fpvos_mov_audio.h"
 #include "fpvos_streamrec.h"
 
 #define TIMESCALE    90000u
+#define AUDIO_RATE   8000u                      /* Lite+ mic: 8 kHz mono G.726LE -> 16-bit LE PCM (sowt) */
+#define AUDIO_Q_MAX  300u                       /* queued audio packets cap (~19 s) */
+#define AUDIO_PRE_MAX 24000u                    /* 3 s of 8 kHz PCM buffered before alignment */
+#define SCREEN_PCM_MAX (32u << 20)              /* 32 MiB (~34 min of 8 kHz mono 16-bit PCM) */
+#define SCREEN_WAIT_US 12000000u                /* wait up to 12 s after stop for DJI's .MOV */
+#define SCREEN_STABLE_US 600000u                /* .MOV size unchanged this long before muxing */
 #define QUEUE_BYTES  (16u << 20)                /* waiting for the card at most */
 #define FRAG_TICKS   TIMESCALE                  /* a fragment holds about a second */
 #define FRAG_BYTES   (4u << 20)
@@ -42,13 +50,16 @@
 #if __has_include("tg_fpvos_contract.h")         /* the goggles built for */
 #include "tg_fpvos_contract.h"
 #endif
+#ifndef TG_RECORD_DCIM
+#define TG_RECORD_DCIM "/storage/sdcard0/DCIM"
+#endif
 #if TG_S2DSP_BOARD_N3
 #define BOARD        "zv300"
 #else
 #define BOARD        "zv902"
 #endif
 
-enum { PICTURE, MSP, READINGS };                /* what a queued item is */
+enum { PICTURE, MSP, READINGS, AUDIO };         /* what a queued item is */
 
 typedef struct { fpvos_ui_hud_data d; fpvos_srec_more m; } readings;
 
@@ -88,10 +99,13 @@ struct fpvos_srec {
     pthread_cond_t cv;
     au *head, *tail;
     size_t queued;
+    size_t audio_queued;
     uint32_t dropped;
+    uint32_t audio_dropped;
     const char *failure; /* refuse()'s, until the HUD takes it */
     int quit;
     int on, waiting;                            /* atomics, for the caller's thread */
+    int audio_want, audio_on, screen_want;      /* atomics: menu switch; active recording wants mic; SCREEN rec running */
 
     /* the writer thread's from here */
     int fd;
@@ -116,6 +130,24 @@ struct fpvos_srec {
     uint64_t first_change, last_emit;
     int pending;
     char values[VALUES_MAX], sent[VALUES_MAX], mode[8], sent_mode[8]; /* the readings now, and as last written */
+    /* the audio track (track 3: sowt 8 kHz mono 16-bit LE PCM, decoded from fmt 3 G.726LE) */
+    int audio_session;
+    fpvos_g726_dec g726;
+    int audio_aligned, audio_have_pts0, audio_have_vid0, audio_offset_known;
+    int64_t audio_pts0_ms, audio_offset_ms, audio_next_pts_us;
+    uint64_t audio_vid0_us;
+    int16_t *apre;
+    size_t n_apre, cap_apre;
+    buf afrag;
+    uint64_t n_asamples, audio_first;
+    chunk *achunks;
+    size_t n_achunks, cap_achunks;
+    uint64_t audio_port_pkts[4], audio_fmt3, audio_fmt_other, audio_gap_ms;
+    /* SCREEN mode (.MOV) audio capture & post-mux state */
+    int screen_active, screen_got_audio, screen_pending;
+    uint64_t screen_t0_us, screen_stop_us, screen_cand_size, screen_cand_since;
+    char screen_after[64], screen_cand[64];
+    buf screen_pcm;
 };
 
 static uint64_t now_us(void)
@@ -391,25 +423,105 @@ static void trak(buf *b, const fpvos_srec *r, int meta, int whole)
     end(b, t);
 }
 
+static void sowt(buf *b)
+{
+    const size_t d = full(b, "stsd", 0, 0);
+    u32(b, 1);
+    const size_t e = box(b, "sowt");
+    zero(b, 6), u16(b, 1);                      /* reserved, data_reference_index */
+    zero(b, 8);                                 /* version, revision, vendor */
+    u16(b, 1), u16(b, 16);                      /* mono, 16-bit */
+    u16(b, 0), u16(b, 0);                       /* pre_defined, reserved */
+    u32(b, AUDIO_RATE << 16);                   /* 8000.0 in 16.16 fixed point */
+    end(b, e);
+    end(b, d);
+}
+
+/* Track 3 the audio (sowt 8 kHz mono 16-bit LE PCM) */
+static void trak_audio(buf *b, const fpvos_srec *r, int whole)
+{
+    const uint32_t when = (uint32_t)r->created;
+    const uint64_t n = whole ? r->n_asamples : 0u;
+    const size_t nc = whole ? r->n_achunks : 0u;
+    const uint32_t dur_movie = whole ? (uint32_t)(n * TIMESCALE / AUDIO_RATE) : 0u;
+    const uint32_t dur_media = (uint32_t)n;
+
+    const size_t t = box(b, "trak");
+    const size_t tkhd = full(b, "tkhd", 0, 7);
+    u32(b, when), u32(b, when), u32(b, 3u), u32(b, 0), u32(b, dur_movie);
+    zero(b, 12), u16(b, 0x0100), u16(b, 0);     /* reserved[2], layer, alt_group, volume=1.0, reserved */
+    matrix(b);
+    u32(b, 0), u32(b, 0);
+    end(b, tkhd);
+    const size_t mdia = box(b, "mdia");
+    const size_t mdhd = full(b, "mdhd", 0, 0);
+    u32(b, when), u32(b, when), u32(b, AUDIO_RATE), u32(b, dur_media), u16(b, 0x55c4), u16(b, 0);
+    end(b, mdhd);
+    const size_t hdlr = full(b, "hdlr", 0, 0);
+    u32(b, 0), put(b, "soun", 4), zero(b, 12);
+    put(b, "SoundHandler", 13);
+    end(b, hdlr);
+    const size_t minf = box(b, "minf");
+    const size_t smhd = full(b, "smhd", 0, 0);
+    zero(b, 4);
+    end(b, smhd);
+    const size_t dinf = box(b, "dinf");
+    const size_t dref = full(b, "dref", 0, 0);
+    u32(b, 1);
+    const size_t url = full(b, "url ", 0, 1);
+    end(b, url);
+    end(b, dref);
+    end(b, dinf);
+    const size_t stbl = box(b, "stbl");
+    sowt(b);
+    const size_t stts = full(b, "stts", 0, 0);
+    if (n) u32(b, 1), u32(b, (uint32_t)n), u32(b, 1);
+    else u32(b, 0);
+    end(b, stts);
+    const size_t stsc = full(b, "stsc", 0, 0), stsc_n = b->len;
+    u32(b, 0);
+    uint32_t runs = 0;
+    for (size_t i = 0; i < nc; i++) {
+        if (i && r->achunks[i].count == r->achunks[i - 1].count) continue;
+        u32(b, (uint32_t)i + 1u), u32(b, r->achunks[i].count), u32(b, 1), runs++;
+    }
+    set32(b, stsc_n, runs);
+    end(b, stsc);
+    const size_t stsz = full(b, "stsz", 0, 0);
+    u32(b, 2), u32(b, (uint32_t)n);             /* fixed 2 bytes per sample: no per-sample table */
+    end(b, stsz);
+    const size_t co64 = full(b, "co64", 0, 0);
+    u32(b, (uint32_t)nc);
+    for (size_t i = 0; i < nc; i++) u64(b, r->achunks[i].off);
+    end(b, co64);
+    end(b, stbl);
+    end(b, minf);
+    end(b, mdia);
+    end(b, t);
+}
+
 /* The index. whole: of all that was written; else the empty one a fragmented file begins with. */
 static void moov(buf *b, const fpvos_srec *r, int whole)
 {
     const uint32_t dur = whole ? (uint32_t)r->decode_time : 0u, when = (uint32_t)r->created;
+    const int has_audio = whole ? (r->n_asamples > 0u && r->n_achunks > 0u) : r->audio_session;
     const size_t m = box(b, "moov");
 
     const size_t mvhd = full(b, "mvhd", 0, 0);
     u32(b, when), u32(b, when), u32(b, TIMESCALE), u32(b, dur), u32(b, 0x10000), u16(b, 0x100), zero(b, 10);
     matrix(b);
-    zero(b, 24), u32(b, 3); /* the next track's number */
+    zero(b, 24), u32(b, has_audio ? 4u : 3u);   /* the next track's number */
     end(b, mvhd);
     trak(b, r, 0, whole);
     trak(b, r, 1, whole);
+    if (has_audio) trak_audio(b, r, whole);
 
     if (!whole) {
         const size_t mvex = box(b, "mvex");
-        for (uint32_t id = 1; id <= 2u; id++) {
+        const uint32_t ntracks = has_audio ? 3u : 2u;
+        for (uint32_t id = 1; id <= ntracks; id++) {
             const size_t trex = full(b, "trex", 0, 0);
-            u32(b, id), u32(b, 1), u32(b, 0), u32(b, 0), u32(b, 0);
+            u32(b, id), u32(b, 1), u32(b, id == 3u ? 1u : 0u), u32(b, id == 3u ? 2u : 0u), u32(b, 0);
             end(b, trex);
         }
         end(b, mvex);
@@ -573,9 +685,247 @@ static void meta_header(fpvos_srec *r)
     const int n = snprintf(h, sizeof h,
                            "{\"format\":\"fpvos.recording\",\"version\":1,\"source\":\"camera\",\"hud_in_picture\":false,"
                            "\"started\":%s,\"clock_valid\":%s,\"receiver\":{\"board\":\"" BOARD "\"},"
-                           "\"tracks\":{\"video\":1,\"gpmf\":null,\"overlay\":null,\"meta\":2}}",
-                           started, valid ? "true" : "false");
+                           "\"tracks\":{\"video\":1,\"gpmf\":null,\"overlay\":null,\"meta\":2%s}}",
+                           started, valid ? "true" : "false", r->audio_session ? ",\"audio\":3" : "");
     meta_put(r, 0, h, (size_t)n);
+}
+
+/* ---- audio (track 3: fmt 3 G.726LE -> 8 kHz mono 16-bit LE PCM) ---- */
+
+static void audio_reset_session(fpvos_srec *r)
+{
+    fpvos_g726_reset(&r->g726);
+    r->audio_aligned = r->audio_have_pts0 = r->audio_have_vid0 = r->audio_offset_known = 0;
+    r->audio_pts0_ms = r->audio_offset_ms = 0;
+    r->audio_next_pts_us = -1;
+    r->audio_vid0_us = 0u;
+    r->n_apre = 0u;
+    memset(r->audio_port_pkts, 0, sizeof r->audio_port_pkts);
+    r->audio_fmt3 = r->audio_fmt_other = r->audio_gap_ms = 0u;
+}
+
+static void audio_push_pcm(fpvos_srec *r, const int16_t *pcm, size_t n)
+{
+    if (!n || r->afrag.bad) return;
+    for (size_t i = 0u; i < n; i++) {
+        const uint16_t v = (uint16_t)pcm[i];
+        const uint8_t le[2] = { (uint8_t)(v & 0xffu), (uint8_t)(v >> 8) };
+        put(&r->afrag, le, 2u);
+    }
+    if (!r->afrag.bad) r->n_asamples += n;
+}
+
+static void audio_push_silence(fpvos_srec *r, size_t samples)
+{
+    if (!samples || r->afrag.bad) return;
+    zero(&r->afrag, samples * 2u);
+    if (!r->afrag.bad) r->n_asamples += samples;
+}
+
+static void audio_pre_push(fpvos_srec *r, const int16_t *pcm, size_t n)
+{
+    if (!n) return;
+    if (r->n_apre + n > r->cap_apre) {
+        size_t cap = r->cap_apre ? r->cap_apre : 4096u;
+        while (cap < r->n_apre + n) cap *= 2u;
+        int16_t *q = realloc(r->apre, cap * sizeof *q);
+        if (!q) return;
+        r->apre = q, r->cap_apre = cap;
+    }
+    if (pcm) memcpy(r->apre + r->n_apre, pcm, n * sizeof *pcm);
+    else memset(r->apre + r->n_apre, 0, n * sizeof *pcm);
+    r->n_apre += n;
+    if (r->n_apre > AUDIO_PRE_MAX) {
+        const size_t drop = r->n_apre - AUDIO_PRE_MAX;
+        memmove(r->apre, r->apre + drop, AUDIO_PRE_MAX * sizeof *r->apre);
+        r->n_apre = AUDIO_PRE_MAX;
+    }
+}
+
+static void audio_align(fpvos_srec *r, int64_t elapsed_ms)
+{
+    if (r->fd < 0 || r->audio_aligned || !r->audio_have_pts0 || !r->audio_have_vid0) return;
+    r->audio_aligned = 1;
+    const int64_t offset = r->audio_pts0_ms - (int64_t)(r->audio_vid0_us / 1000u);
+    r->audio_offset_ms = offset;
+    r->audio_offset_known = 1;
+    if (offset > 2000 || offset < -2000) {
+        const int64_t pad = elapsed_ms > 2000 ? 2000 : elapsed_ms < 0 ? 0 : elapsed_ms;
+        printf("join: record: audio pts offset %lld ms implausible - aligning to arrival (%lld ms)\n",
+               (long long)offset, (long long)pad);
+        audio_push_silence(r, (size_t)pad * 8u);
+    } else if (offset > 0) {
+        printf("join: record: audio starts %lld ms after video - silence padded\n", (long long)offset);
+        audio_push_silence(r, (size_t)offset * 8u);
+    } else if (offset < 0) {
+        printf("join: record: audio starts %lld ms before video - head trimmed\n", (long long)-offset);
+        const size_t want_drop = (size_t)(-offset) * 8u;
+        const size_t drop = want_drop < r->n_apre ? want_drop : r->n_apre;
+        if (drop < r->n_apre) memmove(r->apre, r->apre + drop, (r->n_apre - drop) * sizeof *r->apre);
+        r->n_apre -= drop;
+    } else {
+        printf("join: record: audio aligned with video (offset 0 ms)\n");
+    }
+    audio_push_pcm(r, r->apre, r->n_apre);
+    r->n_apre = 0u;
+}
+
+static void screen_push_pcm(fpvos_srec *r, const int16_t *pcm, size_t n)
+{
+    if (!n || r->screen_pcm.bad || r->screen_pcm.len + n * 2u > SCREEN_PCM_MAX) return;
+    for (size_t i = 0u; i < n; i++) {
+        const uint16_t v = (uint16_t)pcm[i];
+        const uint8_t le[2] = { (uint8_t)(v & 0xffu), (uint8_t)(v >> 8) };
+        put(&r->screen_pcm, le, 2u);
+    }
+}
+
+static void screen_push_silence(fpvos_srec *r, size_t samples)
+{
+    if (!samples || r->screen_pcm.bad || r->screen_pcm.len + samples * 2u > SCREEN_PCM_MAX) return;
+    zero(&r->screen_pcm, samples * 2u);
+}
+
+static void audio_packet(fpvos_srec *r, const au *a)
+{
+    if (!r->audio_session && !r->screen_active) return;
+    const int port = (a->key >> 16) & 0xff;
+    const int seq = (a->key >> 8) & 0x3f;
+    const int fmt = a->key & 0xff;
+    const uint32_t pts_ms = (uint32_t)a->time_us;
+    if (port >= 0 && port < 4) r->audio_port_pkts[port]++;
+    if (fmt != 3) {
+        if (++r->audio_fmt_other == 1u || r->audio_fmt_other % 100u == 0u)
+            printf("join: record: audio fmt=%d not fmt3 G.726, dropped (count %llu)\n",
+                   fmt, (unsigned long long)r->audio_fmt_other);
+        return;
+    }
+    r->audio_fmt3++;
+    int16_t pcm[512];
+    const size_t pay_len = a->len <= 192u ? a->len : 192u;
+    const size_t samples = fpvos_g726_decode(&r->g726, a->data, pay_len, pcm);
+    const int64_t pts_us = (int64_t)pts_ms * 1000;
+
+    if (r->screen_active) {
+        if (!r->screen_got_audio) {
+            r->screen_got_audio = 1;
+            const uint64_t lead_ms = a->mono_us > r->screen_t0_us ? (a->mono_us - r->screen_t0_us) / 1000u : 0u;
+            const size_t pad_ms = lead_ms > 2000u ? 2000u : (size_t)lead_ms;
+            printf("join: record: first screen audio packet port%d fmt=3 seq=%d pts_ms=%u lead=%zu ms\n",
+                   port, seq, pts_ms, pad_ms);
+            screen_push_silence(r, pad_ms * 8u);
+        } else if (r->audio_next_pts_us >= 0) {
+            const int64_t delta = pts_us - r->audio_next_pts_us;
+            if (delta > 20000) {
+                const int64_t pad = delta / 1000 > 1000 ? 1000 : delta / 1000;
+                r->audio_gap_ms += (uint64_t)pad;
+                screen_push_silence(r, (size_t)pad * 8u);
+            }
+        }
+        r->audio_next_pts_us = pts_us + (int64_t)samples * 125;
+        screen_push_pcm(r, pcm, samples);
+        return;
+    }
+
+    if (!r->audio_have_pts0) {
+        r->audio_have_pts0 = 1;
+        r->audio_pts0_ms = (int64_t)pts_ms;
+        printf("join: record: first audio packet port%d fmt=3 seq=%d pts_ms=%u payload=%zu\n",
+               port, seq, pts_ms, a->len);
+    }
+    if (r->audio_next_pts_us >= 0) {
+        const int64_t delta = pts_us - r->audio_next_pts_us;
+        if (delta > 20000) {
+            const int64_t pad = delta / 1000 > 1000 ? 1000 : delta / 1000;
+            r->audio_gap_ms += (uint64_t)pad;
+            if (r->audio_aligned) audio_push_silence(r, (size_t)pad * 8u);
+            else audio_pre_push(r, NULL, (size_t)pad * 8u);
+            printf("join: record: audio gap %lld ms padded with silence\n", (long long)pad);
+        } else if (delta < -1000000) {
+            printf("join: record: audio pts jumped back %lld ms - resync\n", (long long)(-delta / 1000));
+        }
+    }
+    r->audio_next_pts_us = pts_us + (int64_t)samples * 125;
+    if (r->audio_aligned) {
+        audio_push_pcm(r, pcm, samples);
+    } else {
+        audio_pre_push(r, pcm, samples);
+        audio_align(r, (int64_t)(r->decode_time / 90u));
+    }
+}
+
+/* Newest finished DJI_*.MOV under dcim ("100MEDIA/DJI_0068.MOV"), or "". */
+static void screen_newest_mov(const char *dcim, char out[64])
+{
+    out[0] = 0;
+    DIR *top = opendir(dcim);
+    if (!top) return;
+    for (struct dirent *d; (d = readdir(top)) != NULL;) {
+        if (d->d_name[0] == '.' || strlen(d->d_name) >= 24u) continue;
+        char dpath[300];
+        snprintf(dpath, sizeof dpath, "%.200s/%.80s", dcim, d->d_name);
+        DIR *sub = opendir(dpath);
+        if (!sub) continue;
+        for (struct dirent *e; (e = readdir(sub)) != NULL;) {
+            const size_t l = strlen(e->d_name);
+            if (l < 9u || l >= 40u || strncmp(e->d_name, "DJI_", 4u) != 0 || strcmp(e->d_name + l - 4u, ".MOV") != 0)
+                continue;
+            char rel[64];
+            snprintf(rel, sizeof rel, "%.23s/%.39s", d->d_name, e->d_name);
+            if (out[0] && strcmp(rel, out) <= 0) continue;
+            char fullp[384];
+            snprintf(fullp, sizeof fullp, "%s/%s", dcim, rel);
+            const int fd = open(fullp, O_RDONLY | O_CLOEXEC);
+            if (fd >= 0) {
+                if (fpvos_mov_has_moov_at_end(fd, NULL, NULL, NULL)) memcpy(out, rel, sizeof rel);
+                (void)close(fd);
+            }
+        }
+        closedir(sub);
+    }
+    closedir(top);
+}
+
+static void screen_mux_poll(fpvos_srec *r, uint64_t now)
+{
+    if (!r->screen_pending || r->screen_active || __atomic_load_n(&r->on, __ATOMIC_ACQUIRE)) return;
+    char found[64];
+    screen_newest_mov(TG_RECORD_DCIM, found);
+    if (found[0] && strcmp(found, r->screen_after) > 0) {
+        char path[384];
+        snprintf(path, sizeof path, "%s/%s", TG_RECORD_DCIM, found);
+        struct stat st;
+        if (stat(path, &st) == 0 && st.st_size > 0) {
+            if (strcmp(found, r->screen_cand) != 0 || (uint64_t)st.st_size != r->screen_cand_size) {
+                snprintf(r->screen_cand, sizeof r->screen_cand, "%s", found);
+                r->screen_cand_size = (uint64_t)st.st_size;
+                r->screen_cand_since = now;
+                return;
+            }
+            if (now - r->screen_cand_since >= SCREEN_STABLE_US) {
+                const int fd = open(path, O_RDWR | O_CLOEXEC);
+                const uint64_t nsamp = r->screen_pcm.len / 2u;
+                const int rc = fd < 0 ? -10 : fpvos_mov_add_audio(fd, r->screen_pcm.p, nsamp, AUDIO_RATE);
+                if (fd >= 0) (void)close(fd);
+                if (rc == 0)
+                    printf("join: record: muxed %u.%u s audio into %s\n",
+                           (unsigned)(nsamp / AUDIO_RATE), (unsigned)((nsamp % AUDIO_RATE) * 10u / AUDIO_RATE), path);
+                else
+                    printf("join: record: failed to mux audio into %s (rc=%d)\n", path, rc);
+                r->screen_pending = 0;
+                r->screen_pcm.len = 0;
+                r->screen_cand[0] = 0;
+            }
+            return;
+        }
+    }
+    if (now - r->screen_stop_us >= SCREEN_WAIT_US) {
+        printf("join: record: screen audio: no finished .MOV found after %s\n",
+               r->screen_after[0] ? r->screen_after : "none");
+        r->screen_pending = 0;
+        r->screen_pcm.len = 0;
+        r->screen_cand[0] = 0;
+    }
 }
 
 /* ---- the file ---- */
@@ -654,6 +1004,9 @@ static int file_open(fpvos_srec *r)
     r->fragments = 0;
     r->mfrag.len = 0, r->mfrag.bad = 0, r->msp.len = 0, r->msp.bad = 0;
     r->n_meta = 0, r->n_mchunks = 0, r->meta_first = 0;
+    r->afrag.len = 0, r->afrag.bad = 0;
+    r->n_asamples = 0, r->audio_first = 0, r->n_achunks = 0;
+    r->audio_have_vid0 = 0, r->audio_vid0_us = 0;
     r->pic_ticks = 0, r->pic_mono = 0, r->last_emit = 0;
     r->sent[0] = 0, r->sent_mode[0] = 0;
     r->pending = r->values[0] != 0, r->first_change = 0;
@@ -703,12 +1056,15 @@ static size_t traf_start(buf *b, uint32_t id, uint64_t time, uint32_t flags, siz
     return offset;
 }
 
-/* What is held goes to the card as one fragment: the video's data, then the telemetry's */
+/* What is held goes to the card as one fragment: the video's data, then the telemetry's, then the audio's */
 static int fragment(fpvos_srec *r)
 {
     const size_t n = r->n_samples - r->frag_first, nm = r->n_meta - r->meta_first;
-    if (!n && !nm) return 0;
-    if (chunk_room(&r->chunks, r->n_chunks, &r->cap_chunks) != 0 || chunk_room(&r->mchunks, r->n_mchunks, &r->cap_mchunks) != 0)
+    const size_t na = (size_t)(r->n_asamples - r->audio_first);
+    if (!n && !nm && !na) return 0;
+    if (chunk_room(&r->chunks, r->n_chunks, &r->cap_chunks) != 0 ||
+        chunk_room(&r->mchunks, r->n_mchunks, &r->cap_mchunks) != 0 ||
+        chunk_room(&r->achunks, r->n_achunks, &r->cap_achunks) != 0)
         return -1;
 
     buf b = { 0 };
@@ -716,7 +1072,7 @@ static int fragment(fpvos_srec *r)
     const size_t mfhd = full(&b, "mfhd", 0, 0);
     u32(&b, ++r->fragments);
     end(&b, mfhd);
-    size_t traf, trun, offset = 0, moffset = 0;
+    size_t traf, trun, offset = 0, moffset = 0, aoffset = 0;
     if (n) {
         uint64_t time = r->decode_time;
         for (size_t i = r->frag_first; i < r->n_samples; i++) time -= r->samples[i].dur;
@@ -733,25 +1089,45 @@ static int fragment(fpvos_srec *r)
         end(&b, trun);
         end(&b, traf);
     }
+    if (na) {
+        traf = box(&b, "traf");
+        const size_t tfhd = full(&b, "tfhd", 0, 0x020018); /* base-is-moof, default duration=1, default size=2 */
+        u32(&b, 3u), u32(&b, 1u), u32(&b, 2u);
+        end(&b, tfhd);
+        const size_t tfdt = full(&b, "tfdt", 1, 0);
+        u64(&b, r->audio_first);
+        end(&b, tfdt);
+        trun = full(&b, "trun", 0, 0x000001);              /* data-offset only */
+        u32(&b, (uint32_t)na);
+        aoffset = b.len;
+        u32(&b, 0);
+        end(&b, trun);
+        end(&b, traf);
+    }
     end(&b, moof);
     const size_t first = b.len - moof + 8u;
     if (n) set32(&b, offset, (uint32_t)first);
     if (nm) set32(&b, moffset, (uint32_t)(first + r->frag.len));
-    u32(&b, (uint32_t)(r->frag.len + r->mfrag.len + 8u));
+    if (na) set32(&b, aoffset, (uint32_t)(first + r->frag.len + r->mfrag.len));
+    u32(&b, (uint32_t)(r->frag.len + r->mfrag.len + r->afrag.len + 8u));
     put(&b, "mdat", 4);
 
     const uint64_t data = r->pos + b.len;
-    const int bad = b.bad || r->frag.bad || r->mfrag.bad || write_all(r, b.p, b.len) != 0 ||
-                    write_all(r, r->frag.p, r->frag.len) != 0 || write_all(r, r->mfrag.p, r->mfrag.len) != 0;
+    const int bad = b.bad || r->frag.bad || r->mfrag.bad || r->afrag.bad || write_all(r, b.p, b.len) != 0 ||
+                    write_all(r, r->frag.p, r->frag.len) != 0 || write_all(r, r->mfrag.p, r->mfrag.len) != 0 ||
+                    write_all(r, r->afrag.p, r->afrag.len) != 0;
     free(b.p);
     if (bad) return -1;
     (void)fdatasync(r->fd);
     if (n) r->chunks[r->n_chunks++] = (chunk){ data, (uint32_t)n };
     if (nm) r->mchunks[r->n_mchunks++] = (chunk){ data + r->frag.len, (uint32_t)nm };
+    if (na) r->achunks[r->n_achunks++] = (chunk){ data + r->frag.len + r->mfrag.len, (uint32_t)na };
     r->frag_first = r->n_samples;
     r->meta_first = r->n_meta;
+    r->audio_first = r->n_asamples;
     r->frag.len = 0;
     r->mfrag.len = 0;
+    r->afrag.len = 0;
     r->frag_ticks = 0;
     return 0;
 }
@@ -760,6 +1136,11 @@ static int fragment(fpvos_srec *r)
 static void file_close(fpvos_srec *r)
 {
     if (r->fd < 0) return;
+    if (r->audio_session && !r->audio_aligned && r->audio_have_pts0 && r->n_apre) {
+        audio_push_pcm(r, r->apre, r->n_apre);
+        r->n_apre = 0u;
+        r->audio_aligned = 1;
+    }
     if (r->decode_time) meta_take(r, UINT64_MAX, r->decode_time - 1u);
     if (fragment(r) == 0 && r->n_chunks) {
         buf b = { 0 };
@@ -776,9 +1157,15 @@ static void file_close(fpvos_srec *r)
     }
     (void)close(r->fd);
     r->fd = -1;
-    printf("join: record: closed %s, %zu pictures, %u.%u s\n", r->name, r->n_samples,
-           (unsigned)(r->decode_time / TIMESCALE), (unsigned)(r->decode_time % TIMESCALE / (TIMESCALE / 10u)));
+    printf("join: record: closed %s, %zu pictures, %u.%u s%s\n", r->name, r->n_samples,
+           (unsigned)(r->decode_time / TIMESCALE), (unsigned)(r->decode_time % TIMESCALE / (TIMESCALE / 10u)),
+           r->n_asamples ? " (with audio)" : "");
     if (!r->n_chunks) (void)unlink(r->name); /* not one picture in it */
+    if (r->audio_session) {
+        r->audio_aligned = r->audio_have_pts0 = r->audio_have_vid0 = 0;
+        r->audio_next_pts_us = -1;
+        r->n_apre = 0u;
+    }
 }
 
 /* The picture's NAL units with lengths, without the parameter sets, which are in the index */
@@ -821,6 +1208,11 @@ static int picture(fpvos_srec *r, const au *a)
         if (file_open(r) != 0) return -1;
     }
     if (r->fd < 0) return 0;
+    if (r->audio_session && !r->audio_have_vid0) {
+        r->audio_have_vid0 = 1;
+        r->audio_vid0_us = a->time_us;
+        audio_align(r, 0);
+    }
     last_lasted(r, ticks);
     if (r->frag_ticks >= FRAG_TICKS || r->frag.len >= FRAG_BYTES) {
         if (fragment(r) != 0 || !room(r)) return -1;
@@ -848,6 +1240,7 @@ static int item(fpvos_srec *r, const au *a)
 {
     if (a->kind == MSP) msp_add(r, (unsigned)a->key, a->data, a->len, a->mono_us);
     else if (a->kind == READINGS) readings_changed(r, a->data, a->mono_us);
+    else if (a->kind == AUDIO) audio_packet(r, a);
     else return picture(r, a);
     return 0;
 }
@@ -861,6 +1254,7 @@ static au *take(fpvos_srec *r)
         r->head = a->next;
         if (!r->head) r->tail = NULL;
         r->queued -= a->len;
+        if (a->kind == AUDIO && r->audio_queued) r->audio_queued--;
     }
     return a;
 }
@@ -872,6 +1266,8 @@ static void refuse(fpvos_srec *r, const char *why)
     __atomic_store_n(&r->failure, strstr(why, "full") ? "CARD FULL" : "CARD ERROR", __ATOMIC_RELEASE);
     (void)unlink(r->request);
     __atomic_store_n(&r->on, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&r->audio_on, 0, __ATOMIC_RELEASE);
+    r->audio_session = 0;
     file_close(r);
 }
 
@@ -903,9 +1299,16 @@ static void *writer(void *arg)
             if (want && !on) {
                 if (!card_there(r->mount)) refuse(r, "no SD card");
                 else if (make_dirs(r->dir), !room(r)) refuse(r, "the SD card is full");
-                else got = now, __atomic_store_n(&r->on, 1, __ATOMIC_RELEASE);
+                else {
+                    got = now;
+                    r->audio_session = __atomic_load_n(&r->audio_want, __ATOMIC_ACQUIRE);
+                    audio_reset_session(r);
+                    __atomic_store_n(&r->audio_on, r->audio_session, __ATOMIC_RELEASE);
+                    __atomic_store_n(&r->on, 1, __ATOMIC_RELEASE);
+                }
             } else if (!want && on) {
                 __atomic_store_n(&r->on, 0, __ATOMIC_RELEASE);
+                __atomic_store_n(&r->audio_on, 0, __ATOMIC_RELEASE);
                 for (;;) { /* what came before the stop */
                     if (a) { (void)item(r, a); free(a); }
                     pthread_mutex_lock(&r->mu);
@@ -914,11 +1317,57 @@ static void *writer(void *arg)
                     if (!a) break;
                 }
                 file_close(r);
+                if (r->audio_session) {
+                    printf("join: record: audio port2=%llu port3=%llu fmt3=%llu other=%llu gap_ms=%llu\n",
+                           (unsigned long long)r->audio_port_pkts[2], (unsigned long long)r->audio_port_pkts[3],
+                           (unsigned long long)r->audio_fmt3, (unsigned long long)r->audio_fmt_other,
+                           (unsigned long long)r->audio_gap_ms);
+                    r->audio_session = 0;
+                }
             }
+            /* SCREEN mode (.MOV) audio capture lifecycle */
+            const int swant = __atomic_load_n(&r->screen_want, __ATOMIC_ACQUIRE);
+            if (swant && !r->screen_active && !__atomic_load_n(&r->on, __ATOMIC_ACQUIRE) &&
+                __atomic_load_n(&r->audio_want, __ATOMIC_ACQUIRE)) {
+                r->screen_pending = 0;
+                screen_newest_mov(TG_RECORD_DCIM, r->screen_after);
+                audio_reset_session(r);
+                r->screen_pcm.len = 0; r->screen_pcm.bad = 0;
+                r->screen_got_audio = 0;
+                r->screen_t0_us = now;
+                r->screen_active = 1;
+                __atomic_store_n(&r->audio_on, 1, __ATOMIC_RELEASE);
+                printf("join: record: screen audio capture started (after %s)\n",
+                       r->screen_after[0] ? r->screen_after : "none");
+            } else if (!swant && r->screen_active) {
+                r->screen_active = 0;
+                if (!__atomic_load_n(&r->on, __ATOMIC_ACQUIRE))
+                    __atomic_store_n(&r->audio_on, 0, __ATOMIC_RELEASE);
+                for (;;) {
+                    if (a) { if (a->kind == AUDIO) audio_packet(r, a); free(a); }
+                    pthread_mutex_lock(&r->mu);
+                    a = take(r);
+                    pthread_mutex_unlock(&r->mu);
+                    if (!a) break;
+                }
+                if (r->screen_pcm.len >= 2u && !r->screen_pcm.bad) {
+                    const uint64_t ns = r->screen_pcm.len / 2u;
+                    r->screen_pending = 1;
+                    r->screen_stop_us = now;
+                    r->screen_cand[0] = 0;
+                    printf("join: record: screen audio captured %u.%u s (port2=%llu port3=%llu), waiting for .MOV\n",
+                           (unsigned)(ns / AUDIO_RATE), (unsigned)((ns % AUDIO_RATE) * 10u / AUDIO_RATE),
+                           (unsigned long long)r->audio_port_pkts[2], (unsigned long long)r->audio_port_pkts[3]);
+                } else {
+                    printf("join: record: screen audio stopped (no audio packets received)\n");
+                }
+            }
+            screen_mux_poll(r, now);
         }
         if (a) {
             if (a->kind == PICTURE) got = now;
-            if (__atomic_load_n(&r->on, __ATOMIC_ACQUIRE) && item(r, a) != 0)
+            if (a->kind == AUDIO && r->screen_active) audio_packet(r, a);
+            else if (__atomic_load_n(&r->on, __ATOMIC_ACQUIRE) && item(r, a) != 0)
                 refuse(r, "cannot write to the SD card");
             free(a);
         } else if (quit) {
@@ -955,11 +1404,13 @@ fpvos_srec *fpvos_srec_new(const char *request, const char *dir, const char *mou
 
 static void queue(fpvos_srec *r, int kind, const void *data, size_t len, int keyframe, uint64_t time_us)
 {
-    if (!r || !__atomic_load_n(&r->on, __ATOMIC_ACQUIRE)) return;
+    if (!r) return;
+    if (kind == AUDIO ? !__atomic_load_n(&r->audio_on, __ATOMIC_ACQUIRE) : !__atomic_load_n(&r->on, __ATOMIC_ACQUIRE)) return;
     au *a = malloc(sizeof *a + len);
     pthread_mutex_lock(&r->mu);
-    if (!a || r->queued + len > QUEUE_BYTES) {
+    if (!a || r->queued + len > QUEUE_BYTES || (kind == AUDIO && r->audio_queued >= AUDIO_Q_MAX)) {
         if (kind == PICTURE) r->dropped++;
+        if (kind == AUDIO) r->audio_dropped++;
         free(a);
     } else {
         a->next = NULL;
@@ -973,6 +1424,7 @@ static void queue(fpvos_srec *r, int kind, const void *data, size_t len, int key
         else r->head = a;
         r->tail = a;
         r->queued += len;
+        if (kind == AUDIO) r->audio_queued++;
         pthread_cond_signal(&r->cv);
     }
     pthread_mutex_unlock(&r->mu);
@@ -992,6 +1444,30 @@ void fpvos_srec_readings(fpvos_srec *r, const fpvos_ui_hud_data *d, const fpvos_
 {
     const readings now = { *d, *more };
     queue(r, READINGS, &now, sizeof now, 0, 0);
+}
+
+void fpvos_srec_set_audio(fpvos_srec *r, int on)
+{
+    if (!r) return;
+    __atomic_store_n(&r->audio_want, on ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+void fpvos_srec_audio(fpvos_srec *r, const uint8_t *data, size_t len, int port)
+{
+    if (!r || !data || len < 8u || data[1] != 0x10u) return;
+    if (!__atomic_load_n(&r->audio_on, __ATOMIC_ACQUIRE)) return;
+    const uint32_t pts_ms = (uint32_t)data[4] | ((uint32_t)data[5] << 8)
+                          | ((uint32_t)data[6] << 16) | ((uint32_t)data[7] << 24);
+    const int tag = ((port & 0xff) << 16) | ((int)(data[3] & 0x3fu) << 8) | (int)data[2];
+    queue(r, AUDIO, data + 8u, len - 8u, tag, pts_ms);
+}
+
+int fpvos_srec_wants_audio(fpvos_srec *r) { return r && __atomic_load_n(&r->audio_on, __ATOMIC_ACQUIRE); }
+
+void fpvos_srec_screen_rec(fpvos_srec *r, int on)
+{
+    if (!r) return;
+    __atomic_store_n(&r->screen_want, on ? 1 : 0, __ATOMIC_RELEASE);
 }
 
 int fpvos_srec_wants_key(fpvos_srec *r) { return r && __atomic_load_n(&r->waiting, __ATOMIC_ACQUIRE); }
@@ -1018,5 +1494,9 @@ void fpvos_srec_free(fpvos_srec *r)
     free(r->msp.p);
     free(r->meta);
     free(r->mchunks);
+    free(r->apre);
+    free(r->afrag.p);
+    free(r->achunks);
+    free(r->screen_pcm.p);
     free(r);
 }

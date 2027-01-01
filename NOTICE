@@ -25,6 +25,11 @@ the session follow tinkerglass-org/tinkerglass-mod-analog (MacieGx, yi5, LAP87
 and contributors) and earlynerd/tinkerglass-mod-open-ofdm (both
 AGPL-3.0-or-later).
 
+Some fixes are from open-avatar, which is based on this mod (Copyright (c) 2026 the open-avatar contributors,
+AGPL-3.0-or-later): the wait in rxdfe_fire_start_seq(), the order of sending and receiving in the USB stream
+(service/s2_loader.c), the panel left at another rate (service/panel_out.c), the wait for the video plane
+(service/video_out.c) and the OSD's queue (preload/osd_feed.c, preload/osd_queue.h).
+
 Code and pictures from fpvOS
 ----------------------------
 

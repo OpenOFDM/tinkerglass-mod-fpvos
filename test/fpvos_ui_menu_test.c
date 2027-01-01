@@ -155,6 +155,7 @@ static void test_rows(void) {
         }
     }
     assert(find(FPVOS_TAB_DVR, "Record on Arm")->editable && !strcmp(find(FPVOS_TAB_DVR, "Record on Arm")->value, "OFF"));
+    assert(find(FPVOS_TAB_DVR, "Audio Record")->editable && !strcmp(find(FPVOS_TAB_DVR, "Audio Record")->value, "ON"));
     assert(find(FPVOS_TAB_DVR, "Gallery")->disabled && find(FPVOS_TAB_SYSTEM, "Country")->disabled);
 }
 
@@ -163,7 +164,7 @@ static void test_choice_lists(void) {
     start();
     fpvos_ui_menu_choices c;
     static const int off_on[] = { FPVOS_ROW_DEBUG, FPVOS_ROW_ALERT_GOGGLES, FPVOS_ROW_ALERT_KEY, FPVOS_ROW_ALERT_PAIR,
-                                  FPVOS_ROW_ALERT_START, FPVOS_ROW_REC_ARM, FPVOS_ROW_CROSSHAIR };
+                                  FPVOS_ROW_ALERT_START, FPVOS_ROW_REC_ARM, FPVOS_ROW_AUDIO_REC, FPVOS_ROW_CROSSHAIR };
     for (unsigned i = 0; i < sizeof off_on / sizeof off_on[0]; i++) {
         fpvos_ui_menu_list(&m, &w, off_on[i], &c);
         assert(c.n == 2 && !strcmp(c.label[0], "OFF") && !strcmp(c.label[1], "ON"));

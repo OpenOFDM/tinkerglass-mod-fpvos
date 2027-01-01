@@ -10,6 +10,13 @@
 #include "s2_cm7.h"
 #include "../../../include/fpvos_l1c_lite.h"
 
+#ifndef S2_PHYS_PTR
+#define S2_PHYS_PTR(T, addr)        ((T *)(uintptr_t)(addr))
+#endif
+#ifndef S2_L1C_LOCAL_TO_GLOBAL
+#define S2_L1C_LOCAL_TO_GLOBAL(ptr) ((uint32_t)(uintptr_t)(ptr) + 0x51200000u)
+#endif
+
 #define RXDFE_GLOB_BASE   0x52040000u
 #define RXDFE_LANE0_BASE  0x52041000u
 #define RXDFE_LANE_STRIDE 0x00001000u
@@ -191,8 +198,8 @@ static void rxdfe_init_lane(unsigned lane, const struct fpvos_l1c_rxdfe_cfg *rc,
     uint32_t base = rxdfe_lane_base(lane);
     for (uint32_t off = 0x800u; off < 0xa00u; off += 4u) S2_REG32(base + off) = 0u;
 
-    uint32_t desc_global = (uint32_t)(uintptr_t)g_rx_desc_ring[lane] + DTCM_TO_GLOBAL;
-    uint32_t stat_global = (uint32_t)(uintptr_t)g_rx_stat_ring[lane] + DTCM_TO_GLOBAL;
+    uint32_t desc_global = S2_L1C_LOCAL_TO_GLOBAL(g_rx_desc_ring[lane]);
+    uint32_t stat_global = S2_L1C_LOCAL_TO_GLOBAL(g_rx_stat_ring[lane]);
 
     S2_REG32(base + 0xa4u) = desc_global;
     S2_REG32(base + 0xa8u) = RXDFE_DESC_SLOTS;
@@ -307,6 +314,7 @@ static void rxdfe_arm_dump_dma(uint32_t ring_base, uint32_t ring_len)
     g_rx_fiq_rd_blk = 0u;
 }
 
+#define RXDFE_START_TICKS 4096u /* the list below is through */
 static void rxdfe_fire_start_seq(uint32_t ant_mask)
 {
     uint32_t m = (ant_mask & 0x0fu) << 18;
@@ -350,6 +358,11 @@ static void rxdfe_fire_start_seq(uint32_t ant_mask)
     S2_REG32(MDM_SEQ0_CTRL + 0x14u) = 0x00000010u;
     S2_REG32(MDM_SEQ0_CTRL + 0x10u) = 0x00000001u;
     cm7_dsb();
+    /* The list opens the receivers after 0xa8c ticks (22 us). Our bursts are loaded into the same sequencer, up to some 700 us
+     * ahead: one that had come due during a change of rate went over the list, and nothing was received until the next start
+     * (open-avatar: 6 of 934 starts). So the list is let to its end, 33 us; the count is for a timer that stands still. */
+    const uint32_t t0 = fpvos_sched_lin(bb_timer_read());
+    for (uint32_t w = 0u; w < 8000u && fpvos_sched_sub(fpvos_sched_lin(bb_timer_read()), t0) < RXDFE_START_TICKS; w++) cm7_nop();
 }
 
 static void rxdfe_strobe_boundary(void)
@@ -546,7 +559,7 @@ static void rxdfe_measure_power(volatile uint32_t pwr_out[4])
             uint32_t cur_idx = idx;
             uint32_t base = g_rx_ring_base + a * DOOR2_LANE_STRIDE;
             for (uint32_t k = 0u; k < 128u; k++) {
-                const volatile int16_t *p = (const volatile int16_t *)(uintptr_t)(base + cur_idx * 4u);
+                const volatile int16_t *p = S2_PHYS_PTR(const volatile int16_t, base + cur_idx * 4u);
                 s += fpvos_l1c_iq16_pwr_sample(p[0], p[1]);
                 cur_idx += step;
                 if (cur_idx >= g_rx_door2_words) cur_idx -= g_rx_door2_words;
@@ -577,7 +590,7 @@ static void rxdfe_measure_power(volatile uint32_t pwr_out[4])
     uint64_t sum[4] = { 0u, 0u, 0u, 0u };
     if (n_active > 2u) {
         for (uint32_t k = 0u; k < 128u; k++) {
-            const volatile int8_t *p = (const volatile int8_t *)(uintptr_t)(g_rx_ring_base + off);
+            const volatile int8_t *p = S2_PHYS_PTR(const volatile int8_t, g_rx_ring_base + off);
             sum[0] += fpvos_l1c_iq8_pwr_sample(p[0], p[1]);
             sum[1] += fpvos_l1c_iq8_pwr_sample(p[2], p[3]);
             sum[2] += fpvos_l1c_iq8_pwr_sample(p[4], p[5]);
@@ -591,7 +604,7 @@ static void rxdfe_measure_power(volatile uint32_t pwr_out[4])
     } else {
         uint32_t a0 = slot_to_ant[0], a1 = (n_active >= 2u) ? slot_to_ant[1] : a0;
         for (uint32_t k = 0u; k < 128u; k++) {
-            const volatile int16_t *p = (const volatile int16_t *)(uintptr_t)(g_rx_ring_base + off);
+            const volatile int16_t *p = S2_PHYS_PTR(const volatile int16_t, g_rx_ring_base + off);
             sum[a0] += fpvos_l1c_iq16_pwr_sample(p[0], p[1]);
             if (n_active >= 2u) sum[a1] += fpvos_l1c_iq16_pwr_sample(p[2], p[3]);
             off += stride;
@@ -636,13 +649,13 @@ static void rxdfe_publish_fiq1(volatile uint32_t *l1c_shm, const volatile uint32
     uint32_t next_seq = l1c_shm[8] + 1u;
     if (next_seq == 0u) next_seq = 1u;
     uint32_t slot_base = FIQ_RING_BASE + ((next_seq - 1u) & (FIQ_RING_SLOTS - 1u)) * FIQ_SLOT_BYTES;
-    volatile uint32_t *hdr = (volatile uint32_t *)(uintptr_t)slot_base;
+    volatile uint32_t *hdr = S2_PHYS_PTR(volatile uint32_t, slot_base);
     uint32_t bb28 = bb_timer_read();
 
     hdr[0] = 0u;
     cm7_dsb();
-    const volatile uint32_t *sp = (const volatile uint32_t *)(uintptr_t)src;
-    volatile uint32_t *dp = (volatile uint32_t *)(uintptr_t)(slot_base + FIQ_HDR_BYTES);
+    const volatile uint32_t *sp = S2_PHYS_PTR(const volatile uint32_t, src);
+    volatile uint32_t *dp = S2_PHYS_PTR(volatile uint32_t, slot_base + FIQ_HDR_BYTES);
     for (uint32_t i = 0u; i < FIQ_PAYLOAD_BYTES / 4u; i++) dp[i] = sp[i * 2u];
 
     hdr[1]  = FIQ_MAGIC_WORD;
@@ -714,7 +727,7 @@ static int rxdfe_measure_dc(uint32_t ant_mask, int32_t mean_i[4], int32_t mean_q
             uint32_t cur_idx = idx;
             uint32_t base = g_rx_ring_base + a * DOOR2_LANE_STRIDE;
             for (uint32_t k = 0u; k < n_samps; k++) {
-                const volatile int16_t *p = (const volatile int16_t *)(uintptr_t)(base + cur_idx * 4u);
+                const volatile int16_t *p = S2_PHYS_PTR(const volatile int16_t, base + cur_idx * 4u);
                 si += p[0]; sq += p[1];
                 if (++cur_idx >= g_rx_door2_words) cur_idx = 0u;
             }
@@ -754,7 +767,7 @@ static int rxdfe_measure_dc(uint32_t ant_mask, int32_t mean_i[4], int32_t mean_q
     int32_t si[4] = { 0, 0, 0, 0 }, sq[4] = { 0, 0, 0, 0 };
     if (n_active > 2u) {
         for (uint32_t k = 0u; k < n_samps; k++) {
-            const volatile int8_t *p = (const volatile int8_t *)(uintptr_t)(g_rx_ring_base + off);
+            const volatile int8_t *p = S2_PHYS_PTR(const volatile int8_t, g_rx_ring_base + off);
             si[0] += p[0]; sq[0] += p[1];
             si[1] += p[2]; sq[1] += p[3];
             si[2] += p[4]; sq[2] += p[5];
@@ -766,7 +779,7 @@ static int rxdfe_measure_dc(uint32_t ant_mask, int32_t mean_i[4], int32_t mean_q
     } else {
         uint32_t a0 = slot_to_ant[0], a1 = (n_active >= 2u) ? slot_to_ant[1] : a0;
         for (uint32_t k = 0u; k < n_samps; k++) {
-            const volatile int16_t *p = (const volatile int16_t *)(uintptr_t)(g_rx_ring_base + off);
+            const volatile int16_t *p = S2_PHYS_PTR(const volatile int16_t, g_rx_ring_base + off);
             si[a0] += p[0]; sq[a0] += p[1];
             if (n_active >= 2u) { si[a1] += p[2]; sq[a1] += p[3]; }
             off += 8u;
@@ -798,21 +811,26 @@ static void rxdfe_stop(void)
     S2_REG32(MDM_SEQ0_CTRL + 0x14u) = 0u;
     S2_REG32(MDM_SEQ0_CTRL + 0x18u) = 0u;
     S2_REG32(MDM_SEQ0_CTRL + 0x1cu) = 0u;
-    S2_REG32(DUMP_DMA_BASE + 0x38u) = 1u;
-    rxdfe_door2_stop();
-    g_rx_door2_en = 0u;
+    /* The lanes first, Door 2 last: stopped while samples still come in, it can latch its error status (+0x1c = 0x08)
+     * across every re-arm after that (openofdm, fw/ant4w/hook/l1c/rxdfe.c). */
     for (unsigned lane = 0u; lane < RXDFE_NUM_LANES; lane++) {
         S2_REG32(rxdfe_lane_base(lane) + 0xa0u) = 0u;
         g_rx_submitted[lane] = 0u;
         g_rx_seq[lane] = 0u;
     }
+    S2_REG32(DUMP_DMA_BASE + 0x38u) = 1u;
     cm7_dsb();
     S2_REG32(MDM_RST_BASE + 0xf0u) = 0x1eu;
     S2_REG32(MDM_RST_BASE + 0x120u) = 3u;
     cm7_dsb();
     cm7_isb();
+    for (volatile uint32_t i = 0u; i < 256u; i++) cm7_nop();
     S2_REG32(MDM_RST_BASE + 0xf4u) = 0x1eu;
     S2_REG32(MDM_RST_BASE + 0x124u) = 3u;
     cm7_dsb();
     cm7_isb();
+    rxdfe_door2_stop();
+    S2_REG32(DOOR2_BASE + 0x18u) = 0x0fu; /* clears its status */
+    cm7_dsb();
+    g_rx_door2_en = 0u;
 }

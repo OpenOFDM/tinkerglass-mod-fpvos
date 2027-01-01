@@ -190,6 +190,7 @@ typedef struct {
     uint32_t         say_pwrs;      /* and for the air unit's power */
     int              policy_want, say_policy; /* FPVOS_POLICY() without `linked`, s_mu; the whole one it has, -1: none */
     uint32_t         rate_report;   /* FPVOS_RATE_REPORT, atomic */
+    uint32_t         rate_blk_report; /* fpvos_rate_block_report (S2_FIQ_RATE_BLK_OFF), atomic */
     /* ... and the width. `widths` has how wide it may get */
     uint32_t         say_asks;      /* so many of the packets that ask for a width have been sent */
     int              widths_want, say_widths; /* FPVOS_WIDTHS(), s_mu; the one it has, -1: none */
@@ -297,6 +298,8 @@ typedef struct {
     int              lead_holds;    /* it was asked to hold it */
     int              ar_sent;       /* last KA_CMD_AR sent (-1: none) */
     uint32_t         ar_run;        /* air unit's run ID when AR was sent */
+    int              audio_sent;    /* last AR8030_CMD_AUDIO_SEND sent (-1: none) */
+    uint32_t         audio_run;     /* air unit's run ID when audio send was set */
     int              turn;          /* the picture is to be turned: the video mode has to be sent again */
     int              armed;         /* 1: the flight controller is, as far as the air unit's power tells */
     char             vtx[96];       /* what run/fpvos/vtx says */
@@ -418,6 +421,8 @@ static void join_on_osd(const ar8030_osd_screen *s, void *ctx) {
 }
 
 static void join_on_osd_bytes(const uint8_t *data, size_t len, void *ctx) { fpvos_ui_air_bytes(((join_ctx *)ctx)->ui, data, len); }
+
+static void join_on_audio(const uint8_t *data, size_t len, int port, void *ctx) { fpvos_ui_audio(((join_ctx *)ctx)->ui, data, len, port); }
 
 /* au_mu held: drop queued pictures waiting for the decoder, keeping any picture currently being submitted. */
 static uint32_t join_flush_auq_locked(join_ctx *c, uint64_t now, int wait_key) {
@@ -1255,6 +1260,37 @@ static void join_ar(join_ctx *c, int linked) {
     printf("join: ar: telling air unit AR gates %s\n", want ? "ON" : "OFF");
 }
 
+/* DVR Audio (AR8030_CMD_AUDIO_SEND = 0x2b, payload {0, en}): ask the air unit for its microphone while recording. */
+static void join_audio(join_ctx *c, int linked) {
+    const int want = fpvos_ui_audio_wanted(c->ui) ? 1 : 0;
+    if (!linked || !c->live_tx) {
+        c->audio_sent = -1;
+        if (c->rx) fpvos_rx_set_audio_scan(c->rx, want);
+        return;
+    }
+    pthread_mutex_lock(&c->rx_mu);
+    const uint32_t run = fpvos_rx_osd(c->rx)->air.run;
+    pthread_mutex_unlock(&c->rx_mu);
+    if (want && c->rx) fpvos_rx_set_audio_scan(c->rx, 1); /* scan before sending en=1 */
+    if (!want && c->audio_sent <= 0) {
+        if (c->rx) fpvos_rx_set_audio_scan(c->rx, 0);
+        return;
+    }
+    if (want == c->audio_sent && run == c->audio_run) {
+        if (!want && c->rx) fpvos_rx_set_audio_scan(c->rx, 0);
+        return;
+    }
+    const uint8_t d[2] = { 0u, (uint8_t)want };
+    pthread_mutex_lock(&c->s_mu);
+    const int busy = c->link.set_left != 0u;
+    if (!busy) fpvos_link_ask_set(&c->link, AR8030_CMD_AUDIO_SEND, d, sizeof d);
+    pthread_mutex_unlock(&c->s_mu);
+    if (busy) return;
+    c->audio_sent = want;
+    c->audio_run = run;
+    if (!want && c->rx) fpvos_rx_set_audio_scan(c->rx, 0); /* stop scanning after en=0 */
+    printf("join: audio: send %s (cmd 0x2b)\n", want ? "ON" : "OFF");
+}
 /* "Max MCS" and "Link profile": the modem takes them up as the link runs */
 static void join_rate_setting(join_ctx *c) {
     const int mcs = fpvos_setting_max_mcs(), profile = fpvos_setting_profile();
@@ -1577,6 +1613,8 @@ static int join_fiq_cb(const uint8_t *slot, void *ctx) {
     __atomic_store_n(&c->falls, (uint8_t)(say >> 24), __ATOMIC_RELAXED);
     memcpy(&say, slot + S2_FIQ_RATE_OFF, sizeof say);
     __atomic_store_n(&c->rate_report, say, __ATOMIC_RELAXED);
+    memcpy(&say, slot + S2_FIQ_RATE_BLK_OFF, sizeof say);
+    __atomic_store_n(&c->rate_blk_report, say, __ATOMIC_RELAXED);
     memcpy(&say, slot + S2_FIQ_WIDTH_OFF, sizeof say);
     __atomic_store_n(&c->width_report, say, __ATOMIC_RELAXED);
     memcpy(&say, slot + S2_FIQ_PWR_OFF, sizeof say);
@@ -1665,6 +1703,8 @@ static int join_say_next(join_ctx *c, uint64_t now) {
     }
     if (c->say_step == SAY_NEWS && l->login && (!c->say_login || now - c->say_t0 >= JOIN_LOGIN_US)) {
         c->slot_for = -1;
+    c->ar_sent = -1;
+    c->audio_sent = -1;
         c->say_step = SAY_STOP;
     }
     if (c->say_step == SAY_NEWS) {
@@ -2448,7 +2488,10 @@ static void *join_ctl_worker(void *arg) {
         c->keys_was = keys;
         if (c->mode.width && !login) join_mode(c, k, now);
         if (c->session && c->vout) join_lead(c, !login && !unpaired);
-        if (c->session && c->ui) join_ar(c, !login && !unpaired);
+        if (c->session && c->ui) {
+            join_ar(c, !login && !unpaired);
+            join_audio(c, !login && !unpaired);
+        }
         if (login) k->video_t0 = now;
         if (!login && now - k->last_key >= JOIN_KEY_EVERY_US) {
             fpvos_rx_stats ks;
@@ -2641,8 +2684,37 @@ static void *join_ctl_worker(void *arg) {
                 snprintf(txstr + n, sizeof txstr - n, " die=%dC%s", (int16_t)(c->tx_tlm_w[2] >> 16) / 10,
                          !(c->tx_tlm_w[3] & 1u) ? " TX OFF: sensors not read" : (c->tx_tlm_w[3] & 4u) ? " TX OFF: hot" : (c->tx_tlm_w[3] & 2u) ? " TX power down: hot" : "");
             }
+            char mcsstr[64] = "";
+            if (c->rate.on) {
+                const int rx_i = c->rate.received, tgt_i = c->rate.target;
+                int mn = 0;
+                if (rx_i >= 0 && rx_i < FPVOS_RATES) {
+                    if (tgt_i >= 0 && tgt_i < FPVOS_RATES && tgt_i != rx_i)
+                        mn = snprintf(mcsstr, sizeof mcsstr, " mcs=%d->%d", k_fpvos_rate[rx_i].mcs, k_fpvos_rate[tgt_i].mcs);
+                    else
+                        mn = snprintf(mcsstr, sizeof mcsstr, " mcs=%d", k_fpvos_rate[rx_i].mcs);
+                } else {
+                    mn = snprintf(mcsstr, sizeof mcsstr, " mcs=?");
+                }
+                const uint32_t blk = __atomic_load_n(&c->rate_blk_report, __ATOMIC_RELAXED);
+                const uint32_t up1 = blk & 0xfu, rem_ds = (blk >> 4) & 0xfffu, blk_s = (blk >> 16) & 0xffu;
+                if (up1 > 0u && up1 <= (uint32_t)FPVOS_RATES && rem_ds > 0u && mn >= 0 && (size_t)mn < sizeof mcsstr) {
+                    const uint32_t soon = (blk >> 24) & 0xfu, ref = (blk >> 28) & 1u, cln = (blk >> 29) & 1u;
+                    mn += snprintf(mcsstr + mn, sizeof mcsstr - (size_t)mn, " blk=%d:%.1f/%us",
+                                   k_fpvos_rate[up1 - 1u].mcs, 0.1 * rem_ds, blk_s);
+                    if ((soon || ref || cln) && mn >= 0 && (size_t)mn < sizeof mcsstr) {
+                        char flg[16];
+                        int fn = 0;
+                        if (cln) flg[fn++] = 'c';
+                        if (ref) flg[fn++] = 'r';
+                        if (soon) fn += snprintf(flg + fn, sizeof flg - (size_t)fn, "s%u", soon);
+                        flg[fn] = '\0';
+                        snprintf(mcsstr + mn, sizeof mcsstr - (size_t)mn, "(%s)", flg);
+                    }
+                }
+            }
             printf("join: t=%3llus %s seq=%u | fire=%u miss=%u late=%u wd=%u wait=%u slots=%u/%u | "
-                   "ul=%.1f au=%u bcn=%u peer=%08x mac=%u %s T=%.2fus rms=%.2fus ovf=%u logins=%u bursts=%llu/%llu miss=%llu vbytes=%llu shown=%u vdrop=%u verr=%u peak=%.0f gain=%s sum=%s bad=%llu/%llu,%llu/%llu,%llu/%llu,%llu/%llu,%llu/%llu passes=%.1f base=%llu/%llu,%llu/%llu gaps=%llu late=%llu again=%llu mended=%llu bins=%llu words=%llu/%llu track=%u%s link=%dkbps/%d%% ask=%u falls=%u air=%s ch=%d/%u%s\n",
+                   "ul=%.1f au=%u bcn=%u peer=%08x mac=%u %s T=%.2fus rms=%.2fus ovf=%u logins=%u bursts=%llu/%llu miss=%llu vbytes=%llu shown=%u vdrop=%u verr=%u peak=%.0f gain=%s sum=%s bad=%llu/%llu,%llu/%llu,%llu/%llu,%llu/%llu,%llu/%llu passes=%.1f base=%llu/%llu,%llu/%llu gaps=%llu late=%llu again=%llu mended=%llu bins=%llu words=%llu/%llu track=%u%s link=%dkbps/%d%%%s ask=%u falls=%u air=%s ch=%d/%u%s\n",
                    (unsigned long long)((now - k->t0) / 1000000u), login ? "LOGIN" : "LINK",
                    t.consume_seq, t.fires, t.misses, t.late, t.wd_trips, t.last_wait,
                    t.slot_state[0], t.slot_state[1], c->ul_meas_us, aus, c->beacons, c->ap_peer, c->mac_pkts,
@@ -2662,7 +2734,7 @@ static void *join_ctl_worker(void *arg) {
                    (unsigned long long)st.mac_missing, (unsigned long long)st.mac_late, (unsigned long long)st.mac_resent, (unsigned long long)st.mac_mended,
                    (unsigned long long)st.slots_bins, (unsigned long long)st.slots_words, (unsigned long long)st.slots_ok,
                    c->track & ~S2_FIQ_TRACK_REPLIES, c->track & S2_FIQ_TRACK_REPLIES ? "+replies" : "",
-                   kbps, quality, c->rate.requests, k->falls, astr, fpvos_ch_mhz(c->channel), __atomic_load_n(&c->hops, __ATOMIC_RELAXED), txstr);
+                   kbps, quality, mcsstr, c->rate.requests, k->falls, astr, fpvos_ch_mhz(c->channel), __atomic_load_n(&c->hops, __ATOMIC_RELAXED), txstr);
             join_latency_status(c);
             if (st.slots_wide) {
                 uint32_t h[16];
@@ -2802,7 +2874,7 @@ static int join_tx_setup(join_ctx *c, const join_radio *r) {
                 tx_tlm.valid_mask, tx_tlm.temp_flags);
         return 0;
     }
-    if (r->do_tx_cal && !TG_S2DSP_BOARD_N3) { /* the loopback calibration is the Goggles 3's */
+    if (r->do_tx_cal) {
         for (uint8_t ci = 0u; ci < 2u; ci++) {
             if (!(cal_cm & (1u << ci))) continue;
             uint8_t ln = (uint8_t)(TG_S2DSP_TXDFE_5G_LANE + ci);
@@ -2909,7 +2981,7 @@ static void join_link_new(join_ctx *c, const join_ctx *fresh, const uint8_t grou
     AS_NEW(say_step); AS_NEW(say_at); AS_NEW(say_no); AS_NEW(say_done); AS_NEW(say_again); AS_NEW(say_kind); AS_NEW(say_count); AS_NEW(say_msg);
     AS_NEW(say_one); AS_NEW(say_us); AS_NEW(say_t0); AS_NEW(say_login); AS_NEW(say_rates); AS_NEW(say_pwrs); AS_NEW(say_asks); AS_NEW(say_tx_step); AS_NEW(say_ant_done);
     AS_NEW(policy_want); AS_NEW(say_policy); AS_NEW(widths_want); AS_NEW(say_widths); AS_NEW(air_most); AS_NEW(air_rough); AS_NEW(say_most); AS_NEW(say_fixed);
-    AS_NEW(air_said); AS_NEW(say_said); AS_NEW(say_key); AS_NEW(rate_report); AS_NEW(tpc_report); AS_NEW(tpc_was); AS_NEW(tx_tlm_w); AS_NEW(ant_div); AS_NEW(ant_rssi);
+    AS_NEW(air_said); AS_NEW(say_said); AS_NEW(say_key); AS_NEW(rate_report); AS_NEW(rate_blk_report); AS_NEW(tpc_report); AS_NEW(tpc_was); AS_NEW(tx_tlm_w); AS_NEW(ant_div); AS_NEW(ant_rssi);
     AS_NEW(pwr_report); AS_NEW(pwr_was); AS_NEW(pwr_halves); AS_NEW(pwr_passes); AS_NEW(keys_report); AS_NEW(keys_was);
     AS_NEW(width_report); AS_NEW(width_was); AS_NEW(width_since); AS_NEW(width_halves); AS_NEW(width_passes); AS_NEW(width_narrow); AS_NEW(width_seek);
     AS_NEW(correct); AS_NEW(hurt); AS_NEW(shifts); AS_NEW(falls); AS_NEW(packet); AS_NEW(last_pkt_us); AS_NEW(ul_meas_us);
@@ -2918,6 +2990,7 @@ static void join_link_new(join_ctx *c, const join_ctx *fresh, const uint8_t grou
     AS_NEW(air); AS_NEW(armed); AS_NEW(turn); AS_NEW(mode_step); AS_NEW(mode_anew); AS_NEW(level); AS_NEW(level_us);
     c->air.models = air_models;
     AS_NEW(strips_most); AS_NEW(strips_seen); AS_NEW(strips_asked_us); AS_NEW(strips_step); AS_NEW(gate_anew); AS_NEW(lead_sent); AS_NEW(lead_holds);
+    AS_NEW(ar_sent); AS_NEW(ar_run); AS_NEW(audio_sent); AS_NEW(audio_run);
     c->set.known = 0; /* what it was told stays, as over a new start (join_told()) */
     c->set.infos = 0u;
     c->gate.since_us = 0u; /* the decoders that are open stay */
@@ -3234,6 +3307,8 @@ int cmd_join(int argc, char **argv) {
     c->slot_addr[0] = slots[0];
     c->slot_addr[1] = slots[1];
     c->slot_for = -1;
+    c->ar_sent = -1;
+    c->audio_sent = -1;
     fpvos_told_none(&c->set.told);
     c->max_mcs = -1;
     if (c->session) {
@@ -3309,6 +3384,7 @@ int cmd_join(int argc, char **argv) {
         rcfg.on_osd = join_on_osd;
         rcfg.on_damage = join_on_lost;
         rcfg.on_osd_bytes = join_on_osd_bytes;
+        rcfg.on_audio = join_on_audio;
         rcfg.cb_ctx = c;
         if (c->session) fpvos_ui_video_prepare(c->data);
         c->vout = fpvos_video_open(FPVOS_CODEC_HEVC, c->mode.width ? (int)c->mode.width : 1920, c->mode.width ? (int)c->mode.height : 1080, 1, c->strips_use);

@@ -386,6 +386,69 @@ int main(int argc, char **argv)
     snprintf(two, sizeof two, "%s/DJI_0003.MP4", media);
     CHECK(access(two, F_OK) == 0);
 
+    /* Audio ON + fmt 3 G.726LE packets -> finalized MP4 carries a 3rd track (soun / sowt 8 kHz mono 16-bit LE PCM) */
+    {
+        char four[500], five[500];
+        snprintf(four, sizeof four, "%s/DJI_0004.MP4", media);
+        snprintf(five, sizeof five, "%s/DJI_0005.MP4", media);
+        r = fpvos_srec_new(req, media, NULL, 1u << 30);
+        fpvos_srec_set_audio(r, 1);
+        touch(req);
+        wait_for(r, 1);
+        CHECK(fpvos_srec_wants_audio(r));
+        uint8_t apkt[200];
+        memset(apkt, 0, sizeof apkt);
+        apkt[0] = 6u; apkt[1] = 0x10u; apkt[2] = 3u;
+        for (int k = 0; k < 10; k++) {
+            const uint32_t pts = 1000u + (uint32_t)k * 64u;
+            apkt[3] = (uint8_t)(k & 0x3f);
+            apkt[4] = (uint8_t)pts; apkt[5] = (uint8_t)(pts >> 8);
+            apkt[6] = (uint8_t)(pts >> 16); apkt[7] = (uint8_t)(pts >> 24);
+            memset(apkt + 8, 0xdf, 192u);
+            fpvos_srec_audio(r, apkt, sizeof apkt, 2);
+        }
+        for (int k = 0; k < 10; k++) {
+            const size_t n = make_au(au_buf, k == 0, 1280, 720, k + 1);
+            fpvos_srec_au(r, au_buf, n, k == 0, 1000000ull + (uint64_t)k * 20000u);
+        }
+        usleep(200000);
+        (void)unlink(req);
+        wait_for(r, 0);
+        usleep(100000);
+        p = slurp(four, &len);
+        CHECK(p != NULL);
+        if (p) {
+            CHECK(tops(p, len, names, sizeof names) && !strcmp(names, "ftyp mdat moov "));
+            const uint8_t *moov = find(p, len, "moov");
+            CHECK(moov && first(moov, len - (size_t)(moov - p), "soun") != NULL);
+            CHECK(moov && first(moov, len - (size_t)(moov - p), "sowt") != NULL);
+            /* Audio track is the last stsz in moov: fixed sample_size=2, 10*512 = 5120 samples */
+            const uint8_t *astsz = find(p, len, "stsz");
+            CHECK(astsz && be32(astsz + 4) == 2u && be32(astsz + 8) == 5120u);
+            free(p);
+        }
+        /* Audio ON + NO audio packets -> empty audio track is dropped at finalize */
+        touch(req);
+        wait_for(r, 1);
+        for (int k = 0; k < 5; k++) {
+            const size_t n = make_au(au_buf, k == 0, 1280, 720, k + 1);
+            fpvos_srec_au(r, au_buf, n, k == 0, 2000000ull + (uint64_t)k * 20000u);
+        }
+        usleep(200000);
+        (void)unlink(req);
+        wait_for(r, 0);
+        usleep(100000);
+        p = slurp(five, &len);
+        CHECK(p != NULL);
+        if (p) {
+            const uint8_t *moov = find(p, len, "moov");
+            CHECK(moov && first(moov, len - (size_t)(moov - p), "soun") == NULL);
+            CHECK(moov && first(moov, len - (size_t)(moov - p), "sowt") == NULL);
+            free(p);
+        }
+        fpvos_srec_free(r);
+    }
+
     char rm[600];
     snprintf(rm, sizeof rm, "rm -rf %s", dir);
     CHECK(system(rm) == 0);

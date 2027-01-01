@@ -125,10 +125,16 @@ static inline int fpvos_ui_air_prj(const fpvos_ui_air *a) {
 /* A GT Pro's radio levels are 2 dB under the other Ascents' for the same power: what to add to its dBm */
 static inline int fpvos_ui_air_scale_db(const fpvos_ui_air *a) { return fpvos_ui_air_prj(a) == FPVOS_UI_PRJ_GT_PRO ? 2 : 0; }
 
+/* 1: its detector sits before a front end, so its reading is on another scale (ar8030_lite_plus_dbm()) */
+static inline int fpvos_ui_air_rough(const fpvos_ui_air *a) {
+    const int prj = fpvos_ui_air_prj(a);
+    return prj == FPVOS_UI_PRJ_LITE_PLUS || prj == FPVOS_UI_PRJ_NEXUS_X5;
+}
+
 /* The power it sends with now, dBm on the scale of its settings; 0: not known */
 static inline float fpvos_ui_air_dbm(const fpvos_ui_air *a) {
     if (a->dbm <= 0.0f) return 0.0f;
-    return fpvos_ui_air_prj(a) == FPVOS_UI_PRJ_LITE_PLUS ? ar8030_lite_plus_dbm(a->dbm, a->power) : a->dbm + (float)fpvos_ui_air_scale_db(a);
+    return fpvos_ui_air_rough(a) ? ar8030_lite_plus_dbm(a->dbm, a->power) : a->dbm + (float)fpvos_ui_air_scale_db(a);
 }
 
 /* What the flight controller answers to the air unit's MSP polls, where the air unit sends that on. */

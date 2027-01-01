@@ -70,6 +70,8 @@ int fpvos_ui_armed(const fpvos_ui *ui);
 int fpvos_ui_lead_tight(const fpvos_ui *ui);
 /* 1: AR Gates is enabled in the menu */
 int fpvos_ui_ar_wanted(const fpvos_ui *ui);
+/* 1: camera stream or screen recording is active and wants the air unit's microphone (cmd 0x2b en=1) */
+int fpvos_ui_audio_wanted(const fpvos_ui *ui);
 
 /* The flight controller's OSD, and the air unit's messages as they come on the OSD port */
 void fpvos_ui_osd(fpvos_ui *ui, const ar8030_osd_screen *screen);
@@ -81,6 +83,8 @@ void fpvos_ui_picture(fpvos_ui *ui, const fpvos_lat_one *one, uint64_t shown_us,
 int fpvos_ui_au(fpvos_ui *ui, const uint8_t *annexb, size_t len, int keyframe, uint64_t time_us);
 /* The last strip of a stripped picture (Annex B): keeps Dynamic HUD alive and parses any trailing camera IMU SEI without feeding the whole-picture recorder. */
 void fpvos_ui_strip(fpvos_ui *ui, const uint8_t *annexb, size_t len);
+/* One stock air-unit audio packet (8-byte header + G.726LE payload, port 2 or 3) for the stream recorder */
+void fpvos_ui_audio(fpvos_ui *ui, const uint8_t *data, size_t len, int port);
 /* Before the video output is opened: Picture Size and the Stats screen's box, if this UI is going to be used */
 void fpvos_ui_video_prepare(const char *data_dir);
 /* 1: the menu has this tone (FPVOS_TONE_*) switched off */
