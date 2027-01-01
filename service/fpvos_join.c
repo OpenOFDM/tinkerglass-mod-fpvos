@@ -528,6 +528,7 @@ static void join_on_strip(const ar8030_strip *s, const uint8_t *annexb, size_t l
         __atomic_store_n(&c->strips_seen, s->index + 1, __ATOMIC_RELAXED);
         __atomic_fetch_add(&c->video_aus, 1u, __ATOMIC_RELAXED);
         __atomic_store_n(&c->last_video_us, now, __ATOMIC_RELAXED);
+        fpvos_ui_strip(c->ui, annexb, len);
     }
     const ar8030_picture_mode mode = fpvos_rx_picture_mode(c->rx);
     pthread_mutex_lock(&c->au_mu);

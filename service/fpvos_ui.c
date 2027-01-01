@@ -199,6 +199,11 @@ int fpvos_ui_au(fpvos_ui *ui, const uint8_t *annexb, size_t len, int keyframe, u
     return fpvos_srec_wants_key(ui->srec);
 }
 
+void fpvos_ui_strip(fpvos_ui *ui, const uint8_t *annexb, size_t len) {
+    if (!ui) return;
+    ui_motion_picture(ui, annexb, len);
+}
+
 void fpvos_ui_picture(fpvos_ui *ui, const fpvos_lat_one *one, uint64_t shown_us, uint32_t lost) {
     if (!ui) return;
     uint32_t skipped = 0u;
