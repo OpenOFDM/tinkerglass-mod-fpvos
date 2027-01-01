@@ -199,7 +199,7 @@
       "default": "Off",
       "options": ["Off", "2", "3", "4"],
       "live": true,
-      "help": "Each picture is sent as strips of rows, the top one sooner: some 5 ms less delay with 2, about 1 ms less again with 3. Experimental: the goggles' decoder driver has crashed with this once and restarted them, and in flight that would leave you without a picture until they are back. After a try that did not end well it stays off until another number is chosen. Air units without strips send whole pictures."
+      "help": "Sends each picture in strips for ~5-6 ms less delay. Experimental: the decoder driver has crashed with this once and restarted the goggles. Resets to Off after a bad run."
     },
     "refresh_sync": {
       "type": "bool",
@@ -351,7 +351,7 @@
       "label": "Tones",
       "default": true,
       "live": true,
-      "help": "The goggles beep during a session: once when a recording starts, twice when it ends, three times when it fails or stops by itself, a long one when an air unit was paired, and when the flight controller's OSD says that the aircraft's battery is low (once) or critical (three times). The goggles' own battery warning is DJI's and stays."
+      "help": "Beeps during a session: recording start (1), stop (2), fail (3), paired (long), low/critical aircraft battery (1/3). Goggles' own battery warning stays."
     }
   },
   "menu": [

@@ -24,7 +24,7 @@ The goggles transmit on 5.8 GHz during a session, to answer the air unit. Follow
 
 ## What works
 
-- **Goggles:** DJI Goggles 3 (`zv902`), firmware `01.00.1600`. DJI Goggles N3 (`zv300`), firmware `01.00.0900`, or `01.00.1500` (not tried on goggles yet), see [below](#goggles-n3)
+- **Goggles:** DJI Goggles 3 (`zv902`), firmware `01.00.1600`. DJI Goggles N3 (`zv300`), firmware `01.00.0900` and `01.00.1500`, see [below](#goggles-n3)
 - **Air unit:** BETAFPV P1 with fpvOS. Others, such as the Caddx Ascent, are untested
 - **Video:** Flown at up to 100 pictures a second (4:3 720p). The menu offers the modes your air unit has
 - **Link:** 5 to 40 MHz wide (up to 20 unless you allow more), rate and width chosen by the signal. The Goggles 3 receives with the best four of its six antennas, the Goggles N3 with all four
@@ -38,7 +38,7 @@ The N3 is supported too, from release 0.2.0 beta 1 on.
 
 | | Goggles 3 | Goggles N3 |
 |---|---|---|
-| **Firmware** | `01.00.1600` | `01.00.0900`, `01.00.1500` (untried) |
+| **Firmware** | `01.00.1600` | `01.00.0900`, `01.00.1500` |
 | **Package** | `fpvos-G3-<version>.zip` | `fpvos-N3-<version>.zip` |
 | **HUD, unless you choose** | Reception HUD | fpvOS HUD, with the menu on the goggles' buttons |
 | **Transmit power of the goggles** | Controlled, with a stop when the amplifier gets hot | The same |
@@ -55,7 +55,7 @@ The link works once there is a full release.
 **In the browser**, with Chrome or Edge on a computer:
 
 1. Connect the goggles over USB and open **[dev.tinkerglass.org](https://dev.tinkerglass.org/app/)**. That is tinkerglass's development site: the
-   mod needs a newer tinkerglass than release v0.4.0 (SDK 1.6 or newer).
+   mod needs a newer tinkerglass than release v0.4.0 (SDK 1.11 or newer, unified N3 layout).
 2. If tinkerglass is not on the goggles yet, install it first. Its core is enough.
 3. Under **More** in the overview, turn on **Developer mode** and tick **Show and install untrusted mods**. The mod is built outside the
    tinkerglass organisation, so it counts as untrusted. The tick lasts until you reload the page.
