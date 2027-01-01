@@ -87,7 +87,7 @@ static inline uint32_t blend_glow_u32(uint32_t dst, uint8_t sr, uint8_t sg, uint
 static void draw_capsule(fpvos_ar_renderer *r, float x0, float y0, float x1, float y1,
                          float hw, uint32_t rgb, float alpha, int is_glow) {
     if (alpha <= 0.004f || hw < 0.4f) return;
-    const float pad = hw + 1.0f;
+    const float pad = hw + 0.5f;
     int minx = (int)floorf((x0 < x1 ? x0 : x1) - pad);
     int maxx = (int)ceilf((x0 > x1 ? x0 : x1) + pad);
     int miny = (int)floorf((y0 < y1 ? y0 : y1) - pad);
@@ -98,32 +98,70 @@ static void draw_capsule(fpvos_ar_renderer *r, float x0, float y0, float x1, flo
     if (maxx >= FPVOS_AR_CANVAS_W) maxx = FPVOS_AR_CANVAS_W - 1;
     if (maxy >= FPVOS_AR_CANVAS_H) maxy = FPVOS_AR_CANVAS_H - 1;
 
-    tile_mark_rect(r->curr_dirty, minx, miny, maxx, maxy);
-
     const float vx = x1 - x0, vy = y1 - y0;
     const float len2 = vx * vx + vy * vy;
     const float inv_len2 = len2 > 1e-6f ? 1.0f / len2 : 0.0f;
     const float inv_hw = 1.0f / hw;
     const float hw2 = hw * hw;
+    const float inner = (!is_glow && hw > 1.0f) ? (hw - 1.0f) : 0.0f;
+    const float inner2 = inner * inner;
+    const int has_inner = (!is_glow && hw > 1.0f);
     const uint8_t cr = (uint8_t)((rgb >> 16) & 0xffu);
     const uint8_t cg = (uint8_t)((rgb >> 8) & 0xffu);
     const uint8_t cb = (uint8_t)(rgb & 0xffu);
     const float a_scale = alpha * 255.0f;
+    const int full_ia = (int)(a_scale + 0.5f);
+    const uint8_t full_sa = (uint8_t)(full_ia > 255 ? 255 : (full_ia < 0 ? 0 : full_ia));
+    const uint32_t full_px = ((uint32_t)full_sa << 24) | ((uint32_t)cr << 16) | ((uint32_t)cg << 8) | (uint32_t)cb;
+    const int narrow_rows = (fabsf(vy) > 1e-3f && (maxx - minx) > 12);
+    const float inv_vy = narrow_rows ? (1.0f / vy) : 0.0f;
+
+    if (!narrow_rows) tile_mark_rect(r->curr_dirty, minx, miny, maxx, maxy);
+
+#if AR_HAS_NEON
+    const float32x4_t v_vx = vdupq_n_f32(vx), v_vy = vdupq_n_f32(vy);
+    const float32x4_t v_inv = vdupq_n_f32(inv_len2), v_hw2 = vdupq_n_f32(hw2);
+    const float32x4_t v_inner2 = vdupq_n_f32(inner2);
+    const float32x4_t v_hw = vdupq_n_f32(hw), v_ihw = vdupq_n_f32(inv_hw), v_asc = vdupq_n_f32(a_scale);
+    const float32x4_t v_zero = vdupq_n_f32(0.0f), v_one = vdupq_n_f32(1.0f), v_four = vdupq_n_f32(4.0f);
+    const float32x4_t v_step = { 0.5f, 1.5f, 2.5f, 3.5f };
+    const uint32x4_t v_full_px = vdupq_n_u32(full_px);
+#endif
 
     for (int y = miny; y <= maxy; y++) {
+        const float yc = (float)y + 0.5f;
+        const float py = yc - y0;
+        int rx0 = minx, rx1 = maxx;
+        if (narrow_rows) {
+            float ta = (py - hw) * inv_vy;
+            float tb = (py + hw) * inv_vy;
+            if (ta > tb) { const float tmp = ta; ta = tb; tb = tmp; }
+            if (ta < 0.0f) ta = 0.0f;
+            else if (ta > 1.0f) ta = 1.0f;
+            if (tb < 0.0f) tb = 0.0f;
+            else if (tb > 1.0f) tb = 1.0f;
+            float xa = x0 + ta * vx, xb = x0 + tb * vx;
+            if (xa > xb) { const float tmp = xa; xa = xb; xb = tmp; }
+            rx0 = (int)floorf(xa - pad);
+            rx1 = (int)ceilf(xb + pad);
+            if (rx0 < minx) rx0 = minx;
+            if (rx1 > maxx) rx1 = maxx;
+            if (rx0 > rx1) continue;
+            const int row_base = (y >> 3) * FPVOS_AR_TILES_X;
+            const int tx0 = rx0 >> 3, tx1 = rx1 >> 3;
+            for (int tx = tx0; tx <= tx1; tx++) {
+                const int idx = row_base + tx;
+                r->curr_dirty[idx >> 6] |= 1ull << (idx & 63);
+            }
+        }
+
         uint32_t *row = r->px + (size_t)y * FPVOS_AR_CANVAS_W;
-        const float py = (float)y + 0.5f - y0;
-        int x = minx;
+        int x = rx0;
 #if AR_HAS_NEON
-        const float32x4_t v_vx = vdupq_n_f32(vx), v_vy = vdupq_n_f32(vy);
-        const float32x4_t v_inv = vdupq_n_f32(inv_len2), v_hw2 = vdupq_n_f32(hw2);
-        const float32x4_t v_ihw = vdupq_n_f32(inv_hw), v_asc = vdupq_n_f32(a_scale);
-        const float32x4_t v_zero = vdupq_n_f32(0.0f), v_one = vdupq_n_f32(1.0f);
         const float32x4_t v_py = vdupq_n_f32(py);
-        const float32x4_t v_pyvy = vmulq_n_f32(v_py, vy);
-        const float32x4_t v_step = { 0.5f, 1.5f, 2.5f, 3.5f };
-        for (; x + 3 <= maxx; x += 4) {
-            const float32x4_t v_px = vaddq_f32(vdupq_n_f32((float)x - x0), v_step);
+        const float32x4_t v_pyvy = vdupq_n_f32(py * vy);
+        float32x4_t v_px = vaddq_f32(vdupq_n_f32((float)x - x0), v_step);
+        for (; x + 3 <= rx1; x += 4, v_px = vaddq_f32(v_px, v_four)) {
             float32x4_t v_t = vmulq_f32(vmlaq_f32(v_pyvy, v_px, v_vx), v_inv);
             v_t = vminq_f32(v_one, vmaxq_f32(v_zero, v_t));
             const float32x4_t v_dx = vmlsq_f32(v_px, v_t, v_vx);
@@ -131,32 +169,59 @@ static void draw_capsule(fpvos_ar_renderer *r, float x0, float y0, float x1, flo
             const float32x4_t v_d2 = vmlaq_f32(vmulq_f32(v_dx, v_dx), v_dy, v_dy);
             const uint32x4_t mask = vcltq_f32(v_d2, v_hw2);
             if (vmaxvq_u32(mask) == 0u) continue;
-            const float32x4_t v_cov = vsubq_f32(v_one, vmulq_f32(vsqrtq_f32(v_d2), v_ihw));
+            if (has_inner && vminvq_u32(vcleq_f32(v_d2, v_inner2)) != 0u) {
+                const uint32x4_t dst4 = vld1q_u32(row + x);
+                if (vmaxvq_u32(dst4) == 0u) {
+                    vst1q_u32(row + x, v_full_px);
+                } else {
+                    for (int k = 0; k < 4; k++)
+                        row[x + k] = blend_over_u32(row[x + k], cr, cg, cb, full_sa);
+                }
+                continue;
+            }
+            const float32x4_t v_d = vsqrtq_f32(v_d2);
+            const float32x4_t v_cov = has_inner
+                ? vminq_f32(v_one, vsubq_f32(v_hw, v_d))
+                : vsubq_f32(v_one, vmulq_f32(v_d, v_ihw));
             const int32x4_t v_ia = vcvtnq_s32_f32(vmulq_f32(v_cov, v_asc));
             uint32_t m_arr[4];
             int32_t ia_arr[4];
             vst1q_u32(m_arr, mask);
             vst1q_s32(ia_arr, v_ia);
-            for (int k = 0; k < 4; k++) {
-                if (!m_arr[k] || ia_arr[k] <= 0) continue;
-                const uint8_t sa = (uint8_t)(ia_arr[k] > 255 ? 255 : ia_arr[k]);
-                row[x + k] = is_glow ? blend_glow_u32(row[x + k], cr, cg, cb, sa)
-                                     : blend_over_u32(row[x + k], cr, cg, cb, sa);
+            if (is_glow) {
+                for (int k = 0; k < 4; k++) {
+                    if (!m_arr[k] || ia_arr[k] <= 0) continue;
+                    const uint8_t sa = (uint8_t)(ia_arr[k] > 255 ? 255 : ia_arr[k]);
+                    row[x + k] = blend_glow_u32(row[x + k], cr, cg, cb, sa);
+                }
+            } else {
+                for (int k = 0; k < 4; k++) {
+                    if (!m_arr[k] || ia_arr[k] <= 0) continue;
+                    const uint8_t sa = (uint8_t)(ia_arr[k] > 255 ? 255 : ia_arr[k]);
+                    row[x + k] = blend_over_u32(row[x + k], cr, cg, cb, sa);
+                }
             }
         }
 #endif
-        for (; x <= maxx; x++) {
-            const float px = (float)x + 0.5f - x0;
-            float t = (px * vx + py * vy) * inv_len2;
+        const float py_vy = py * vy;
+        float px = (float)x + 0.5f - x0;
+        for (; x <= rx1; x++, px += 1.0f) {
+            float t = (px * vx + py_vy) * inv_len2;
             if (t < 0.0f) t = 0.0f;
             else if (t > 1.0f) t = 1.0f;
             const float dx = px - t * vx, dy = py - t * vy;
             const float d2 = dx * dx + dy * dy;
             if (d2 >= hw2) continue;
-            const float cov = 1.0f - sqrtf(d2) * inv_hw;
-            const int ia = (int)(cov * a_scale + 0.5f);
-            if (ia <= 0) continue;
-            const uint8_t sa = (uint8_t)(ia > 255 ? 255 : ia);
+            uint8_t sa;
+            if (has_inner && d2 <= inner2) {
+                sa = full_sa;
+                if (row[x] == 0u) { row[x] = full_px; continue; }
+            } else {
+                const float cov = has_inner ? (hw - sqrtf(d2)) : (1.0f - sqrtf(d2) * inv_hw);
+                const int ia = (int)(cov * a_scale + 0.5f);
+                if (ia <= 0) continue;
+                sa = (uint8_t)(ia > 255 ? 255 : ia);
+            }
             row[x] = is_glow ? blend_glow_u32(row[x], cr, cg, cb, sa)
                              : blend_over_u32(row[x], cr, cg, cb, sa);
         }
@@ -170,8 +235,14 @@ typedef struct {
 static void draw_world_polyline(fpvos_ar_renderer *r, const fpvos_ar_lens *lens, const fpvos_ar_pose *pose,
                                 const fpvos_ar_vec3 *pts, int n, int closed,
                                 double width_m, float min_px, float max_px,
-                                uint32_t rgb, float alpha, int is_glow) {
+                                uint32_t rgb, float alpha, int is_glow, int low_detail) {
     if (n < 2 || alpha <= 0.004f) return;
+    /* Cap close-up capsule half-widths to prevent fill-rate spikes during gate pass-throughs */
+    const float hw_cap = is_glow ? (low_detail ? 5.0f : 9.0f) : (low_detail ? 4.5f : 6.0f);
+    if (max_px > hw_cap) max_px = hw_cap;
+    if (min_px > max_px) min_px = max_px;
+    const int is_soft_glow = is_glow && alpha < 0.6f;
+
     ar_p2 p2[64];
     uint8_t ok[64];
     if (n > 64) n = 64;
@@ -198,7 +269,10 @@ static void draw_world_polyline(fpvos_ar_renderer *r, const fpvos_ar_lens *lens,
         if (!ok[i] || !ok[j]) continue;
         /* Skip wrap-around jumps across the fisheye edge */
         const float dx = p2[j].x - p2[i].x, dy = p2[j].y - p2[i].y;
-        if (dx * dx + dy * dy > (float)(FPVOS_AR_CANVAS_W * FPVOS_AR_CANVAS_W) * 0.36f) continue;
+        const float seg_d2 = dx * dx + dy * dy;
+        if (seg_d2 > (float)(FPVOS_AR_CANVAS_W * FPVOS_AR_CANVAS_W) * 0.36f) continue;
+        /* Skip soft glow halo on huge/close projected segments */
+        if (is_soft_glow && (low_detail || seg_d2 > 180.0f * 180.0f)) continue;
         const float hw = 0.5f * (p2[i].w + p2[j].w);
         draw_capsule(r, p2[i].x, p2[i].y, p2[j].x, p2[j].y, hw, rgb, alpha, is_glow);
     }
@@ -485,7 +559,7 @@ void fpvos_ar_render_draw(fpvos_ar_renderer *r, const fpvos_ar_session *s, const
             }
             line_pts[s->n_gates] = line_pts[0];
             draw_world_polyline(r, &lens, pose, line_pts, s->n_gates + 1, 0,
-                                0.14, 1.0f, 3.0f, look->data, 0.35f * ga, 1);
+                                0.14, 1.0f, 3.0f, look->data, 0.35f * ga, 1, look->low_detail);
         }
 
         /* Draw gates (farther/non-next first, next gate on top) */
@@ -499,30 +573,33 @@ void fpvos_ar_render_draw(fpvos_ar_renderer *r, const fpvos_ar_session *s, const
                 const double dist = ar_vnorm(ar_vsub(g->c, pose->p));
                 const uint32_t col = is_next ? look->accent : look->data;
                 const float fade = is_next ? 1.0f : (dist > 150.0 ? 0.35f : 0.65f);
+                const int gate_close = (dist < g->size * 1.25);
 
                 make_hoop(g, 1.0, hoop_pts, AR_HOOP_STEPS);
 
                 /* Dark contrast rim in day mode */
                 if (look->day_rim) {
                     draw_world_polyline(r, &lens, pose, hoop_pts, AR_HOOP_STEPS, 1,
-                                        0.26, 2.2f, 10.0f, 0x000000u, 0.55f * fade, 0);
+                                        0.26, 2.2f, look->low_detail ? 4.5f : 6.0f,
+                                        0x000000u, 0.55f * fade, 0, look->low_detail);
                 }
-                /* Soft glow halo (skipped in low_detail) */
-                if (!look->low_detail) {
+                /* Soft glow halo (skipped in low_detail or when gate is huge/close) */
+                if (!look->low_detail && !gate_close) {
                     draw_world_polyline(r, &lens, pose, hoop_pts, AR_HOOP_STEPS, 1,
-                                        0.30, 2.5f, 11.0f, col, 0.45f * ga * fade, 1);
+                                        0.30, 2.5f, 9.0f, col, 0.45f * ga * fade, 1, 0);
                 }
                 /* Bright hoop core */
                 draw_world_polyline(r, &lens, pose, hoop_pts, AR_HOOP_STEPS, 1,
-                                    0.10, 1.2f, 4.5f, is_next ? 0xffffffu : col, 0.92f * fade, 1);
+                                    0.10, 1.2f, look->low_detail ? 3.5f : 4.5f,
+                                    is_next ? 0xffffffu : col, 0.92f * fade, 1, look->low_detail);
 
                 /* Sliding inner ring on next gate */
-                if (is_next && !look->low_detail) {
+                if (is_next && !look->low_detail && !gate_close) {
                     const double ph = fmod(t * 0.9, 1.0);
                     const double sc = 0.92 - 0.55 * ph;
                     make_hoop(g, sc, hoop_pts, 28);
                     draw_world_polyline(r, &lens, pose, hoop_pts, 28, 1,
-                                        0.06, 0.8f, 2.5f, col, (float)(0.55 * (1.0 - ph)) * ga, 1);
+                                        0.06, 0.8f, 2.5f, col, (float)(0.55 * (1.0 - ph)) * ga, 1, 0);
                 }
 
                 /* Gate number badge above top of hoop */
@@ -549,7 +626,8 @@ void fpvos_ar_render_draw(fpvos_ar_renderer *r, const fpvos_ar_session *s, const
                     const float pf = (float)(1.0 - age / AR_STREAK_S);
                     make_hoop(g, 1.0 + 0.35 * (age / AR_STREAK_S), hoop_pts, 32);
                     draw_world_polyline(r, &lens, pose, hoop_pts, 32, 1,
-                                        0.16, 1.5f, 7.0f, 0xffffffu, 0.85f * pf, 1);
+                                        0.16, 1.5f, look->low_detail ? 3.5f : 5.5f,
+                                        0xffffffu, 0.85f * pf, 1, look->low_detail);
                 }
             }
         }
@@ -632,13 +710,65 @@ void fpvos_ar_render_blit_1080p(const fpvos_ar_renderer *r, uint32_t *dst_1080p,
                 } else {
                     const uint32_t *h0 = hud_over_1080p + (size_t)dy0 * FPVOS_INK_W + (size_t)dx0;
                     const uint32_t *h1 = h0 + FPVOS_INK_W;
-                    for (int k = 0; k < FPVOS_AR_TILE_SZ; k++) {
-                        const uint32_t v = src[k];
-                        d0[k * 2]     = hud_over_ar(v, h0[k * 2]);
-                        d0[k * 2 + 1] = hud_over_ar(v, h0[k * 2 + 1]);
-                        d1[k * 2]     = hud_over_ar(v, h1[k * 2]);
-                        d1[k * 2 + 1] = hud_over_ar(v, h1[k * 2 + 1]);
+#if AR_HAS_NEON
+                    const uint32x4_t or0 = vorrq_u32(vorrq_u32(vld1q_u32(h0), vld1q_u32(h0 + 4)),
+                                                     vorrq_u32(vld1q_u32(h0 + 8), vld1q_u32(h0 + 12)));
+                    const uint32x4_t or1 = vorrq_u32(vorrq_u32(vld1q_u32(h1), vld1q_u32(h1 + 4)),
+                                                     vorrq_u32(vld1q_u32(h1 + 8), vld1q_u32(h1 + 12)));
+                    const uint32_t m0 = vmaxvq_u32(or0) >> 24;
+                    const uint32_t m1 = vmaxvq_u32(or1) >> 24;
+                    if ((m0 | m1) == 0u) {
+                        uint32x4_t a = vld1q_u32(src);
+                        uint32x4_t b = vld1q_u32(src + 4);
+                        uint32x4_t a0 = vzip1q_u32(a, a), a1 = vzip2q_u32(a, a);
+                        uint32x4_t b0 = vzip1q_u32(b, b), b1 = vzip2q_u32(b, b);
+                        vst1q_u32(d0, a0); vst1q_u32(d0 + 4, a1); vst1q_u32(d0 + 8, b0); vst1q_u32(d0 + 12, b1);
+                        vst1q_u32(d1, a0); vst1q_u32(d1 + 4, a1); vst1q_u32(d1 + 8, b0); vst1q_u32(d1 + 12, b1);
+                    } else {
+                        if (m0 == 0u) {
+                            uint32x4_t a = vld1q_u32(src);
+                            uint32x4_t b = vld1q_u32(src + 4);
+                            vst1q_u32(d0, vzip1q_u32(a, a)); vst1q_u32(d0 + 4, vzip2q_u32(a, a));
+                            vst1q_u32(d0 + 8, vzip1q_u32(b, b)); vst1q_u32(d0 + 12, vzip2q_u32(b, b));
+                        } else {
+                            for (int k = 0; k < FPVOS_AR_TILE_SZ; k++) {
+                                const uint32_t v = src[k];
+                                d0[k * 2]     = hud_over_ar(v, h0[k * 2]);
+                                d0[k * 2 + 1] = hud_over_ar(v, h0[k * 2 + 1]);
+                            }
+                        }
+                        if (m1 == 0u) {
+                            uint32x4_t a = vld1q_u32(src);
+                            uint32x4_t b = vld1q_u32(src + 4);
+                            vst1q_u32(d1, vzip1q_u32(a, a)); vst1q_u32(d1 + 4, vzip2q_u32(a, a));
+                            vst1q_u32(d1 + 8, vzip1q_u32(b, b)); vst1q_u32(d1 + 12, vzip2q_u32(b, b));
+                        } else {
+                            for (int k = 0; k < FPVOS_AR_TILE_SZ; k++) {
+                                const uint32_t v = src[k];
+                                d1[k * 2]     = hud_over_ar(v, h1[k * 2]);
+                                d1[k * 2 + 1] = hud_over_ar(v, h1[k * 2 + 1]);
+                            }
+                        }
                     }
+#else
+                    uint32_t h_or = 0u;
+                    for (int k = 0; k < FPVOS_AR_TILE_SZ * 2; k++) h_or |= h0[k] | h1[k];
+                    if ((h_or >> 24) == 0u) {
+                        for (int k = 0; k < FPVOS_AR_TILE_SZ; k++) {
+                            const uint32_t v = src[k];
+                            d0[k * 2] = v; d0[k * 2 + 1] = v;
+                            d1[k * 2] = v; d1[k * 2 + 1] = v;
+                        }
+                    } else {
+                        for (int k = 0; k < FPVOS_AR_TILE_SZ; k++) {
+                            const uint32_t v = src[k];
+                            d0[k * 2]     = hud_over_ar(v, h0[k * 2]);
+                            d0[k * 2 + 1] = hud_over_ar(v, h0[k * 2 + 1]);
+                            d1[k * 2]     = hud_over_ar(v, h1[k * 2]);
+                            d1[k * 2 + 1] = hud_over_ar(v, h1[k * 2 + 1]);
+                        }
+                    }
+#endif
                 }
             }
         }
@@ -653,14 +783,51 @@ void fpvos_ar_render_composite_spans(const fpvos_ar_renderer *r, uint32_t *dst_1
         return;
     }
     for (int y = 0; y < FPVOS_INK_H; y++) {
+        const int ty = y >> 4;
+        const int row_base = ty * FPVOS_AR_TILES_X;
         const uint32_t *ar_row = r->px + (size_t)(y >> 1) * FPVOS_AR_CANVAS_W;
         uint32_t *dst_row = dst_1080p + (size_t)y * FPVOS_INK_W;
         const uint32_t *hud_row = hud_over_1080p + (size_t)y * FPVOS_INK_W;
         for (int s = 0; s < 2; s++) {
             const int x0 = spans->from[y][s], x1 = spans->to[y][s];
             if (x0 >= x1) continue;
-            for (int x = x0; x < x1; x++) {
-                dst_row[x] = hud_over_ar(ar_row[x >> 1], hud_row[x]);
+            /* Fast path: if no AR tile is live across this span, just copy the HUD row */
+            const int tx0 = x0 >> 4, tx1 = (x1 - 1) >> 4;
+            int has_ar = 0;
+            for (int tx = tx0; tx <= tx1; tx++) {
+                const int idx = row_base + tx;
+                if (r->prev_dirty[idx >> 6] & (1ull << (idx & 63))) {
+                    has_ar = 1;
+                    break;
+                }
+            }
+            if (!has_ar) {
+                memcpy(dst_row + x0, hud_row + x0, (size_t)(x1 - x0) * 4u);
+                continue;
+            }
+            int x = x0;
+            if ((x & 1) && x < x1) {
+                const uint32_t ar = ar_row[x >> 1];
+                const uint32_t h = hud_row[x];
+                dst_row[x] = (ar == 0u) ? h : ((h == 0u) ? ar : hud_over_ar(ar, h));
+                x++;
+            }
+            for (; x + 1 < x1; x += 2) {
+                const uint32_t ar = ar_row[x >> 1];
+                const uint32_t h0 = hud_row[x];
+                const uint32_t h1 = hud_row[x + 1];
+                if (ar == 0u) {
+                    dst_row[x] = h0;
+                    dst_row[x + 1] = h1;
+                } else {
+                    dst_row[x]     = (h0 == 0u) ? ar : hud_over_ar(ar, h0);
+                    dst_row[x + 1] = (h1 == 0u) ? ar : hud_over_ar(ar, h1);
+                }
+            }
+            if (x < x1) {
+                const uint32_t ar = ar_row[x >> 1];
+                const uint32_t h = hud_row[x];
+                dst_row[x] = (ar == 0u) ? h : ((h == 0u) ? ar : hud_over_ar(ar, h));
             }
         }
     }

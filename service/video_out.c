@@ -516,6 +516,7 @@ void fpvos_video_set_luma_tap(fpvos_video_out *v, fpvos_video_luma_cb cb, void *
 }
 
 int fpvos_video_ar_plane_open(fpvos_video_out *v, int w, int h) {
+    if (TG_S2DSP_BOARD_N3) return -1;
     if (!v || !v->ion || !H.scale_set || v->ar_plane >= 0) return -1;
     int8_t plane = PLANE_OSD0;
     int rc = H.aquire_plane(v->disp, ACQUIRE_MODE, &plane);
