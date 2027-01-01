@@ -2155,6 +2155,7 @@ static inline fpvos_cp_ci16 fpvos_cp_even_end(const fpvos_cp_ci16 *off, uint32_t
  * sooner the CP is through, the sooner the weights are used: they are for a channel that has moved on since */
 __attribute__((noinline, unused)) /* (within the rest its registers would not do) */
 static int32_t fpvos_cp_even(const fpvos_cp_ci16 *off, fpvos_cp_ci16 *even, uint32_t np) {
+    if (np < 6u) return 0;
     const int32_t k0 = k_fpvos_cp_even[0], k1 = k_fpvos_cp_even[1], k2 = k_fpvos_cp_even[2], k3 = k_fpvos_cp_even[3];
     int32_t left = 0;
     for (uint32_t j = 0u; j < 3u; j++) even[j] = fpvos_cp_even_end(off, np, j), even[np - 1u - j] = fpvos_cp_even_end(off, np, np - 1u - j);

@@ -39,7 +39,7 @@
 #define FPVOS_PWR_AGAIN_US     10000000u
 #define FPVOS_PWR_LOST         3u       /* half bursts lost within LOST_US: all of it. One burst has two */
 #define FPVOS_PWR_LOST_US      500000u
-/* With no burst below CLEAR since the last look, a few lost ones are not for want of power: then it takes so many, with less than LOST_US between one and the
+/* With no burst below CLEAR in the current window, a few lost ones are not for want of power: then it takes so many, with less than LOST_US between one and the
  * next. In two flights with a Lite+ (N3, 20 and 40 MHz, 2027-01-01) the ones that failed had as much signal over the noise as those that were read, 43 dB in
  * the middle and 36 at the weakest hundredth, and three within half a second came in a third of the seconds. */
 #define FPVOS_PWR_CLEAR        240      /* 1/10 dB */
@@ -166,7 +166,7 @@ static inline void fpvos_pwr_said(fpvos_air_pwr *a, uint64_t now, int32_t said) 
     const int32_t off = said - 4 * a->is, level = (said + 2) / 4;
     const int32_t by = a->rough ? FPVOS_PWR_OFF_ROUGH : FPVOS_PWR_OFF_BY;
     if (off <= by && off >= -by) {
-        if (!a->checked && a->is < a->most - 2) a->deaf = 0u; /* (nearer the top the reading does not tell) */
+        if (!a->checked && 4 * (a->most - a->is) > by) a->deaf = 0u; /* (nearer the top the reading does not tell) */
         a->checked = 1u;
         if (a->is == a->asked || a->is == a->top) a->short_of = 0u;
         return;

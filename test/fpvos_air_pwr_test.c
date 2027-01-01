@@ -279,6 +279,13 @@ int main(void) {
     u.least = 26;
     run(60.0, 1.0);
     assert(p.why == FPVOS_PWR_NO_ANSWER && p.is == 26);
+    /* A deaf Lite+ stuck at 26 asked for 23 (+12 <= OFF_ROUGH=14) must not clear p.deaf */
+    begin(26, 44.0);
+    p.rough = 1u;
+    p.deaf = 2u;
+    fpvos_pwr_ask(&p, now, 23, FPVOS_PWR_STRONG);
+    fpvos_pwr_said(&p, now + FPVOS_PWR_SAYS_US, 4 * 26);
+    assert(p.deaf == 2u);
 
     /* Not an "up to" setting, or low power while disarmed: nothing at all */
     begin(22, 40.0);

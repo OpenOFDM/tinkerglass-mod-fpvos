@@ -185,7 +185,7 @@ static inline void fpvos_loop_reset(fpvos_reply_loop *l) {
     l->have_width &= 15u;           /* (a packet for a keyframe is the old link's) */
     fpvos_lost_init(&l->lost);
     l->pwr_left = 0u;
-    l->pwr.on = 0u;
+    l->pwr.on = l->pwr.rough = 0u;
     l->pwr.most = l->pwr.fixed = 0; /* the host says them again */
     l->air_said = 0u;
     l->missed_total = l->missed_prev = 0u;
@@ -315,7 +315,11 @@ FPVOS_LOOP_FN uint32_t fpvos_loop_order(fpvos_reply_loop *l, uint32_t head) {
         fpvos_width_most(&l->width, count & 1u ? 5 << (count >> 1 & 3u) : 5); /* (a narrower one is left at the next look) */
         l->widths = count;
     } else if (kind == FPVOS_SAY_AIR_MOST) {
-        l->pwr.rough = count >> 7;
+        const uint32_t rough = count >> 7;
+        if (rough != l->pwr.rough) {
+            l->pwr.rough = rough;
+            l->pwr.on = 0u;
+        }
         fpvos_pwr_set(&l->pwr, (int32_t)(count & 0x7fu), l->pwr.fixed);
     } else if (kind == FPVOS_SAY_AIR_FIXED) {
         fpvos_pwr_set(&l->pwr, l->pwr.most, (int32_t)count);

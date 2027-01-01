@@ -962,7 +962,8 @@ static void join_width_setting(join_ctx *c) {
 static void join_power(join_ctx *c, const fpvos_rx_stats *st) {
     static const char *const k_why[] = { "", "strong signal", "weak signal", "half bursts lost", "back at 5 MHz", "it says so", "fixed", "it does not answer", "once more, to be sure" };
     pthread_mutex_lock(&c->s_mu);
-    const float said = fpvos_air_dbm(&st->air, st->air.dbm4 / 4.0f);
+    const float raw_said = st->air.dbm4 / 4.0f;
+    const float said = st->air.models != c->air.models ? fpvos_air_dbm(&st->air, raw_said) : raw_said;
     if (st->air.dbm4) c->air_said = (uint32_t)st->air.count << 8 | (uint32_t)(4.0f * said + 0.5f);
     pthread_mutex_unlock(&c->s_mu);
     const uint32_t r = __atomic_load_n(&c->pwr_report, __ATOMIC_RELAXED), was = c->pwr_was, why = r >> 12 & 15u;
@@ -987,9 +988,10 @@ static void join_air(join_ctx *c, int linked, uint64_t now) {
     pthread_mutex_unlock(&c->rx_mu);
     c->armed = linked && r.low_power == 0 && r.low_setting == 1;
     want.power = fpvos_air_fit(want.power, &c->air, &r);
-    if (want.power && linked && r.models != c->air.models && r.versions != c->air.versions) /* one its list has: it may have been set for another one */
+    const int known_model = linked && r.models != c->air.models;
+    if (want.power && known_model && r.versions != c->air.versions) /* one its list has: it may have been set for another one */
         want.power = fpvos_air_clamp(want.power, r.model, r.fine_power == 1, (r.has & AR8030_AIR_PWR400) != 0);
-    __atomic_store_n(&c->peek.full, r.low_power == 0 && fpvos_air_dbm(&r, r.dbm) > 20.0f ? 1u : 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&c->peek.full, r.low_power == 0 && (known_model ? fpvos_air_dbm(&r, r.dbm) : r.dbm) > 20.0f ? 1u : 0u, __ATOMIC_RELAXED);
     int say, value;
     char text[64];
     const int ask = fpvos_air_step(&c->air, &want, &r, linked, now, &say, &value);
@@ -1002,7 +1004,7 @@ static void join_air(join_ctx *c, int linked, uint64_t now) {
     pthread_mutex_lock(&c->s_mu);
     const int most = linked ? fpvos_air_most(&c->air, &want, &r) : 0, news = most && most != c->air_most;
     c->air_most = most;
-    c->air_rough = most && fpvos_air_rough(&r);
+    c->air_rough = most && known_model && fpvos_air_rough(&r);
     pthread_mutex_unlock(&c->s_mu);
     /* for the list "Air unit power", once it has said both in this link */
     char vtx[sizeof c->vtx], path[320];
@@ -2871,6 +2873,12 @@ static int join_receivers(join_ctx *c, const fpvos_rx_config *cfg, int width) {
  * settings stay. Nothing streams and the control thread has ended; the receiver's has nothing queued, and the decode thread may run. */
 static void join_link_new(join_ctx *c, const join_ctx *fresh, const uint8_t ground[4], const uint8_t *air) {
 #define AS_NEW(f) memcpy(&c->f, &fresh->f, sizeof c->f)
+    uint32_t air_models = 0u;
+    if (c->rx) {
+        pthread_mutex_lock(&c->rx_mu);
+        air_models = fpvos_rx_osd(c->rx)->air.models;
+        pthread_mutex_unlock(&c->rx_mu);
+    }
     pthread_mutex_lock(&c->s_mu);
     AS_NEW(refused); AS_NEW(key); AS_NEW(rate); AS_NEW(probe_rate); AS_NEW(tlm); AS_NEW(tlm_valid); AS_NEW(track); AS_NEW(next_seq);
     AS_NEW(slot_for); AS_NEW(air_id); AS_NEW(burst_for); AS_NEW(burst_row); AS_NEW(gain_tlm); AS_NEW(comb_tlm); AS_NEW(comb_tlm2); AS_NEW(comb_excl);
@@ -2884,6 +2892,7 @@ static void join_link_new(join_ctx *c, const join_ctx *fresh, const uint8_t grou
     AS_NEW(burst_head); AS_NEW(burst_bend); AS_NEW(burst_us); AS_NEW(gap); AS_NEW(falls_kept); AS_NEW(falls_due); AS_NEW(heard_n); AS_NEW(heard_us);
     AS_NEW(on_air); AS_NEW(hops); AS_NEW(place); AS_NEW(beacons); AS_NEW(mac_pkts); AS_NEW(aus_seen); AS_NEW(aus_us);
     AS_NEW(air); AS_NEW(armed); AS_NEW(turn); AS_NEW(mode_step); AS_NEW(mode_anew); AS_NEW(level); AS_NEW(level_us);
+    c->air.models = air_models;
     AS_NEW(strips_most); AS_NEW(strips_seen); AS_NEW(strips_asked_us); AS_NEW(strips_step); AS_NEW(gate_anew); AS_NEW(lead_sent); AS_NEW(lead_holds);
     c->set.known = 0; /* what it was told stays, as over a new start (join_told()) */
     c->set.infos = 0u;
@@ -3042,7 +3051,7 @@ int cmd_join(int argc, char **argv) {
         }
         else if (!strncmp(argv[i], "--air-power=", 12)) { /* bench: with FPVOS_AIR=1, and the air unit set to "up to" a higher one */
             c->air_fixed = atoi(argv[i] + 12);
-            if (c->air_fixed < 13 || c->air_fixed > 26) ok = 0;
+            if (c->air_fixed < 14 || c->air_fixed > 26) ok = 0;
         }
     }
     uint32_t reg_blk = FPVOS_TX_REGION_CE;
