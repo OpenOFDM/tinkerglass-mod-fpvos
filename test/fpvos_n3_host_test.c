@@ -244,7 +244,7 @@ static void paths(void) {
     assert(!strcmp(fpvos_current_dir(), TG_PATH_CURRENT));
     setenv("TG_CURRENT_DIR", "/data/x", 1);
     assert(!strcmp(fpvos_current_dir(), "/data/x"));
-    assert(!strcmp(fpvos_view_bin(b, sizeof b, "/m"), TG_S2DSP_BOARD_N3 ? "/vendor/tg_fpvos_fpvos_view" : "/m/bin/fpvos_view"));
+    assert(!strcmp(fpvos_view_bin(b, sizeof b, "/m"), "/m/bin/fpvos_view"));
 }
 
 int main(void) {
