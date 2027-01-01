@@ -47,6 +47,7 @@ sim/
     ├── w3_usb_loader_test.c        # [Wave 3] Real service/s2_loader.c over sim_usb (RDSHM/WRSHM/TUNE/DUPLEX/faults)
     ├── w3_cp_mrc_dsp_test.c        # [Wave 3] CP 4x4 MMSE-IRC + DSP op_bins/op_burst + Door2 + TX loopback PA-OFF gate
     ├── w4_e2e_link_test.c          # [Wave 4] Full closed-loop AP+CP+L1C+DSP+sim_usb+sim_air (5/10/20/40 MHz, G3 & N3)
+    ├── w4_stream_test.c            # [Wave 4] The bridge receives sim_air by itself, 20/40 MHz and changes (w4_stream_ap.c: how it begins)
     ├── w4_hop_width_fade_test.c    # [Wave 4] Dynamic width switch, CH hop, Rayleigh fade, +12 dB IRC interferer, thermal cutoff
     └── w4_n3_rxonly_test.c         # [Wave 4] N3 rx-only (tx_live=0) verifies zero TX/TXDFE/TXBRP/AFE_TX touches
 ```
@@ -614,6 +615,12 @@ void sim_chan_push_dl_samples(uint64_t start_bb64, uint32_t n_samples,
                               const ar8030_ci16 *air_iq, uint32_t air_rate_hz,
                               bool air_active, bool goggle_tx_active);
 
+/* One burst pushed in pieces (sim_air_step()): level, multipath, sway, spurs and SFO are the whole burst's, whatever the pieces */
+void sim_chan_burst_begin(sim_chan_burst_t *b, uint64_t start_bb64, const ar8030_ci16 *iq,
+                          uint32_t n_samples, uint32_t rate_hz);
+void sim_chan_push_dl_piece(const sim_chan_burst_t *b, uint32_t from, uint32_t n_samples,
+                            bool goggle_tx_active);
+
 /* Compute SNR (dB) seen at air unit for a goggles UL TX burst */
 double sim_chan_eval_ul_snr_db(double goggle_tx_dbm, uint32_t bw_mhz);
 ```
@@ -670,6 +677,11 @@ const sim_air_stats_t *sim_air_stats(void);
 | Used tones (`m * 432`) | `432` (`m=1`) | `864` (`m=2`, note `contract.json` `tones_10m=866` incl. guards) | `1728` (`m=4`) | `1728` (`m=4`) |
 | TDD cycle (`fpvos_wide.h:35`) | **`5,633.96 us`** (`177,229,057` Q8) | **`5,633.96 us`** | **`5,633.96 us`** | **`4,233.64 us`** (`133,178,799` Q8) |
 | DL burst / UL offset | `~2.6 ms` / `3,298 us` | `~2.6 ms` (`+150 us` shift) | `~2.6 ms` (`+110 us` shift) | `~1.35 ms` (`-1,271 us` shift vs 5 MHz) |
+| Ahead of symbol 0 (`fpvos_wide_shape.before`) | symbol 0 goes on backwards for 31/16 of its FFT: `177 us` (the bridge looks for where that begins) | Same | Same | `88.6 us` |
+| Symbol 0's amplitude against the other symbols | `1` | `1.5` | `1.5` | `1.5` |
+| Change of width | `fpvos_wide_carry()`'s distance holds from symbol 0 to symbol 0, not from where the bursts begin | Same | Same | Same |
+| Control message without a hop (`fpvos_hop.h`) | command `1`; `5` in the last two bursts before another width | Same | Same | Same |
+| Carrier seen by the bridge | `SIM_RX_LO_CFO_HZ` (`-480,062 Hz`) as `sim_rf_params_t.cfo_hz`: the goggles' LO is that far off, and the bridge takes it out | Same | Same | Same |
 | Header angle (`FPVOS_BURST_SYM0_TURN`) | `0°` | `33.6°` (`401099233u`) | `33.6°` | `33.6°` |
 | Header control message | 96-bit rate-1/2 LDPC (`52` control bits, CRC-16/XMODEM); `o = 218` | `o = 2` | `o = 1617` | `o = 1617` |
 | MCS & LDPC (`n=2304, z=96`) | MCS `-1, 0, 3, 5, 6` (R1/2, R3/4) | MCS `-1..10` (R1/2, R3/4, R2/3) | MCS `-1..10` | MCS `-1..10` |
@@ -755,6 +767,7 @@ All host builds/tests execute in **WSL2** (`gcc` AND `clang`, `-std=c11 -Wall -W
 | **3** | `w3_cp_mrc_dsp_test` | `gcc`, `clang`, ASan+UBSan | Real AP→CP `REQ_HEADER` (4-ant) + `REQ_PILOTS`, `cp_mrc` vs host reference, `DSP_OP_OTHER` switch 5↔wide, Door 2 4-ant `burst_clock()`, `TX_LOOPBACK` PA-OFF invariant (`RF_GPIO_BANK1 == 0`) | Bit-exact `W_BUF` / `out_signs` / `out_rate` match; `cold_sw_violations == 0`; `loopback_pa_off == true` |
 | **4** | `w4_e2e_link_test` (G3 & N3) | `gcc`, `clang`, ASan+UBSan | Full closed-loop link: AP+CP+L1C+DSP+`sim_usb`+`sim_air`+`sim_channel` across **5, 10, 20, 40 MHz**, MCS `-1, 0, 3, 5, 6, 8, 10`, pairing CH 15, UL replies scheduled & decoded | `0` missed bursts post-lock, `0` failed LDPC words at clean SNR, `tx_burst <= 2.0 ms`, `duty <= 50%`, `cold_sw_violations == 0`, identical trace hash across 2 runs with same `--seed` |
 | **4** | `w4_hop_width_fade_test` (G3 & N3) | `gcc`, `clang`, ASan+UBSan | Dynamic width step 5→10→20→40→5 MHz, CH hop (incl. `hop_rest()` at 40 MHz), 100 ns multipath @ 20 m/s, **+12 dB co-channel interferer** (CP-MRC vs 4x4 MMSE-IRC), PA `80/85 °C` thermal throttle/cutoff/recovery, forced 1 s air-unit silence → relink | Hop followed with `0` late bursts, MMSE-IRC recovers `0` failed words where pure MRC fails, `-6 dB` throttle @ `80 °C`, hard PA-off @ `85 °C`, auto-resume `< 80 °C`, clean shutdown `< 10 s` wall |
+| **4** | `w4_stream_test` (G3 & N3) | `gcc`, ASan+UBSan | The bridge's own receive loop: `s2_bridge_stream_duplex()` (`RING`, `DDC`, `QUAD`) while `ap_fpvos.c` finds, follows and decodes `sim_air`'s bursts; 20 and 40 MHz at MCS 6, 8, 10; 24 changes 20 <-> 40 MHz. Not in it: 5 and 10 MHz, the login, replies that reach the air unit, fading | No half burst wrong; none missing but the first and the last; hardly a pass of the error correction; no search after the one at the start |
 | **4** | `w4_n3_rxonly_test` | `gcc`, `clang`, ASan+UBSan | `zv300` with `FPVOS_SIM_RX_ONLY=1` (`TG_S2DSP_TX_LIVE=0`) runs boot + CH 15 tune + RX capture + rejects live TX `SCHED_CTL` | `tx_forbidden_hits == 0`, `tx_dac_hits == 0`, live TX schedule rejected with error status |
 
 ---

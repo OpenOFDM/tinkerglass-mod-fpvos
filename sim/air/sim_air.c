@@ -46,6 +46,7 @@
 #define AIR_ADC_CLIP              2047.0f
 #define AIR_HEADER_ROT_RE         ((float)FPVOS_BURST_SYM0_RE / 32768.0f) /* 0.832733 */
 #define AIR_HEADER_ROT_IM         ((float)FPVOS_BURST_SYM0_IM / 32768.0f) /* 0.553680 */
+#define AIR_SYM0_LOUDER           1.5f /* symbol 0 against the others, 10 to 40 MHz, as recorded */
 #define AIR_LDPC_N                AR8030_LDPC_N
 #define AIR_LDPC_Z                AR8030_LDPC_Z
 #define AIR_MAX_HALF_WORDS        AR8030_BURST_WORDS /* 48 */
@@ -133,6 +134,7 @@ struct sim_air_state {
     uint64_t            cur_burst_end_bb;
     uint32_t            cur_burst_len;
     uint32_t            cur_burst_tx_off;
+    sim_chan_burst_t    burst;
     bool                has_prev_burst;
     uint64_t            prev_burst_start_bb;
     uint32_t            cur_burst_ul_off_ticks;
@@ -221,6 +223,17 @@ static int width_to_m(uint8_t mhz)
 static uint32_t width_sample_rate(uint8_t mhz)
 {
     return mhz == 40u ? 44800000u : mhz == 20u ? 22400000u : 11200000u;
+}
+
+/* Ahead of symbol 0 (fpvos_wide_shape.before), in samples */
+static int lead_samples(void)
+{
+    return 31 * g_air.tbl.fft / 16;
+}
+
+static int64_t lead_ticks(void)
+{
+    return (int64_t)lead_samples() * (int64_t)S2_CLK_BB_HZ / (int64_t)width_sample_rate(g_air.stats.cur_width_mhz);
 }
 
 static int mcs_to_rate_no(int8_t mcs)
@@ -615,6 +628,21 @@ static void encode_half_to_cw(int8_t mcs, int words, const uint8_t *buf, uint8_t
 }
 
 /* ---- Header control overlays: rate marks, hop countdown, width-switch says ---- */
+/* The whole control message when there is no hop: command 1, or 5 as the air unit leaves for another width, with the bits of it that
+ * overlay_says() knows. Left out, its bits are anything, and one announcement in eight reads as command 4, a hop. */
+static void overlay_width(uint8_t mhz, uint32_t on, bool announce, float *hdr_re)
+{
+    uint8_t m[7] = { 0u, announce ? 5u : 1u, announce ? 3u << 1 : 0u, 0u, announce ? 8u : 0u, 0u, 0u };
+    m[0] = fpvos_hop_check(m);
+    const uint16_t (*at)[4] = fpvos_hop_places(mhz);
+    for (unsigned i = 0u; i < FPVOS_HOP_BITS; i++) {
+        const unsigned bit = ((unsigned)m[i >> 3] >> (i & 7u)) & 1u;
+        for (unsigned k = 0u; k < FPVOS_HOP_COPIES; k++) {
+            hdr_re[on + (at[i][k] & 0x7fffu)] = (bit ^ (at[i][k] >> 15)) ? -1.0f : 1.0f;
+        }
+    }
+}
+
 static void overlay_says(uint8_t mhz, uint32_t tones, bool announce, float *hdr_re)
 {
     if (mhz == 10u) return; /* 10 MHz has no known width-change announcement tones. */
@@ -666,7 +694,7 @@ static void synthesize_current_burst(bool is_arq_dup)
     const int     fft   = g_air.tbl.fft;
     const int     cp    = fft / 16;
     const int     sym   = g_air.tbl.symbol;
-    const int     lead  = 31 * cp; /* fpvos_wide_shape.before */
+    const int     lead  = lead_samples();
     const int     rate_no = mcs_to_rate_no(mcs);
     const int     r     = rate_no - 1;
     const int     pairs = (int)fpvos_burst_pairs((uint32_t)rate_no, (uint32_t)m);
@@ -811,6 +839,7 @@ static void synthesize_current_burst(bool is_arq_dup)
     float hdr_re[2 * AR8030_BURST_TONES];
     for (int i = 0; i < 2 * n; i++) hdr_re[i] = (prng_next(&g_air.rng) >> 63) ? 1.0f : -1.0f;
 
+    overlay_width(mhz, 0u, g_air.width_countdown > 0u && g_air.width_countdown <= 2u, hdr_re);
     overlay_says(mhz, (uint32_t)n, false, hdr_re);
 
     for (int mk = 0; mk < g_air.tbl.marks; mk++) {
@@ -841,7 +870,7 @@ static void synthesize_current_burst(bool is_arq_dup)
             if (s == 0) {
                 float sg = (float)fpvos_burst_sym0(g_air.sym0_u, g_air.sym0_v, m, sym0_id, i);
                 if (wide_rot) {
-                    *to = (ar8030_cf){ sg * AIR_HEADER_ROT_RE, sg * AIR_HEADER_ROT_IM };
+                    *to = (ar8030_cf){ sg * AIR_SYM0_LOUDER * AIR_HEADER_ROT_RE, sg * AIR_SYM0_LOUDER * AIR_HEADER_ROT_IM };
                 } else {
                     *to = (ar8030_cf){ sg, 0.0f };
                 }
@@ -889,6 +918,9 @@ static void synthesize_current_burst(bool is_arq_dup)
         g_burst_iq[i].q = (int16_t)lrintf(im);
     }
 
+    /* Ahead of it symbol 0 goes on backwards: the bridge looks for the beginning of that. */
+    for (int i = lead - 1; i >= 0; i--) g_burst_iq[i] = g_burst_iq[i + fft];
+
     g_air.cur_burst_len = total_len;
     g_air.burst_valid   = true;
     g_air.stats.dl_bursts_tx++;
@@ -910,6 +942,7 @@ static void apply_width_change(uint8_t new_mhz, uint64_t now_bb64, bool from_lin
     uint8_t old_mhz = g_air.stats.cur_width_mhz;
     if (new_mhz == old_mhz) return;
 
+    const int64_t old_lead = lead_ticks();
     int new_m = width_to_m(new_mhz);
     if (g_air.tbl.m != new_m) {
         (void)ar8030_burst_tables_make(&g_air.tbl, new_m);
@@ -926,6 +959,8 @@ static void apply_width_change(uint8_t new_mhz, uint64_t now_bb64, bool from_lin
                          : (new_mhz != 40u && old_mhz == 40u) ?  (int32_t)FPVOS_WIDE_SHORTER : 0;
         int64_t adj      = (int64_t)shorter + (int64_t)us_to_bb_ticks((uint64_t)stop_us)
                          + (int64_t)shift_d * 12288 / 100;
+        /* That is from symbol 0 to symbol 0, and a burst begins ahead of it: at 40 MHz by half as much. */
+        adj += old_lead - lead_ticks();
         int64_t cand     = (int64_t)g_air.next_burst_bb + adj;
         if (cand < (int64_t)g_air.cur_burst_end_bb) {
             cand = (int64_t)g_air.cur_burst_end_bb + (int64_t)us_to_bb_ticks((uint64_t)stop_us);
@@ -1030,20 +1065,17 @@ static void push_span(uint64_t start_bb64, uint64_t end_bb64)
                          cur_bb >= g_air.last_goggle_tx_start_bb &&
                          cur_bb <  g_air.last_goggle_tx_end_bb;
 
-        bool air_on = false;
-        const ar8030_ci16 *ptr = NULL;
-
         if (g_air.powered && g_air.burst_valid &&
             cur_bb >= g_air.cur_burst_start_bb &&
             g_air.cur_burst_tx_off < g_air.cur_burst_len) {
             uint32_t rem = g_air.cur_burst_len - g_air.cur_burst_tx_off;
             if (chunk > rem) chunk = rem;
-            ptr = &g_burst_iq[g_air.cur_burst_tx_off];
+            sim_chan_push_dl_piece(&g_air.burst, g_air.cur_burst_tx_off, chunk, goggle_tx);
             g_air.cur_burst_tx_off += chunk;
-            air_on = true;
+        } else {
+            sim_chan_push_dl_samples(cur_bb, chunk, sr, NULL, sr, false, goggle_tx);
         }
 
-        sim_chan_push_dl_samples(cur_bb, chunk, sr, ptr, sr, air_on, goggle_tx);
         g_air.pushed_samples += chunk;
         total_n -= chunk;
         cur_bb += ((uint64_t)chunk * (uint64_t)S2_CLK_BB_HZ + sr / 2u) / sr;
@@ -1146,6 +1178,7 @@ void sim_air_step(uint64_t now_bb64)
             uint32_t sr = g_air.sample_rate_hz;
             uint64_t dur_bb = ((uint64_t)g_air.cur_burst_len * (uint64_t)S2_CLK_BB_HZ + sr - 1u) / sr;
             g_air.cur_burst_end_bb = g_air.cur_burst_start_bb + dur_bb;
+            sim_chan_burst_begin(&g_air.burst, g_air.cur_burst_start_bb, g_burst_iq, g_air.cur_burst_len, sr);
 
             /* Advance TDD slot grid before applying post-burst hop/width changes. */
             advance_period(&g_air.next_burst_bb, &g_air.next_burst_frac, period_q8_for_width(cur_mhz));

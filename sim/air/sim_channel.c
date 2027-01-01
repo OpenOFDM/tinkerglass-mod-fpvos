@@ -897,41 +897,29 @@ void sim_chan_update(const sim_rf_params_t *p)
     if (g_ch.p.n_taps > SIM_CHAN_MAX_TAPS) g_ch.p.n_taps = SIM_CHAN_MAX_TAPS;
 }
 
-void sim_chan_push_dl_samples(uint64_t start_bb64, uint32_t n_samples,
-                              uint32_t sample_rate_hz,
-                              const ar8030_ci16 *air_iq, uint32_t air_rate_hz,
-                              bool air_active, bool goggle_tx_active)
+static void set_level(sim_chan_burst_t *b)
 {
-    if (!g_ch.initialized || n_samples == 0u || sample_rate_hz == 0u) return;
+    b->mean_p    = compute_active_mean_pwr(b->iq, b->n_samples);
+    b->pa_renorm = compute_pa_renorm(b->iq, b->n_samples, b->mean_p, g_ch.p.pa_compression_k);
+}
 
+/* `n_samples` from sample `from` of the burst on, counted at the goggles' rate. No level: nothing but noise */
+static void push_dl(const sim_chan_burst_t *b, uint32_t from, uint32_t n_samples,
+                    uint32_t sample_rate_hz, bool goggle_tx_active)
+{
     sim_rx_sink sink;
     if (!resolve_rx_sink(&sink)) return;
 
-    uint32_t eff_air_rate = air_rate_hz ? air_rate_hz : sample_rate_hz;
-    uint32_t air_len = (eff_air_rate == sample_rate_hz)
-                     ? n_samples
-                     : (uint32_t)ceil((double)n_samples * (double)eff_air_rate / (double)sample_rate_hz);
-
-    double mean_p = 0.0;
-    double norm_scale = 0.0;
-    double pa_renorm = 1.0;
-    bool has_signal = air_active && air_iq != NULL && air_len > 0u;
-    if (has_signal) {
-        mean_p = compute_active_mean_pwr(air_iq, air_len);
-        if (mean_p > 0.0) {
-            norm_scale = 1.0 / sqrt(mean_p);
-            pa_renorm = compute_pa_renorm(air_iq, air_len, mean_p, g_ch.p.pa_compression_k);
-        } else {
-            has_signal = false;
-        }
-    }
+    const bool has_signal = b->mean_p > 0.0;
+    const double norm_scale = has_signal ? 1.0 / sqrt(b->mean_p) : 0.0;
 
     sim_burst_ctx ctx;
-    prepare_burst_ctx(&ctx, start_bb64, n_samples, sample_rate_hz, eff_air_rate,
+    prepare_burst_ctx(&ctx, b->start_bb64, from + n_samples, sample_rate_hz, b->rate_hz,
                       has_signal, goggle_tx_active, false, 0.0);
 
-    for (uint32_t n_base = 0u; n_base < n_samples; n_base += SIM_CHAN_TILE) {
-        uint32_t tile_len = n_samples - n_base;
+    for (uint32_t done = 0u; done < n_samples; done += SIM_CHAN_TILE) {
+        const uint32_t n_base = from + done;
+        uint32_t tile_len = n_samples - done;
         if (tile_len > SIM_CHAN_TILE) tile_len = SIM_CHAN_TILE;
 
         if (ctx.has_signal) {
@@ -940,12 +928,12 @@ void sim_chan_push_dl_samples(uint64_t start_bb64, uint32_t n_samples,
                 int64_t n_global = (int64_t)n_base + (int64_t)j - (int64_t)SIM_CHAN_MP_MARGIN;
                 if (ctx.need_resample) {
                     g_tile_src[0][j] = eval_resampled_sample(
-                        air_iq, air_len, norm_scale, mean_p, g_ch.p.pa_compression_k, pa_renorm,
+                        b->iq, b->n_samples, norm_scale, b->mean_p, g_ch.p.pa_compression_k, b->pa_renorm,
                         n_global, ctx.srate, ctx.bw_scale);
                 } else {
                     g_tile_src[0][j] = eval_air_sample(
-                        air_iq, air_len, n_global, norm_scale, mean_p,
-                        g_ch.p.pa_compression_k, pa_renorm);
+                        b->iq, b->n_samples, n_global, norm_scale, b->mean_p,
+                        g_ch.p.pa_compression_k, b->pa_renorm);
                 }
             }
         }
@@ -955,6 +943,37 @@ void sim_chan_push_dl_samples(uint64_t start_bb64, uint32_t n_samples,
     }
 
     commit_sink(&sink, n_samples);
+}
+
+void sim_chan_push_dl_samples(uint64_t start_bb64, uint32_t n_samples,
+                              uint32_t sample_rate_hz,
+                              const ar8030_ci16 *air_iq, uint32_t air_rate_hz,
+                              bool air_active, bool goggle_tx_active)
+{
+    if (!g_ch.initialized || n_samples == 0u || sample_rate_hz == 0u) return;
+
+    uint32_t eff_air_rate = air_rate_hz ? air_rate_hz : sample_rate_hz;
+    sim_chan_burst_t b = { .iq = air_iq, .rate_hz = eff_air_rate, .start_bb64 = start_bb64 };
+    b.n_samples = (eff_air_rate == sample_rate_hz)
+                ? n_samples
+                : (uint32_t)ceil((double)n_samples * (double)eff_air_rate / (double)sample_rate_hz);
+    if (air_active) set_level(&b);
+
+    push_dl(&b, 0u, n_samples, sample_rate_hz, goggle_tx_active);
+}
+
+void sim_chan_burst_begin(sim_chan_burst_t *b, uint64_t start_bb64, const ar8030_ci16 *iq,
+                          uint32_t n_samples, uint32_t rate_hz)
+{
+    *b = (sim_chan_burst_t){ .iq = iq, .n_samples = n_samples, .rate_hz = rate_hz, .start_bb64 = start_bb64 };
+    set_level(b);
+}
+
+void sim_chan_push_dl_piece(const sim_chan_burst_t *b, uint32_t from, uint32_t n_samples,
+                            bool goggle_tx_active)
+{
+    if (!g_ch.initialized || n_samples == 0u || b->rate_hz == 0u) return;
+    push_dl(b, from, n_samples, b->rate_hz, goggle_tx_active);
 }
 
 void sim_chan_replay_iq(uint64_t start_bb64, uint32_t n_samples,
