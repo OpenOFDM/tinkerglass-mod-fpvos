@@ -194,6 +194,9 @@ fpvos_ui_hud_theme_colours fpvos_ui_hud_theme_colours_of(int theme);
 void        fpvos_ui_hud_box(uint32_t *px, int x0, int y0, int x1, int y1, uint32_t rgb, float a);
 /* the width of `s` at `size` pixels: the nearest of 17..21, 23, 25 and 36 */
 float       fpvos_ui_hud_advance(const fpvos_ui_hud *h, int size, const char *s);
+/* A letter of the trick score's font, as it is stored: `x`, `y` from the pen on the baseline to its top left, all at `px`. 0: it has none */
+typedef struct { const uint8_t *cover; int w, h, x, y, advance, px; } fpvos_ui_letter;
+int         fpvos_ui_hud_letter(const fpvos_ui_hud *h, int c, fpvos_ui_letter *l);
 /* align: 0 from x, 1 centred on it, 2 ending at it; `base` is the baseline */
 void        fpvos_ui_hud_label(const fpvos_ui_hud *h, uint32_t *px, int size, float x, float base, int align, const char *s, uint32_t rgb, float a);
 struct fpvos_ui_stats_view;

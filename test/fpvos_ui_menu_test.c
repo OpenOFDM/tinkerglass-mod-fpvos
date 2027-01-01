@@ -10,6 +10,7 @@
 #include "fpvos_bind.h"
 #include "fpvos_ui_menu.h"
 #include "fpvos_ui_region.h"
+#include "fpvos_ui_tricks.h"
 
 static fpvos_ui_parser p;
 static fpvos_ui_menu m;
@@ -541,7 +542,32 @@ static void test_air_units(void) {
     assert(a.cmd == 0x22u && a.len == 2u && (a.data[0] | (a.data[1] << 8)) == 150);
 }
 
+/* HUD > Trick Library: a page over the menu, which takes the keys until it is closed */
+static void test_library(void) {
+    fpvos_ui_menu_row rows[FPVOS_UI_MENU_ROWS];
+    start();
+    assert(m.want[FPVOS_ROW_TRICKS] == FPVOS_TRICKS_OFF);
+    m.stage = FPVOS_UI_MENU_BROWSE, m.side = 0, m.tab[0] = FPVOS_TAB_HUD;
+    const int n = fpvos_ui_menu_rows(&m, &w, FPVOS_TAB_HUD, rows);
+    for (m.row = 0; m.row < n && rows[m.row].id != FPVOS_ROW_LIBRARY;) m.row++;
+    assert(m.row < n && rows[m.row].action && !rows[m.row].disabled && rows[m.row].help);
+    const int row = m.row;
+    const unsigned flown = m.library_again;
+    fpvos_ui_menu_key(&m, &w, FPVOS_KEY_OK);
+    assert(m.library_open && m.library_again == flown + 1u && m.library_sel == 0);
+    fpvos_ui_menu_key(&m, &w, FPVOS_KEY_UP);
+    assert(m.library_sel == FPVOS_MOVES - 1 && m.row == row);
+    fpvos_ui_menu_key(&m, &w, FPVOS_KEY_DOWN);
+    assert(m.library_sel == 0 && m.library_again == flown + 3u);
+    fpvos_ui_menu_key(&m, &w, FPVOS_KEY_BACK);
+    assert(!m.library_open && m.stage == FPVOS_UI_MENU_BROWSE && m.row == row);
+    fpvos_ui_menu_key(&m, &w, FPVOS_KEY_OK);
+    fpvos_ui_menu_close(&m, &w); /* arming, or DJI's menu */
+    assert(!m.library_open && m.stage == FPVOS_UI_MENU_CLOSED);
+}
+
 int main(void) {
+    test_library();
     test_bind_armed();
     test_air_units();
     test_strategy_row();

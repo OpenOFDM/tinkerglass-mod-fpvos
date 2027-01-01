@@ -47,6 +47,8 @@
 #include "fpvos_ui_region.h"
 #include "fpvos_ui_settings.h"
 #include "fpvos_ui_stats.h"
+#include "fpvos_ui_tricks.h"
+#include "fpvos_ui_tricks_page.h"
 #include "fpvos_view_internal.h"
 #include "tg_contract.h"
 #include "tg_fpvos_contract.h"
@@ -57,6 +59,8 @@
 #define FADE_US        450000u
 #define VALUES_US      250000u /* a reading on the HUD is at most this old */
 #define SECOND_US     1000000u
+#define TRICK_US        33000u /* what moves of the trick score, and the Trick Library */
+#define TRICKS_GONE_US 10000000u /* no link for so long: the flight is over */
 #define BAR_US        4000000u /* DJI's quick bar, if it never says it is in use */
 
 /* The layer's buffers. The Dynamic HUD's thread moves the side panels in `px` between drawings. */
@@ -91,7 +95,10 @@ struct fpvos_ui {
     int done, gone; /* atomic: stop asked for; the screen layer takes no picture */
     int alerts_off; /* atomic: bit FPVOS_TONE_* */
 
-    pthread_mutex_t mu; /* guards screen, screen_seq and parser */
+    fpvos_tricks tricks;       /* under mu */
+    fpvos_tricks_page *tricks_page; /* NULL: not drawn */
+
+    pthread_mutex_t mu; /* guards screen, screen_seq, parser and tricks */
     ar8030_osd_screen screen;
     uint32_t screen_seq;
     fpvos_ui_parser parser;
@@ -163,6 +170,7 @@ void fpvos_ui_air_bytes(fpvos_ui *ui, const uint8_t *data, size_t len) {
 static void ui_msp(uint16_t cmd, const uint8_t *payload, size_t len, void *ctx) {
     fpvos_ui *ui = ctx;
     fpvos_srec_msp(ui->srec, cmd, payload, len);
+    fpvos_tricks_msp(&ui->tricks, cmd, payload, len, (int64_t)ui_now_us());
     if (cmd != 2u && cmd != 102u) return;
     pthread_mutex_lock(&ui->motion_mu);
     if (cmd == 2u) fpvos_motion_variant(&ui->motion_in, payload, len);
@@ -259,6 +267,33 @@ static void ui_save(fpvos_ui *ui) {
     if (!f) return;
     const int ok = fwrite(text, 1u, (size_t)n, f) == (size_t)n;
     if (fclose(f) != 0 || !ok || rename(tmp, path) != 0) printf("join: ui: the settings were not saved\n");
+}
+
+/* The best flight and how often each trick has landed: tricks.conf, beside the menu's */
+static void ui_tricks_load(fpvos_ui *ui) {
+    char path[320], text[2048];
+    fpvos_tricks_init(&ui->tricks);
+    snprintf(path, sizeof path, "%s/tricks.conf", ui->cfg.data_dir);
+    FILE *f = fopen(path, "re");
+    if (!f) return;
+    text[fread(text, 1u, sizeof text - 1u, f)] = 0;
+    fclose(f);
+    fpvos_tricks_load(&ui->tricks, text);
+}
+
+/* `ended`: the session does. Else only between flights */
+static void ui_tricks_save(fpvos_ui *ui, int ended) {
+    char path[320], tmp[336], text[2048];
+    pthread_mutex_lock(&ui->mu);
+    const int due = ui->tricks.save && (ended || !ui->tricks.flying), n = due ? fpvos_tricks_save(&ui->tricks, text, sizeof text) : -1;
+    pthread_mutex_unlock(&ui->mu);
+    if (n < 0) return;
+    snprintf(path, sizeof path, "%s/tricks.conf", ui->cfg.data_dir);
+    snprintf(tmp, sizeof tmp, "%s.new", path);
+    FILE *f = fopen(tmp, "we");
+    if (!f) return;
+    const int ok = fwrite(text, 1u, (size_t)n, f) == (size_t)n;
+    if (fclose(f) != 0 || !ok || rename(tmp, path) != 0) printf("join: ui: the trick counts were not saved\n");
 }
 
 /* ---- the settings page ---- */
@@ -484,6 +519,14 @@ static int ui_osd_armed(const ar8030_osd_screen *o) {
     return seen && words ? 1 : -1;
 }
 
+/* Betaflight's own page after a flight */
+static int ui_osd_stats(const ar8030_osd_screen *o) {
+    for (int r = 0; r < AR8030_OSD_ROWS; r++)
+        for (int k = 0; k + 5 <= AR8030_OSD_COLS; k++)
+            if (!memcmp(&o->cell[r][k], "STATS", 5)) return 1;
+    return 0;
+}
+
 int fpvos_ui_armed(const fpvos_ui *ui) { return ui ? __atomic_load_n(&ui->fc_armed, __ATOMIC_RELAXED) : -1; }
 
 int fpvos_ui_lead_tight(const fpvos_ui *ui) { return ui ? __atomic_load_n(&ui->tight, __ATOMIC_RELAXED) : 0; }
@@ -628,7 +671,8 @@ typedef struct {
     int linked, can_send, armed, channel, dji, bind_s, bind_state;
     unsigned veil, osd_seq;
     char clock[12], stats[80];
-    uint32_t peer;
+    uint32_t peer, tricks;
+    int card; /* the trick score's card after a flight is up */
 } ui_seen; /* what a picture is drawn from; compared as bytes */
 
 static int ui_key(int code, int value) {
@@ -695,20 +739,21 @@ static void *ui_thread(void *arg) {
     memset(&was, 0, sizeof was);
 
     fpvos_batt_tone goggles = { 0, 0 };
-    int drawn = 0, stats_up = 0, shown_small = 0, bar_busy = 0, bind_was = 0;
+    int drawn = 0, stats_up = 0, library_up = 0, shown_small = 0, bar_busy = 0, bind_was = 0;
     int flags_was = -1;
     uint64_t sign_at = 0u; /* since when DJI's REC sign is wanted on the screen, 0: it is not */
     int move_us = 0; /* the HUD wants drawing again this soon, changed or not */
     uint64_t frame_us = FRAME_US, drawn_at = 0u, linked_at = 0u, values_at = 0u, second_at = 0u, slow_at = 0u, bar_until = 0u;
     uint64_t picture_at = 0u, lock_us = 0u, locked_us = 0u, pairing_beep = 0u, stats_at = 0u;
-    uint32_t screen_seq = 0u;
+    uint64_t tricks_at = 0u; /* the link was there */
+    uint32_t screen_seq = 0u, tricks_peer = 0u;
     int tune = !getenv("FPVOS_RESTARTED"); /* not again when the receiver starts anew within a session */
 
     while (!__atomic_load_n(&ui->done, __ATOMIC_ACQUIRE)) {
         int wait_ms = 100;
         if (move_us && move_us < 100000) { /* from the last drawing, so its own time is not waited twice */
             const int64_t left = (int64_t)(drawn_at + (uint64_t)move_us) - (int64_t)ui_now_us();
-            wait_ms = left > 0 ? (int)(left / 1000) : 0;
+            wait_ms = left > 0 ? (int)((left + 999) / 1000) : 0;
         }
         if (poll(fd, 2, wait_ms) < 0) usleep(100000);
         const int ui_busy = access(busy, F_OK) == 0;
@@ -734,6 +779,7 @@ static void *ui_thread(void *arg) {
                 fpvos_ui_page_want(&ui->page, ui->menu.want);
             }
             fpvos_ui_menu_tick(&ui->menu, &w);
+            ui_tricks_save(ui, 0);
             __atomic_store_n(&ui->tight, ui->menu.want[FPVOS_ROW_SYNC] == 2, __ATOMIC_RELAXED);
             second_at = now;
         }
@@ -803,6 +849,15 @@ static void *ui_thread(void *arg) {
         const uint64_t last = ui->link.last_video_us;
         if (!w.linked) linked_at = 0u;
         else if (!linked_at) linked_at = now;
+        const int other = w.linked && ui->link.peer && tricks_peer && ui->link.peer != tricks_peer;
+        if (other || (!w.linked && tricks_at && now - tricks_at >= TRICKS_GONE_US)) {
+            pthread_mutex_lock(&ui->mu);
+            fpvos_tricks_gone(&ui->tricks, other, (int64_t)(now / 1000u));
+            pthread_mutex_unlock(&ui->mu);
+            tricks_at = 0u;
+        }
+        if (w.linked) tricks_at = now;
+        if (w.linked && ui->link.peer) tricks_peer = ui->link.peer;
         is.data.frozen = linked_at && last >= linked_at && now > last && now - last > 400000u;
         /* with no picture the idle screen covers the video layer, or "LAST PICTURE" keeps what it holds */
         const int picture = last && (on[FPVOS_ROW_NO_SIGNAL] == 1 || now < last || now - last < NO_PICTURE_US);
@@ -831,6 +886,16 @@ static void *ui_thread(void *arg) {
         is.linked = w.linked, is.can_send = w.can_send, is.armed = w.armed | w.bind_armed << 1, is.channel = w.channel;
 
         const int open = is.menu.stage != FPVOS_UI_MENU_CLOSED;
+        static fpvos_trick_view tricks;
+        static fpvos_move_count landed[FPVOS_MOVES];
+        pthread_mutex_lock(&ui->mu);
+        fpvos_tricks_mode(&ui->tricks, (int)on[FPVOS_ROW_TRICKS]);
+        fpvos_tricks_view(&ui->tricks, (int64_t)(now / 1000u), &tricks);
+        is.tricks = ui->tricks.version, is.card = tricks.card;
+        for (int i = 0; i < FPVOS_MOVES; i++) landed[i] = (fpvos_move_count){ ui->tricks.move[i].landed, ui->tricks.move[i].turns };
+        pthread_mutex_unlock(&ui->mu);
+        /* over the picture, not over a menu */
+        const int scored = ui->tricks_page && tricks.on && w.linked && !is.veil && !open && !dji;
         fpvos_video_claim_keys(ui->cfg.video, dji || !keys_ok ? FPVOS_KEYS_NONE : open ? FPVOS_KEYS_MENU : FPVOS_KEYS_OK);
         /* With the HUD off DJI's REC sign and its time show a recording: the preload hides all else of DJI's OSD first,
          * so its screen comes a moment after that is asked */
@@ -899,6 +964,40 @@ static void *ui_thread(void *arg) {
         }
         if (stats_up) (void)fpvos_video_slot(ui->cfg.video, 0, 0, 0), drawn = 0, stats_up = 0, move_us = 0; /* everything again */
 
+        /* the Trick Library, the same way: its page once for each trick, and over it what moves */
+        if (is.menu.library_open && !dji && ui->tricks_page) {
+            static fpvos_ink over;
+            static uint64_t flown_at;
+            static unsigned again;
+            static int theme_was;
+            uint32_t *const page = sc->fixed[sc->front ^ 1];
+            const int fresh = !library_up || again != is.menu.library_again || theme != theme_was;
+            if (!fresh && now - drawn_at < TRICK_US) continue;
+            move_us = (int)TRICK_US;
+            drawn_at = now;
+            pthread_mutex_lock(&sc->mu);
+            sc->live = 0;
+            fpvos_ink dirty = over;
+            if (fresh) {
+                fpvos_tricks_library(ui->tricks_page, page, theme, is.menu.library_sel, landed);
+                fpvos_ink_full(&sc->ink[sc->front ^ 1]);
+                fpvos_ink_full(&sc->composed.ink);
+                fpvos_ink_full(&sc->composed.panels);
+                fpvos_ink_full(&dirty);
+                again = is.menu.library_again, theme_was = theme, flown_at = now;
+            }
+            fpvos_ink_copy(px, page, &dirty);
+            fpvos_ink_reset(&over);
+            fpvos_tricks_library_fly(ui->tricks_page, px, &over, theme, is.menu.library_sel, &landed[is.menu.library_sel], (float)(now - flown_at) * 1e-6f);
+            fpvos_ink_or(&dirty, &over);
+            if (fresh) (void)fpvos_video_overlay_show(ui->cfg.video, px); /* the whole panel at any Picture Size, as Stats */
+            else (void)fpvos_video_overlay_show_dirty(ui->cfg.video, px, &dirty);
+            pthread_mutex_unlock(&sc->mu);
+            shown_small = 0, library_up = 1;
+            continue;
+        }
+        if (library_up) drawn = 0, library_up = 0, move_us = 0;
+
         const int moving = move_us && now - drawn_at >= (uint64_t)move_us;
         /* the HUD: everything but where the menu's cursor is */
         memcpy(&hud_is, &is, sizeof hud_is);
@@ -952,6 +1051,9 @@ static void *ui_thread(void *arg) {
             } else lock_us = locked_us = 0u;
             if (on[FPVOS_ROW_CROSSHAIR] == 1 && !dji && !is.veil) fpvos_ui_hud_crosshair(fixed);
             if (!dji) fpvos_ui_hud_corner(ui->hud, fixed, theme, is.clock, is.stats);
+            if (scored && fpvos_tricks_draw(ui->tricks_page, fixed, NULL, &tricks, theme, tricks.card && ui_osd_stats(&screen), (int64_t)(now / 1000u)) &&
+                (!move_us || move_us > (int)TRICK_US))
+                move_us = (int)TRICK_US;
             fpvos_ink_scan(&sc->ink[back], fixed);
             if (layered) fpvos_ui_hud_panels(ui->hud, sc->pan[back], &sc->panels[back]);
             else memset(&sc->panels[back], 0, sizeof sc->panels[back]);
@@ -1054,6 +1156,8 @@ fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) {
     ui_read_menu(cfg->data_dir, &ui->menu);
     ui_read_page(ui);
     fpvos_ui_page_want(&ui->page, ui->menu.want);
+    ui_tricks_load(ui);
+    ui->tricks_page = fpvos_tricks_page_open(ui->hud);
     char request[320];
     snprintf(request, sizeof request, "%s/fpvos/" TG_FPVOS_STREAM_REC_FILE, cfg->run_root);
     ui->srec = fpvos_srec_new(request, TG_FPVOS_CARD_MEDIA_DIR, TG_FPVOS_CARD_MOUNT, TG_FPVOS_RECORD_MAX_BYTES);
@@ -1066,6 +1170,7 @@ fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) {
     const int roomy = ui->sc.px && ui->sc.fixed[0] && ui->sc.fixed[1] && ui->sc.pan[0] && ui->sc.pan[1];
     if (!roomy || layer != 0 || pthread_create(&ui->thread, NULL, ui_thread, ui) != 0) {
         printf("join: ui: no screen layer: no fpvOS UI\n");
+        fpvos_tricks_page_close(ui->tricks_page);
         fpvos_ui_hud_close(ui->hud);
         ui_screen_free(&ui->sc);
         fpvos_srec_free(ui->srec);
@@ -1083,6 +1188,8 @@ void fpvos_ui_stop(fpvos_ui *ui) {
     pthread_join(ui->thread, NULL);
     if (ui->mover) pthread_join(ui->mover, NULL);
     ui_screen_free(&ui->sc);
+    ui_tricks_save(ui, 1);
+    fpvos_tricks_page_close(ui->tricks_page);
     fpvos_srec_free(ui->srec); /* finishes the file */
     if (ui->writer) (void)waitpid(ui->writer, NULL, 0);
     fpvos_ui_hud_close(ui->hud);

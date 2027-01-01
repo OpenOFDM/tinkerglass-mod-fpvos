@@ -58,6 +58,7 @@ typedef enum {
     FPVOS_ROW_PICTURE, /* percent */
     FPVOS_ROW_SYNC,    /* 1: the air unit's camera follows the screen (fpvos_lead.h), 2: LEAD TIGHT */
     FPVOS_ROW_DYNAMIC, /* Dynamic HUD: 0 off, 1 small, 2 medium, 3 extreme (fpvos_motion.h) */
+    FPVOS_ROW_TRICKS,  /* Trick Score: FPVOS_TRICKS_* (fpvos_ui_tricks.h) */
     FPVOS_ROW_LICENCE, FPVOS_ROW_ZONE, /* fpvos_ui_region.h; the zone is kept by its name */
     FPVOS_ROW_AREA, FPVOS_ROW_COUNTRY,  /* the zone's: not kept */
     /* camera and encoder: sent once, kept here and sent again to an air unit that reports another value */
@@ -67,7 +68,7 @@ typedef enum {
     FPVOS_ROW_KEPT,
     /* kept by the air unit itself */
     FPVOS_ROW_MODE = FPVOS_ROW_KEPT, FPVOS_ROW_ASPECT, FPVOS_ROW_PWR_MODE, FPVOS_ROW_PWR, FPVOS_ROW_STANDBY,
-    FPVOS_ROW_CHANNEL, FPVOS_ROW_CHANNEL_MODE, FPVOS_ROW_BIND, FPVOS_ROW_SEARCH, FPVOS_ROW_RECORD, FPVOS_ROW_STATS,
+    FPVOS_ROW_CHANNEL, FPVOS_ROW_CHANNEL_MODE, FPVOS_ROW_BIND, FPVOS_ROW_SEARCH, FPVOS_ROW_RECORD, FPVOS_ROW_STATS, FPVOS_ROW_LIBRARY,
     FPVOS_ROW_COUNT,
     FPVOS_ROW_NONE = -1
 } fpvos_ui_menu_set;
@@ -127,6 +128,9 @@ typedef struct {
     int     source_default; /* DVR Source until one is chosen here: tinkerglass's Recorder setting */
     int     stats_open;     /* fpvOS's Stats screen, over the menu: it takes the keys */
     int     stats_window;   /* its time span, fpvos_ui_stats_window_s() */
+    int     library_open;   /* fpvOS's Trick Library, over the menu: it takes the keys */
+    int     library_sel;    /* the trick shown */
+    unsigned library_again; /* counts: it is to be flown from the start */
     fpvos_ui_menu_act act[FPVOS_UI_MENU_ACTS];
     unsigned act_head, act_tail;
 } fpvos_ui_menu;
