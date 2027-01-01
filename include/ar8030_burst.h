@@ -77,6 +77,8 @@ void ar8030_burst_symbol_eq(const ar8030_burst_tables *t, ar8030_burst_state *st
 void ar8030_burst_rest(const ar8030_burst_tables *t, ar8030_burst_state *st, int d, ar8030_ci16 *row);
 /* A pair's soft bits, as the decoder begins: [word][bit], > 0: a 0 */
 void ar8030_burst_llr(const ar8030_burst_tables *t, const ar8030_burst_state *st, int pair, int16_t llr[2][AR8030_LDPC_N]);
+/* One pair corrected, with so many passes at most: its word at FPVOS_BURST_H_FAILS, and its FPVOS_BURST_VECS() * 64 bytes. Returns the passes it took. */
+int  ar8030_burst_pair(const ar8030_burst_tables *t, const ar8030_burst_state *st, int pair, int passes, uint32_t *fails, uint8_t *packed);
 /* Half a burst corrected, with so many passes at most: FPVOS_BURST_HEAD_WORDS words, then the bits. Returns the words left wrong. */
 int  ar8030_burst_decode(const ar8030_burst_tables *t, const ar8030_burst_state *st, int half, int passes, uint32_t *head, uint8_t *packed);
 

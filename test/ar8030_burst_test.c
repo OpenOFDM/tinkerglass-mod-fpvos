@@ -64,6 +64,10 @@ static ar8030_ldpc_rate code_of(int mcs) { return mcs == 10 ? AR8030_LDPC_R23 : 
 /* At 10 MHz: how strong somebody else is on the tones beside the link's, 1: as the link itself */
 double burst_test_beside = 0.0;
 
+/* Not all of it by chance: a code word's data bits, given the first of its half (0, 1) and which it is there; header symbol 1's tones, 1 or -1 */
+void (*burst_test_bits)(int half, int word, int data, uint8_t *bits) = 0;
+const int8_t *burst_test_head = 0;
+
 /* A burst as it is sent, from sample LEAD on; `echo`: through a channel with an echo of 6 samples. `sent`: its code words' data bits, a
  * byte a bit, half by half. `which`: symbol 0. Returns the samples. */
 int burst_test_air(const ar8030_burst_tables *t, int mcs, int which, int echo, uint32_t seed, ar8030_cf *air, uint8_t (*sent)[L]);
@@ -84,6 +88,7 @@ int burst_test_air(const ar8030_burst_tables *t, int mcs, int which, int echo, u
         for (int w = 0; w < 2 * pairs; w++) {
             uint8_t *word = sent[half * 2 * pairs + w];
             for (int i = 0; i < data; i++) word[i] = (uint8_t)(rnd() >> 31);
+            if (burst_test_bits) burst_test_bits(half, w, data, word);
             encode(rate, word);
             for (int i = 0; i < L; i++) {
               for (int again = 0; again <= (mcs == -1); again++) {
@@ -107,6 +112,7 @@ int burst_test_air(const ar8030_burst_tables *t, int mcs, int which, int echo, u
         for (int i = 0; i < n; i++) {
             ar8030_cf *to = &bins[i < n / 2 ? fft - n / 2 + i : i - n / 2 + 1];
             if (s == 0) *to = (ar8030_cf){ (float)t->sym0[which][i] * 1.25f, (float)t->sym0[which][i] * 0.83f };
+            else if (s == 1 && burst_test_head) to->re = burst_test_head[i];
             else if (s < 3) to->re = rnd() >> 31 ? 1.0f : -1.0f;
             else *to = (ar8030_cf){ point[s - 3][i][0], is_data[s - 3][i] ? point[s - 3][i][1] : 0.0f };
         }

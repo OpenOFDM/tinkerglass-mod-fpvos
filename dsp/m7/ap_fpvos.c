@@ -42,7 +42,7 @@
 #include "../../include/fpvos_burst_cells.h"
 
 #ifndef REG32
-#define REG32(addr) (*(volatile uint32_t *)(uintptr_t)(addr))
+#define REG32(addr) S2_REG32(addr)
 #endif
 
 #define AP_CYC_PER_MS       416000u /* Standalone Sparrow2 AP Cortex-M7 clock (~416 MHz) */
@@ -1532,12 +1532,7 @@ static uint32_t dsp_done(uint32_t src, uint32_t dst0, uint32_t ddc, uint32_t len
 
 __attribute__((noinline))
 static void ring_copy(uint32_t dst, uint32_t src, uint32_t n) {
-#ifdef FPVOS_HOST_SIM
-    volatile uint32_t *d = S2_PHYS_PTR(volatile uint32_t, dst);
-    const volatile uint32_t *s = S2_PHYS_PTR(const volatile uint32_t, src);
-    uint32_t words = n >> 2;
-    for (uint32_t i = 0u; i < words; i++) d[i] = s[i << 1];
-#else
+#if defined(__arm__)
     uint32_t end = dst + n;
     __asm__ volatile(
         "1:\n\t"
@@ -1555,17 +1550,16 @@ static void ring_copy(uint32_t dst, uint32_t src, uint32_t n) {
         : "r"(end)
         : "r2", "r3", "r4", "r5", "r6", "r8", "r9", "r12", "cc", "memory"
     );
+#else /* simulated: sim/, test/fpvos_twin.c */
+    volatile uint32_t *d = S2_PHYS_PTR(volatile uint32_t, dst);
+    const volatile uint32_t *s = S2_PHYS_PTR(const volatile uint32_t, src);
+    for (uint32_t i = 0u; i < n >> 2; i++) d[i] = s[i << 1];
 #endif
 }
 
 __attribute__((noinline))
 static void fast_copy32(uint32_t dst_addr, uint32_t src_addr, uint32_t nbytes_mult128) {
-#ifdef FPVOS_HOST_SIM
-    volatile uint32_t *d = S2_PHYS_PTR(volatile uint32_t, dst_addr);
-    const volatile uint32_t *s = S2_PHYS_PTR(const volatile uint32_t, src_addr);
-    uint32_t words = nbytes_mult128 >> 2;
-    for (uint32_t i = 0u; i < words; i++) d[i] = s[i];
-#else
+#if defined(__arm__)
     uint32_t end = src_addr + nbytes_mult128;
     __asm__ volatile(
         "1:\n\t"
@@ -1583,6 +1577,10 @@ static void fast_copy32(uint32_t dst_addr, uint32_t src_addr, uint32_t nbytes_mu
         : "r"(end)
         : "r2", "r3", "r4", "r5", "r6", "r8", "r9", "r12", "cc", "memory"
     );
+#else
+    volatile uint32_t *d = S2_PHYS_PTR(volatile uint32_t, dst_addr);
+    const volatile uint32_t *s = S2_PHYS_PTR(const volatile uint32_t, src_addr);
+    for (uint32_t i = 0u; i < nbytes_mult128 >> 2; i++) d[i] = s[i];
 #endif
 }
 

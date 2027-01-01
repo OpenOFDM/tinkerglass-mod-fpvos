@@ -1175,16 +1175,8 @@ static uint32_t exec_wide_pairs(ar8030_burst_tables *t, const uint32_t a[5])
         return g_dsp.lat.burst_pair_us;
     }
 
-    const int r        = rate - 1;
-    const int pairs    = (int)fpvos_burst_pairs((uint32_t)rate, (uint32_t)t->link);
-    const int hopeless = (r == 6) ? 330 : (r == 1 || r == 3) ? 260 : 500;
-    const int tries    = (r == 4 || r == 5) ? FPVOS_BURST_MOST_BASE : FPVOS_BURST_MOST;
-    const ar8030_ldpc_rate code = (r == 6) ? AR8030_LDPC_R23
-                                : (r == 1 || r == 3) ? AR8030_LDPC_R34
-                                                     : AR8030_LDPC_R12;
-    const int bits = AR8030_LDPC_N - ar8030_ldpc_checks(code);
-    const int from = bits / 16;
-    const int to   = (from + 15) / 16; /* == FPVOS_BURST_VECS(rate) */
+    const int pairs = (int)fpvos_burst_pairs((uint32_t)rate, (uint32_t)t->link);
+    const uint32_t pair_bytes = 64u * FPVOS_BURST_VECS((uint32_t)rate);
 
     uint32_t head[FPVOS_BURST_HEAD_WORDS];
     if (p0 == 0) {
@@ -1196,48 +1188,21 @@ static uint32_t exec_wide_pairs(ar8030_burst_tables *t, const uint32_t a[5])
     head[FPVOS_BURST_H_HALF]  = g_dsp.last_half;
     head[FPVOS_BURST_H_PAIRS] = (uint32_t)pairs;
 
-    static uint16_t packed[2 * 7][32];
-    memset(packed, 0, sizeof(packed));
+    static uint8_t packed[2 * 7 * 64];
     int done_pairs = 0;
     uint32_t total_passes = 0u;
 
-    for (int idx = 0; idx < now && (p0 + idx) < pairs; idx++) {
-        int p = p0 + idx;
-        int16_t llr[2][AR8030_LDPC_N];
-        uint8_t word[2][AR8030_LDPC_N];
-        int fails[2];
-        int most = (passes_left < tries) ? passes_left : tries;
-        if (most < 0) most = 0;
-        int n_it = 0;
-
-        ar8030_burst_llr(t, &g_dsp.bst, p, llr);
-        for (int v = 0; v < 2; v++) {
-            for (int i = 0; i < AR8030_LDPC_N; i++) word[v][i] = (uint8_t)(llr[v][i] < 0);
-            fails[v] = ar8030_ldpc_syndrome_at(code, word[v], NULL, NULL);
-        }
-        if (fails[0] > hopeless && fails[1] > hopeless) most = 0;
-        while (n_it < most && (fails[0] || fails[1])) {
-            n_it++;
-            for (int v = 0; v < 2; v++) {
-                if (!fails[v]) continue;
-                fails[v] = ar8030_ldpc_decode_word_at(code, llr[v], NULL, n_it, word[v], NULL);
-            }
-        }
-        passes_left -= n_it;
-        total_passes += (uint32_t)n_it;
-        head[FPVOS_BURST_H_FAILS + p] = (uint32_t)fails[0] | ((uint32_t)n_it << 12) | ((uint32_t)fails[1] << 16);
-
-        for (int v = 0; v < 2; v++) {
-            for (int i = 0; i < bits; i++) {
-                uint16_t *w = &packed[idx * to + (i / 16) % to][2 * (i % 16) + v];
-                *w = (uint16_t)((*w >> 1) | ((uint16_t)word[v][i] << 15));
-            }
-        }
+    for (int idx = 0; idx < now && idx < 2 && (p0 + idx) < pairs; idx++) {
+        const int took = ar8030_burst_pair(t, &g_dsp.bst, p0 + idx, passes_left < 0 ? 0 : passes_left,
+                                           &head[FPVOS_BURST_H_FAILS + p0 + idx],
+                                           packed + (uint32_t)idx * pair_bytes);
+        passes_left  -= took;
+        total_passes += (uint32_t)took;
         done_pairs++;
     }
 
     if (done_pairs > 0) {
-        (void)stage_add(dst_bits, packed, (uint32_t)(done_pairs * to * 64));
+        (void)stage_add(dst_bits, packed, (uint32_t)done_pairs * pair_bytes);
     }
     (void)stage_add(DSP_DMEM_BASE + FPVOS_BURST_AT_HEAD, head, sizeof(head));
     if (dst_info != 0u) {
