@@ -314,6 +314,7 @@ static void rxdfe_arm_dump_dma(uint32_t ring_base, uint32_t ring_len)
     g_rx_fiq_rd_blk = 0u;
 }
 
+#define RXDFE_START_TICKS 4096u /* the list below is through */
 static void rxdfe_fire_start_seq(uint32_t ant_mask)
 {
     uint32_t m = (ant_mask & 0x0fu) << 18;
@@ -357,6 +358,11 @@ static void rxdfe_fire_start_seq(uint32_t ant_mask)
     S2_REG32(MDM_SEQ0_CTRL + 0x14u) = 0x00000010u;
     S2_REG32(MDM_SEQ0_CTRL + 0x10u) = 0x00000001u;
     cm7_dsb();
+    /* The list opens the receivers after 0xa8c ticks (22 us). Our bursts are loaded into the same sequencer, up to some 700 us
+     * ahead: one that had come due during a change of rate went over the list, and nothing was received until the next start
+     * (open-avatar: 6 of 934 starts). So the list is let to its end, 33 us; the count is for a timer that stands still. */
+    const uint32_t t0 = fpvos_sched_lin(bb_timer_read());
+    for (uint32_t w = 0u; w < 8000u && fpvos_sched_sub(fpvos_sched_lin(bb_timer_read()), t0) < RXDFE_START_TICKS; w++) cm7_nop();
 }
 
 static void rxdfe_strobe_boundary(void)

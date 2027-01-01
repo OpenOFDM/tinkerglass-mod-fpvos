@@ -667,6 +667,10 @@ static void test_multipath_and_irc_and_sway(void)
 {
     sim_sched_set_air_cb(NULL, NULL);
 
+    /* The fading below follows the simulated time. For some 35 us it is deep enough to lose two words, whatever the
+     * firmware does; when its start takes longer or shorter, this burst can fall into that. So: a little later. */
+    CHECK(sim_sched_run_for_bb(15000u) == 0);
+
     /* 3. Rician/Rayleigh multipath fading (100 ns @ 20 m/s -> ~389.5 Hz Doppler) via sim_chan. */
     double doppler_hz = (20.0 * 5.839e9) / 299792458.0;
     sim_rf_params_t rf;
