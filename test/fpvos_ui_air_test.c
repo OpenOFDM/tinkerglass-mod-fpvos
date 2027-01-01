@@ -139,10 +139,16 @@ static void test_power_dbm(void) {
     assert(d > 19.8f && d < 20.0f);
     a.dbm = 32.0f;
     assert(fpvos_ui_air_dbm(&a) == 22.0f);
+    assert(fpvos_ui_air_rough(&a));
     a.board = 472;
     a.power = 501;
     a.dbm = 145 / 4.0f;
     assert(fpvos_ui_air_dbm(&a) == 26.0f);
+    assert(fpvos_ui_air_rough(&a));
+    a.board = 4861;
+    assert(!fpvos_ui_air_rough(&a));
+    a.board = 482;
+    assert(!fpvos_ui_air_rough(&a));
 }
 
 int main(void) {
