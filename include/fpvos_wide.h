@@ -208,6 +208,44 @@ static inline void fpvos_wide_start(fpvos_wide_track *t, uint32_t at, int32_t st
     t->late = 0;
 }
 
+/* Carrier offset / SFO helpers: nominal burst period in Q8 1/16-sample units,
+ * matching fpvos_wide_start()'s period*256 + period_q8. */
+static inline uint32_t fpvos_wide_period_nom_q8(const fpvos_wide_shape *s) {
+    const uint32_t whole = s->period_q8 >> 8, part = s->period_q8 & 255u;
+    const uint32_t q = (whole % s->div * 256u + part) * 35u / s->div;
+    return (whole / s->div * 35u) * 256u + q;
+}
+
+/* Sampling Frequency Offset (SFO) in Q32 turns per subcarrier per OFDM symbol
+ * (positive when TX clock runs faster than RX, so burst period < nominal).
+ * Derived purely from the tracked burst period with integer-only multiply-shift:
+ *   K_sfo = round(17 * 2^52 / period_nom_q8)
+ * Clamped to +-80 ppm (+-365072). Returns 0 until 4 bursts are tracked. */
+static inline int32_t fpvos_wide_sfo_q32(const fpvos_wide_track *t) {
+    if (t->taken < 4u) return 0;
+    const int64_t nom_q8 = (int64_t)fpvos_wide_period_nom_q8(&t->s);
+    const int64_t cur_q8 = (int64_t)t->period * 256 + (int64_t)t->period_q8;
+    const int64_t diff_q8 = cur_q8 - nom_q8;
+    const int64_t k_sfo = t->s.per_ms == 44800u ? 98555705ll
+                        : t->s.per_ms == 22400u ? 148119290ll
+                        :                         296238579ll;
+    int64_t sfo = -((diff_q8 * k_sfo) >> 24);
+    if (sfo > 365072ll) sfo = 365072ll;
+    if (sfo < -365072ll) sfo = -365072ll;
+    return (int32_t)sfo;
+}
+
+/* Convert sfo_q32 to tenths of ppm (1 ppm = 17/16 * 1e-6 * 2^32 = 4563.40). */
+static inline int32_t fpvos_wide_sfo_ppm10(int32_t sfo_q32) {
+    return (int32_t)(((int64_t)sfo_q32 * 10 + (sfo_q32 >= 0 ? 2281 : -2281)) / 4563);
+}
+
+/* Sub-8-sample remainder (0..7 samples) dropped by fpvos_wide_window()'s & ~7u mask,
+ * supplied to CEVA-XC AT_LANES (4 bytes/sample) for 1-sample window alignment. */
+static inline uint32_t fpvos_wide_sub(const fpvos_wide_track *t) {
+    return (t->at / 16u + t->s.fft / 32u) & 7u;
+}
+
 /* Symbol k's window: its first sample. The DSP fetches it from a multiple of 64 bytes on. */
 static inline uint32_t fpvos_wide_window(const fpvos_wide_track *t, uint32_t k) {
     const uint32_t first = (t->at / 16u + t->s.fft / 32u) & ~7u, at = first + k * t->s.symbol, all = t->s.wrap / 16u;
@@ -315,6 +353,29 @@ static inline void fpvos_sway_heard(fpvos_sway *w, const fpvos_wide_shape *s, co
         fpvos_sway_point(w, (int32_t)(2u * i - 1u), w->step[i] - w->base + (int32_t)((uint32_t)fpvos_angle(re, im) - due) / (int32_t)s->symbol);
     }
 }
+/* Update sway across two pilot sums separated by 1..12 data symbols (e.g. during BURST_KEEPS
+ * when CP-MRC feeds pilot sums asynchronously at d_prev and d_cur in 0..23). */
+static inline void fpvos_sway_heard_pair(fpvos_sway *w, const fpvos_wide_shape *s,
+                                         uint32_t d_prev, int32_t p_re, int32_t p_im,
+                                         uint32_t d_cur, int32_t q_re, int32_t q_im) {
+    if (d_cur <= d_prev || d_cur - d_prev > 12u || d_cur >= 24u) return;
+    int32_t a = p_re >> 2, b = p_im >> 2, u = q_re >> 2, v = q_im >> 2;
+    int32_t mag = (a < 0 ? -a : a) | (b < 0 ? -b : b) | (u < 0 ? -u : u) | (v < 0 ? -v : v);
+    while (mag >= 32768) { a >>= 1; b >>= 1; u >>= 1; v >>= 1; mag >>= 1; }
+    const int64_t re = (int64_t)u * a + (int64_t)v * b, im = (int64_t)v * a - (int64_t)u * b;
+    if (re == 0 && im == 0) return;
+    const uint32_t span = d_cur - d_prev;
+    uint32_t due = 0u;
+    const int32_t ref_step = w->step[d_prev + 4u];
+    int32_t sum_diff = 0;
+    for (uint32_t i = d_prev + 4u; i <= d_cur + 3u; i++) {
+        due += (uint32_t)w->step[i] * s->symbol - (uint32_t)(w->step[i] - w->step[i - 1u]) * (s->fft / 2u);
+        sum_diff += w->step[i] - ref_step;
+    }
+    const int32_t mean_step = ref_step + sum_diff / (int32_t)span;
+    const int32_t rest = (int32_t)((uint32_t)fpvos_angle(re, im) - due) / (int32_t)(span * s->symbol);
+    fpvos_sway_point(w, (int32_t)(d_prev + d_cur + 6u), mean_step - w->base + rest);
+}
 /* The header's: symbols 1 and 2 have one bit a tone, on one line with symbol 0's, so twice the turn is the carrier's. Up to a quarter of a
  * turn from one to the next, 2,570 Hz either way at 20 MHz. `said`: their rows by the channel, which goes out again. Returns 0 if they do not
  * show it. */
@@ -349,11 +410,17 @@ typedef struct {
     int      swayed;          /* the header showed the carrier: it need not be right ahead of a burst, the mean of many does */
 } fpvos_wide_found;
 
-/* How far behind its place, in our units, by symbol 0 alone: up to a quarter of a symbol either way */
-static inline int32_t fpvos_wide_late(const fpvos_wide_track *t, const volatile uint32_t *num) {
+/* How far behind its place, in our units, by symbol 0 alone: up to a quarter of a symbol either way.
+ * When `sub_aligned` is non-zero, the DSP already applied AT_LANES = 4*fpvos_wide_sub(t), so only
+ * the 0..15/16-sample fractional offset remains. */
+static inline int32_t fpvos_wide_late_ex(const fpvos_wide_track *t, const volatile uint32_t *num, int sub_aligned) {
     const int32_t slope = fpvos_angle((int32_t)num[FPVOS_BURST_SLOPE], (int32_t)num[FPVOS_BURST_SLOPE + 1]);
-    const int32_t early = (int32_t)((t->at + t->s.fft / 2u) & 127u); /* by so much the windows began before their place */
+    const uint32_t mask = sub_aligned ? 15u : 127u;
+    const int32_t early = (int32_t)((t->at + t->s.fft / 2u) & mask); /* by so much the windows began before their place */
     return -(slope >> (t->s.fft == 2048u ? 17 : 18)) - early;
+}
+static inline int32_t fpvos_wide_late(const fpvos_wide_track *t, const volatile uint32_t *num) {
+    return fpvos_wide_late_ex(t, num, 0);
 }
 
 /* What the carrier has turned between the data's windows, by what the symbols were turned back with */
@@ -370,7 +437,7 @@ static inline void fpvos_wide_back(uint32_t way, int32_t *c, int32_t *d) {
 }
 
 /* `w`: each symbol's own carrier, 0: all had t->step. What is found is against t->step either way. */
-static inline fpvos_wide_found fpvos_wide_look(const fpvos_wide_track *t, const volatile uint32_t *num, const fpvos_sway *w) {
+static inline fpvos_wide_found fpvos_wide_look_ex(const fpvos_wide_track *t, const volatile uint32_t *num, const fpvos_sway *w, int sub_aligned) {
     fpvos_wide_found f = { 0, 0, 0, 0, 0, 0 };
     int few = 0;
     int64_t re = 0, im = 0, all = 0, alike = 0, re1 = 0, im1 = 0, all1 = 0;
@@ -425,7 +492,7 @@ static inline fpvos_wide_found fpvos_wide_look(const fpvos_wide_track *t, const 
         alike += (((int64_t)u * a + (int64_t)v * b) >> 12) * c - (((int64_t)v * a - (int64_t)u * b) >> 12) * d;
     }
     f.ours = turned_alike && FPVOS_SYM0_FITS((int32_t)num[FPVOS_BURST_ALONG], (int32_t)num[FPVOS_BURST_ALL]);
-    f.late = fpvos_wide_late(t, num);
+    f.late = fpvos_wide_late_ex(t, num, sub_aligned);
     f.half = f.ours && alike < 0;
     if (f.half) f.late += (int32_t)(8u * t->s.fft);
     if (w) {
@@ -436,6 +503,9 @@ static inline fpvos_wide_found fpvos_wide_look(const fpvos_wide_track *t, const 
     f.sure = f.ours && !few && f.step <= half && f.step >= -half;
     if (few) f.step = f.step > half ? half : f.step < -half ? -half : f.step; /* no leap on such a burst's word: it can have jumped in its middle */
     return f;
+}
+static inline fpvos_wide_found fpvos_wide_look(const fpvos_wide_track *t, const volatile uint32_t *num, const fpvos_sway *w) {
+    return fpvos_wide_look_ex(t, num, w, 0);
 }
 
 /* On to the next one. `f`: 0 if this one could not be looked at */

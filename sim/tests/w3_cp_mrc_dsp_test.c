@@ -490,6 +490,7 @@ static void run_burst_cp_dsp_case(int mcs)
     CHECK(s2_bus_read(CP_YHEAD_ADDR, g_yhead_ref,
                       3u * 4u * (size_t)g_bt.tones * sizeof(fpvos_cp_ci16)) == 0);
     fpvos_cp_mrc_init_wide(&g_cp_ref, 4u, FPVOS_BURST_ID_BUILT);
+    g_cp_ref.cir_enable = (cp.req_flags & FPVOS_CP_F_CIR) ? 1u : 0u;
     const fpvos_cp_ci16 *yh_ptr[3][4];
     fpvos_cp_ci16 *w_ptr[4];
     for (int s = 0; s < 3; s++) for (int a = 0; a < 4; a++) yh_ptr[s][a] = g_yhead_ref[s][a];

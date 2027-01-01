@@ -83,9 +83,13 @@ static uint32_t g_rx_door2_en;
 static uint32_t g_rx_door2_wr0;
 static uint32_t g_rx_door2_long;     /* asked for: FPVOS_L1C_FLAG_LONG */
 static uint32_t g_rx_door2_is_long;  /* the rings as they are armed (nothing here may start as other than 0) */
+static uint8_t  g_rx_iqmc_en[RXDFE_NUM_LANES];
+static int16_t  g_rx_iqmc_w5[RXDFE_NUM_LANES];
+static uint16_t g_rx_iqmc_w6[RXDFE_NUM_LANES];
+static uint8_t  g_rx_iqmc_gen;
 #define g_rx_door2_words (g_rx_door2_is_long ? DOOR2_RING_LONG : DOOR2_RING_WORDS)
 static int      g_rx_timer_started;
-static void rxdfe_stop(void);
+static L1C_MINSIZE void rxdfe_stop(void);
 
 /* Symbolic Sparrow2 RXDFE 40-word descriptor bitfields (matching docs/SPARROW2_RXDFE.md). */
 #define RXDFE_D0_SEG(cp0, fft_log2, cp1) (((uint32_t)(cp1) << 17) | ((uint32_t)(fft_log2) << 13) | (uint32_t)(cp0))
@@ -139,13 +143,22 @@ static inline uint32_t rxdfe_lane_base(unsigned lane)
     return RXDFE_LANE0_BASE + lane * RXDFE_LANE_STRIDE;
 }
 
-static void rxdfe_fill_slot(unsigned lane, uint32_t slot,
+static L1C_COLD void rxdfe_fill_slot(unsigned lane, uint32_t slot,
                             const struct fpvos_l1c_rxdfe_cfg *rc,
                             uint32_t nco_step, uint32_t resamp_step)
 {
     uint32_t *d = g_rx_desc_ring[lane][slot];
     for (unsigned i = 0u; i < RXDFE_DESC_WORDS; i++) d[i] = k_rxdfe_template[i];
     d[6]  = rc->d6;
+    if (g_rx_iqmc_en[lane]) {
+        /* Silicon-verified: clear ONLY d[6] bit 20 (1-tap IQMC); keep bit 21 = 1 (5-tap FIR bypassed). */
+        d[6]  = (d[6] & ~0x00100000u) | 0x00200000u;
+        d[13] = fpvos_l1c_rx_iqmc_d13(g_rx_iqmc_w5[lane],
+                                      g_rx_iqmc_w6[lane] ? g_rx_iqmc_w6[lane] : FPVOS_L1C_RX_IQMC_W6_UNITY);
+    } else {
+        d[6] |= 0x00300000u;
+        d[13] = RXDFE_D13_IQMC_Q_UNITY;
+    }
     d[7]  = rc->d7;
     d[29] = nco_step;
     d[32] = resamp_step;
@@ -178,7 +191,7 @@ static void rxdfe_fill_slot(unsigned lane, uint32_t slot,
     if (g_rx_seq[lane] >= 255u) g_rx_seq[lane] = 0u;
 }
 
-static void rxdfe_init_lane(unsigned lane, const struct fpvos_l1c_rxdfe_cfg *rc,
+static L1C_MINSIZE void rxdfe_init_lane(unsigned lane, const struct fpvos_l1c_rxdfe_cfg *rc,
                             uint32_t nco_step, uint32_t resamp_step)
 {
     uint32_t rst_bit = 1u << (lane + 1u);
@@ -215,7 +228,7 @@ static void rxdfe_init_lane(unsigned lane, const struct fpvos_l1c_rxdfe_cfg *rc,
     cm7_isb();
 }
 
-static void rxdfe_start_modem_timer(void)
+static L1C_MINSIZE void rxdfe_start_modem_timer(void)
 {
     if (g_rx_timer_started) return;
     uint32_t mux = S2_REG32(MDM_CLK_BASE + 0x00u);
@@ -250,7 +263,7 @@ static void rxdfe_door2_stop(void)
     cm7_dsb();
 }
 
-static void rxdfe_door2_arm(uint32_t ant_mask, uint32_t ring_base,
+static L1C_MINSIZE void rxdfe_door2_arm(uint32_t ant_mask, uint32_t ring_base,
                             uint32_t lane_stride, uint32_t ring_words)
 {
     for (uint32_t off = 0x4cu; off <= 0xb4u; off += 4u) {
@@ -280,7 +293,7 @@ static void rxdfe_door2_arm(uint32_t ant_mask, uint32_t ring_base,
     g_rx_door2_wr0 = S2_REG32(DOOR2_WR_CNT);
 }
 
-static void rxdfe_arm_dump_dma(uint32_t ring_base, uint32_t ring_len)
+static L1C_MINSIZE void rxdfe_arm_dump_dma(uint32_t ring_base, uint32_t ring_len)
 {
     for (uint32_t off = 0x4cu; off <= 0xb4u; off += 4u) {
         S2_REG32(BUS_QOS_BASE + off) = 0x00040060u;
@@ -315,7 +328,7 @@ static void rxdfe_arm_dump_dma(uint32_t ring_base, uint32_t ring_len)
 }
 
 #define RXDFE_START_TICKS 4096u /* the list below is through */
-static void rxdfe_fire_start_seq(uint32_t ant_mask)
+static L1C_MINSIZE void rxdfe_fire_start_seq(uint32_t ant_mask)
 {
     uint32_t m = (ant_mask & 0x0fu) << 18;
     S2_REG32(0x52000c14u) = 0u;
@@ -365,7 +378,7 @@ static void rxdfe_fire_start_seq(uint32_t ant_mask)
     for (uint32_t w = 0u; w < 8000u && fpvos_sched_sub(fpvos_sched_lin(bb_timer_read()), t0) < RXDFE_START_TICKS; w++) cm7_nop();
 }
 
-static void rxdfe_strobe_boundary(void)
+static L1C_COLD void rxdfe_strobe_boundary(void)
 {
     if (g_rx_active_mask == 0u) return;
 
@@ -409,7 +422,7 @@ static void rxdfe_strobe_boundary(void)
     }
 }
 
-static enum fpvos_l1c_status rxdfe_start(uint32_t ant_mask, uint32_t rate_mode,
+static L1C_MINSIZE enum fpvos_l1c_status rxdfe_start(uint32_t ant_mask, uint32_t rate_mode,
                                          uint32_t nco_step, uint32_t custom_step,
                                          uint32_t want_door2)
 {
@@ -492,7 +505,7 @@ static enum fpvos_l1c_status rxdfe_start(uint32_t ant_mask, uint32_t rate_mode,
     return FPVOS_L1C_OK;
 }
 
-static void rxdfe_switch_rate_live(uint32_t rate_mode, uint32_t custom_step, uint32_t want_door2)
+static L1C_MINSIZE void rxdfe_switch_rate_live(uint32_t rate_mode, uint32_t custom_step, uint32_t want_door2)
 {
     uint32_t mask = g_rx_active_mask;
     uint32_t nco  = g_rx_nco_step;
@@ -543,7 +556,7 @@ static void rxdfe_read_hw_telemetry(volatile uint32_t hw_pwr[4], volatile uint32
 /* Measure genuine 12-bit mean I^2+Q^2 across the most recent completed 1 ms block in
  * IQ_RING_BASE (128 strided samples, ~1.5 us on 390 MHz CM7). Hardware RXDFE_POWER clamps to
  * full-scale 0x007fe002 when ChFIR is bypassed; reading IQ_RING gives exact post-DCOC power. */
-static void rxdfe_measure_power(volatile uint32_t pwr_out[4])
+static __attribute__((noinline)) void rxdfe_measure_power(volatile uint32_t pwr_out[4])
 {
     for (unsigned a = 0u; a < 4u; a++) pwr_out[a] = 0u;
     if (g_rx_active_mask == 0u || g_rx_ring_len == 0u || g_rx_block_bytes < 1024u) return;
@@ -617,7 +630,7 @@ static void rxdfe_measure_power(volatile uint32_t pwr_out[4])
 
 /* Optional FIQ1 ring copy (0x73280000, 4 x 64 KiB) for non-ring callers such as `tx-cal`.
  * Deinterleaves one antenna from IQ_RING_BASE (8 B/sample 2-ant 16-bit) into FIQ_RING_BASE. */
-static void rxdfe_publish_fiq1(volatile uint32_t *l1c_shm, const volatile uint32_t rx_pwr[4])
+static L1C_MINSIZE void rxdfe_publish_fiq1(volatile uint32_t *l1c_shm, const volatile uint32_t rx_pwr[4])
 {
     if (l1c_shm[0] != FIQ_MAGIC_WORD || g_rx_active_mask == 0u || g_rx_block_bytes != 122880u) return;
     uint32_t cur = S2_REG32(DUMP_DMA_BASE + 0x5cu);
@@ -692,6 +705,266 @@ static void rxdfe_set_nco(uint32_t nco_step)
     rxdfe_strobe_boundary();
 }
 
+static uint32_t rxdfe_iqmc_mask_word(void)
+{
+    uint32_t mask = 0u;
+    for (unsigned l = 0u; l < RXDFE_NUM_LANES; l++) {
+        if (g_rx_iqmc_en[l]) mask |= (1u << l);
+    }
+    return (mask & 0x0fu) | ((uint32_t)g_rx_iqmc_gen << 8);
+}
+
+static L1C_MINSIZE uint32_t rxdfe_set_iqmc(unsigned lane, uint32_t en, int16_t w5, uint16_t w6, int strobe)
+{
+    lane &= 3u;
+    if (en) {
+        if (w5 >  FPVOS_L1C_RX_IQMC_W5_MAX) w5 =  FPVOS_L1C_RX_IQMC_W5_MAX;
+        if (w5 < -FPVOS_L1C_RX_IQMC_W5_MAX) w5 = -FPVOS_L1C_RX_IQMC_W5_MAX;
+        if (w6 < FPVOS_L1C_RX_IQMC_W6_MIN) w6 = FPVOS_L1C_RX_IQMC_W6_MIN;
+        if (w6 > FPVOS_L1C_RX_IQMC_W6_MAX) w6 = FPVOS_L1C_RX_IQMC_W6_MAX;
+        g_rx_iqmc_en[lane] = 1u;
+        g_rx_iqmc_w5[lane] = w5;
+        g_rx_iqmc_w6[lane] = w6;
+    } else {
+        g_rx_iqmc_en[lane] = 0u;
+        g_rx_iqmc_w5[lane] = 0;
+        g_rx_iqmc_w6[lane] = FPVOS_L1C_RX_IQMC_W6_UNITY;
+    }
+    uint32_t d13 = en ? fpvos_l1c_rx_iqmc_d13(w5, w6) : RXDFE_D13_IQMC_Q_UNITY;
+    for (uint32_t s = 0u; s < RXDFE_DESC_SLOTS; s++) {
+        if (en) g_rx_desc_ring[lane][s][6] = (g_rx_desc_ring[lane][s][6] & ~0x00100000u) | 0x00200000u;
+        else    g_rx_desc_ring[lane][s][6] |= 0x00300000u;
+        g_rx_desc_ring[lane][s][13] = d13;
+    }
+    cm7_dsb();
+    if (strobe) rxdfe_strobe_boundary();
+    g_rx_iqmc_gen++;
+    return rxdfe_iqmc_mask_word();
+}
+
+static struct {
+    uint64_t acc_ii[RXDFE_NUM_LANES];
+    uint64_t acc_qq[RXDFE_NUM_LANES];
+    int64_t  acc_iq[RXDFE_NUM_LANES];
+    uint16_t pre_err[RXDFE_NUM_LANES];
+    uint16_t post_err[RXDFE_NUM_LANES];
+    uint16_t best_err[RXDFE_NUM_LANES];
+    uint8_t  locked[RXDFE_NUM_LANES];
+    uint8_t  bursts_a[RXDFE_NUM_LANES];
+    uint32_t wait_done;
+    uint32_t cooldown;
+    uint32_t last_ctx;
+    uint32_t updates;
+    uint32_t rollbacks;
+    uint32_t calls;
+    uint32_t ok_bursts;
+    uint32_t solves;
+    uint32_t last_var;
+} g_rx_iqmc_cal;
+
+static L1C_COLD void rxdfe_iqmc_publish_tlm(void)
+{
+    volatile struct fpvos_rx_iqmc_tlm *t =
+        S2_PHYS_PTR(volatile struct fpvos_rx_iqmc_tlm, FPVOS_L1C_RX_IQMC_TLM_ADDR);
+    t->en_mask   = rxdfe_iqmc_mask_word();
+    t->updates   = g_rx_iqmc_cal.updates;
+    t->rollbacks = g_rx_iqmc_cal.rollbacks;
+    for (unsigned a = 0u; a < RXDFE_NUM_LANES; a++) {
+        uint16_t w6 = g_rx_iqmc_w6[a] ? g_rx_iqmc_w6[a] : FPVOS_L1C_RX_IQMC_W6_UNITY;
+        t->w[a]   = ((uint32_t)w6 << 16) | (uint16_t)g_rx_iqmc_w5[a];
+        t->err[a] = (uint32_t)g_rx_iqmc_cal.pre_err[a] |
+                    ((uint32_t)g_rx_iqmc_cal.post_err[a] << 16);
+    }
+    t->calls     = g_rx_iqmc_cal.calls;
+    t->ok_bursts = g_rx_iqmc_cal.ok_bursts;
+    t->solves    = g_rx_iqmc_cal.solves;
+    t->last_var  = g_rx_iqmc_cal.last_var;
+    cm7_dsb();
+    t->magic = FPVOS_L1C_RX_IQMC_TLM_MAGIC;
+    cm7_dsb();
+}
+
+static L1C_COLD void rxdfe_iqmc_cal_reset(void)
+{
+    volatile uint8_t *p = (volatile uint8_t *)&g_rx_iqmc_cal;
+    for (size_t i = 0u; i < sizeof(g_rx_iqmc_cal); i++) p[i] = 0u;
+}
+
+static L1C_COLD uint32_t rxdfe_iqmc_sample_step(uint32_t ring_off_words, uint32_t ctx_word, uint32_t wr_snap)
+{
+    if (!g_rx_door2_en || g_rx_active_mask != 0x0fu || g_rx_door2_words < 16384u) {
+        return rxdfe_iqmc_mask_word();
+    }
+    g_rx_iqmc_cal.calls++;
+    if (g_rx_iqmc_cal.calls == 1u || (g_rx_iqmc_cal.calls & 31u) == 0u) rxdfe_iqmc_publish_tlm();
+    if (ctx_word != g_rx_iqmc_cal.last_ctx) {
+        g_rx_iqmc_cal.last_ctx = ctx_word;
+        g_rx_iqmc_cal.wait_done = 0u;
+        g_rx_iqmc_cal.cooldown = 32u;
+        for (unsigned a = 0u; a < RXDFE_NUM_LANES; a++) {
+            g_rx_iqmc_cal.bursts_a[a] = 0u;
+            g_rx_iqmc_cal.acc_ii[a] = 0u;
+            g_rx_iqmc_cal.acc_qq[a] = 0u;
+            g_rx_iqmc_cal.acc_iq[a] = 0;
+        }
+        return rxdfe_iqmc_mask_word();
+    }
+    if (g_rx_iqmc_cal.wait_done != 0u) {
+        uint32_t done0 = S2_REG32(rxdfe_lane_base(0u) + 0xbcu);
+        if (g_rx_iqmc_cal.wait_done > g_rx_submitted[0]) {
+            /* RXDFE restarted (g_rx_submitted reset); new descriptors already carry latest d[13]. */
+            g_rx_iqmc_cal.wait_done = 0u;
+            g_rx_iqmc_cal.cooldown = 8u;
+        } else if ((int32_t)(done0 - g_rx_iqmc_cal.wait_done) >= 0) {
+            g_rx_iqmc_cal.wait_done = 0u;
+            g_rx_iqmc_cal.cooldown = 8u; /* flush 2 ms Door 2 ring */
+        }
+        return rxdfe_iqmc_mask_word();
+    }
+    if (g_rx_iqmc_cal.cooldown > 0u) {
+        g_rx_iqmc_cal.cooldown--;
+        return rxdfe_iqmc_mask_word();
+    }
+
+    const uint32_t words  = g_rx_door2_words;
+    const uint32_t off    = ring_off_words % words;
+    const uint32_t stride = 23u;
+    const uint32_t wr_now = S2_REG32(DOOR2_WR_CNT);
+    const uint32_t delay  = wr_now - wr_snap;
+    const uint32_t wr_pos = (wr_now - g_rx_door2_wr0) % words;
+    const uint32_t age    = (wr_pos + words - off) % words;
+    if ((wr_snap && delay > words / 2u) || age < 255u * stride + 64u || age >= words - 2048u) {
+        if (g_rx_iqmc_cal.ok_bursts == 0u) {
+            g_rx_iqmc_cal.last_var = ((delay & 0xffffu) << 16) | (age & 0xffffu);
+        }
+        return rxdfe_iqmc_mask_word();
+    }
+    g_rx_iqmc_cal.ok_bursts++;
+
+    int any_ready = 0;
+    for (unsigned a = 0u; a < RXDFE_NUM_LANES; a++) {
+        if (g_rx_iqmc_cal.locked[a] || g_rx_iqmc_cal.bursts_a[a] >= 32u) {
+            if (g_rx_iqmc_cal.bursts_a[a] >= 32u) any_ready = 1;
+            continue;
+        }
+        int32_t sum_i = 0, sum_q = 0;
+        uint32_t vii = 0u, vqq = 0u;
+        int32_t ciq = 0;
+        uint32_t idx = off;
+        const uint32_t base = g_rx_ring_base + a * DOOR2_LANE_STRIDE;
+        for (uint32_t k = 0u; k < 256u; k++) {
+            const volatile int16_t *p = S2_PHYS_PTR(const volatile int16_t, base + idx * 4u);
+            int32_t vi = p[0], vq = p[1];
+            sum_i += vi; sum_q += vq;
+            vii += (uint32_t)(vi * vi);
+            vqq += (uint32_t)(vq * vq);
+            ciq += vi * vq;
+            idx += stride;
+            if (idx >= words) idx -= words;
+        }
+        const int32_t mi = sum_i >> 8, mq = sum_q >> 8;
+        const uint32_t dc_ii = (uint32_t)(mi * mi) << 8;
+        const uint32_t dc_qq = (uint32_t)(mq * mq) << 8;
+        uint32_t vi256 = (vii > dc_ii) ? (vii - dc_ii) : 0u;
+        uint32_t vq256 = (vqq > dc_qq) ? (vqq - dc_qq) : 0u;
+        if (vi256 >= 409600u && vq256 >= 409600u && vi256 <= 64000000u && vq256 <= 64000000u) {
+            g_rx_iqmc_cal.acc_ii[a] += (uint64_t)vi256;
+            g_rx_iqmc_cal.acc_qq[a] += (uint64_t)vq256;
+            g_rx_iqmc_cal.acc_iq[a] += (int64_t)(ciq - ((mi * mq) << 8));
+            if (++g_rx_iqmc_cal.bursts_a[a] >= 32u) any_ready = 1;
+        }
+    }
+
+    if (!any_ready) return rxdfe_iqmc_mask_word();
+
+    int any_changed = 0;
+    int any_solved = 0;
+    for (unsigned a = 0u; a < RXDFE_NUM_LANES; a++) {
+        if (g_rx_iqmc_cal.bursts_a[a] < 32u) continue;
+        any_solved = 1;
+        if (a == 2u) g_rx_iqmc_cal.last_var = (uint32_t)(g_rx_iqmc_cal.acc_ii[a] >> 13);
+        int16_t dw5 = 0;
+        uint16_t dw6 = FPVOS_L1C_RX_IQMC_W6_UNITY;
+        if (fpvos_l1c_rx_iqmc_solve(g_rx_iqmc_cal.acc_ii[a], g_rx_iqmc_cal.acc_qq[a],
+                                    g_rx_iqmc_cal.acc_iq[a], 8192u, &dw5, &dw6)) {
+            g_rx_iqmc_cal.solves++;
+            int32_t e5 = dw5 < 0 ? -dw5 : dw5;
+            int32_t e6 = (int32_t)dw6 - (int32_t)FPVOS_L1C_RX_IQMC_W6_UNITY;
+            if (e6 < 0) e6 = -e6;
+            uint16_t err = (uint16_t)(e5 + e6);
+            if (g_rx_iqmc_cal.pre_err[a] == 0u && !g_rx_iqmc_en[a]) {
+                g_rx_iqmc_cal.pre_err[a] = err;
+                g_rx_iqmc_cal.best_err[a] = err;
+            }
+            g_rx_iqmc_cal.post_err[a] = err;
+            if (g_rx_iqmc_en[a] &&
+                (err > (uint16_t)(g_rx_iqmc_cal.pre_err[a] + 64u) ||
+                 (g_rx_iqmc_cal.best_err[a] != 0xffffu && err > (uint16_t)(g_rx_iqmc_cal.best_err[a] + 80u)))) {
+                (void)rxdfe_set_iqmc(a, 0u, 0, FPVOS_L1C_RX_IQMC_W6_UNITY, 0);
+                g_rx_iqmc_cal.locked[a] = 1u;
+                g_rx_iqmc_cal.rollbacks++;
+                g_rx_iqmc_cal.updates++;
+                any_changed = 1;
+            } else {
+                if (err < g_rx_iqmc_cal.best_err[a]) g_rx_iqmc_cal.best_err[a] = err;
+                uint16_t min_err = g_rx_iqmc_en[a] ? 12u : 32u;
+                if (!g_rx_iqmc_cal.locked[a] && err >= min_err) {
+                    int16_t cur_w5 = g_rx_iqmc_w5[a];
+                    uint16_t cur_w6 = g_rx_iqmc_w6[a] ? g_rx_iqmc_w6[a] : FPVOS_L1C_RX_IQMC_W6_UNITY;
+                    int16_t nw5 = cur_w5;
+                    uint16_t nw6 = cur_w6;
+                    fpvos_l1c_rx_iqmc_compose(cur_w5, cur_w6, dw5, dw6, &nw5, &nw6);
+                    int32_t d5 = (int32_t)nw5 - (int32_t)cur_w5;
+                    int32_t d6 = (int32_t)nw6 - (int32_t)cur_w6;
+                    if (d5 < 0) d5 = -d5;
+                    if (d6 < 0) d6 = -d6;
+                    if (d5 >= 4 || d6 >= 4) {
+                        (void)rxdfe_set_iqmc(a, 1u, nw5, nw6, 0);
+                        g_rx_iqmc_cal.updates++;
+                        any_changed = 1;
+                    }
+                }
+            }
+        }
+        g_rx_iqmc_cal.bursts_a[a] = 0u;
+        g_rx_iqmc_cal.acc_ii[a] = 0u;
+        g_rx_iqmc_cal.acc_qq[a] = 0u;
+        g_rx_iqmc_cal.acc_iq[a] = 0;
+    }
+    if (any_changed) {
+        g_rx_iqmc_cal.wait_done = g_rx_submitted[0];
+        for (unsigned a = 0u; a < RXDFE_NUM_LANES; a++) {
+            g_rx_iqmc_cal.bursts_a[a] = 0u;
+            g_rx_iqmc_cal.acc_ii[a] = 0u;
+            g_rx_iqmc_cal.acc_qq[a] = 0u;
+            g_rx_iqmc_cal.acc_iq[a] = 0;
+        }
+        rxdfe_iqmc_publish_tlm();
+    } else if (any_solved) {
+        g_rx_iqmc_cal.cooldown = 64u;
+        rxdfe_iqmc_publish_tlm();
+    }
+    return rxdfe_iqmc_mask_word();
+}
+
+static L1C_MINSIZE uint32_t rxdfe_reset_iqmc(void)
+{
+    for (unsigned lane = 0u; lane < RXDFE_NUM_LANES; lane++) {
+        g_rx_iqmc_en[lane] = 0u;
+        g_rx_iqmc_w5[lane] = 0;
+        g_rx_iqmc_w6[lane] = FPVOS_L1C_RX_IQMC_W6_UNITY;
+        for (uint32_t s = 0u; s < RXDFE_DESC_SLOTS; s++) {
+            g_rx_desc_ring[lane][s][6] |= 0x00300000u;
+            g_rx_desc_ring[lane][s][13] = RXDFE_D13_IQMC_Q_UNITY;
+        }
+    }
+    cm7_dsb();
+    g_rx_iqmc_gen++;
+    rxdfe_iqmc_cal_reset();
+    rxdfe_iqmc_publish_tlm();
+    return rxdfe_iqmc_mask_word();
+}
+
 static void rxdfe_set_dcoc_bypass(int bypass)
 {
     for (unsigned lane = 0u; lane < RXDFE_NUM_LANES; lane++) {
@@ -704,7 +977,7 @@ static void rxdfe_set_dcoc_bypass(int bypass)
     rxdfe_strobe_boundary();
 }
 
-static int rxdfe_measure_dc(uint32_t ant_mask, int32_t mean_i[4], int32_t mean_q[4])
+static L1C_MINSIZE int rxdfe_measure_dc(uint32_t ant_mask, int32_t mean_i[4], int32_t mean_q[4])
 {
     for (unsigned a = 0u; a < 4u; a++) { mean_i[a] = 0; mean_q[a] = 0; }
     uint32_t mask = (ant_mask ? ant_mask : g_rx_active_mask) & 0x0fu;
@@ -790,7 +1063,7 @@ static int rxdfe_measure_dc(uint32_t ant_mask, int32_t mean_i[4], int32_t mean_q
     return 1;
 }
 
-static void rxdfe_stop(void)
+static L1C_MINSIZE void rxdfe_stop(void)
 {
     g_rx_active_mask = 0u;
     S2_REG32(MDM_SEQ0_CTRL + 0x10u) = 0u;

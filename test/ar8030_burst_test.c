@@ -452,8 +452,70 @@ static void test_louder(void) {
     }
 }
 
+static void test_still_spur_scale(int f, const int16_t levels[4], const char *tag) {
+    static ar8030_ci16 truth[1728], sp[1728], out_none[1728], out_spur[1728];
+    static int16_t power[1728];
+    const int n = 1728;
+    g_seed = 0x5455u;
+    for (int i = 0; i < n; i++) {
+        power[i] = 16384;
+        truth[i].i = levels[rnd() & 3u];
+        truth[i].q = levels[rnd() & 3u];
+    }
+    /* Complex AM+PM spur coupling at lags 54 and 55 (cold Lite+ 598.6 kHz profile). */
+    const double c54_lo_r =  0.040, c54_lo_i =  0.055;
+    const double c54_hi_r = -0.020, c54_hi_i = -0.060;
+    const double c55_lo_r =  0.070, c55_lo_i =  0.095;
+    const double c55_hi_r = -0.035, c55_hi_i = -0.110;
+    for (int i = 0; i < n; i++) {
+        double re = truth[i].i, im = truth[i].q;
+        if (i >= 54) {
+            re += c54_lo_r * truth[i - 54].i - c54_lo_i * truth[i - 54].q;
+            im += c54_lo_r * truth[i - 54].q + c54_lo_i * truth[i - 54].i;
+        }
+        if (i + 54 < n) {
+            re += c54_hi_r * truth[i + 54].i - c54_hi_i * truth[i + 54].q;
+            im += c54_hi_r * truth[i + 54].q + c54_hi_i * truth[i + 54].i;
+        }
+        if (i >= 55) {
+            re += c55_lo_r * truth[i - 55].i - c55_lo_i * truth[i - 55].q;
+            im += c55_lo_r * truth[i - 55].q + c55_lo_i * truth[i - 55].i;
+        }
+        if (i + 55 < n) {
+            re += c55_hi_r * truth[i + 55].i - c55_hi_i * truth[i + 55].q;
+            im += c55_hi_r * truth[i + 55].q + c55_hi_i * truth[i + 55].i;
+        }
+        sp[i].i = (int16_t)lround(re);
+        sp[i].q = (int16_t)lround(im);
+    }
+    memcpy(out_none, sp, sizeof sp);
+    memcpy(out_spur, sp, sizeof sp);
+    ar8030_burst_still(n, 0, 0, power, f, out_none);
+    ar8030_burst_still_spur(n, 0, 0, power, f, 0u, 0u, sp);
+    assert(memcmp(out_none, sp, sizeof sp) == 0);
+    ar8030_burst_still_spur(n, 0, 0, power, f, 54u, 55u, out_spur);
+    double e_raw = 0.0, e_fix = 0.0;
+    for (int i = 0; i < n; i++) {
+        double dr0 = (double)out_none[i].i - truth[i].i, dq0 = (double)out_none[i].q - truth[i].q;
+        double dr1 = (double)out_spur[i].i - truth[i].i, dq1 = (double)out_spur[i].q - truth[i].q;
+        e_raw += dr0 * dr0 + dq0 * dq0;
+        e_fix += dr1 * dr1 + dq1 * dq1;
+    }
+    double gain_db = 10.0 * log10(e_raw / (e_fix > 1.0 ? e_fix : 1.0));
+    printf("ar8030_burst_test: sparse still spur(54,55) [%s] EVM gain = +%.2f dB\n", tag, gain_db);
+    assert(gain_db >= 3.0);
+}
+
+static void test_still_spur(void) {
+    static const int16_t lv_nom[4] = { -243, -81, 81, 243 };
+    static const int16_t lv_hi[4]  = { -384, -128, 128, 384 };
+    test_still_spur_scale(324, lv_nom, "nominal");
+    test_still_spur_scale(512, lv_hi, "high-amp");
+}
+
 int main(void) {
     if (getenv("ONLY_LOUDER")) { test_louder(); return 0; }
+    test_still_spur();
     test_tables();
     test_sym0();
     test_four();

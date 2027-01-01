@@ -150,6 +150,7 @@
         "max": 65536
       },
       "fpvos_cp.bin": {
+        "cflags": ["-mfloat-abi=hard", "-mfpu=fpv5-sp-d16", "-ffp-contract=fast", "-fno-math-errno", "-fno-trapping-math"],
         "src": "dsp/m7/cp_fpvos.c",
         "ld": "dsp/m7/cp_fpvos.ld",
         "max": 65536

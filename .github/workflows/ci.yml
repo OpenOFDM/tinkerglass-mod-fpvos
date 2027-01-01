@@ -85,6 +85,8 @@ jobs:
           /tmp/fpvos_wide_test
           cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude -Igen -DFPVOS_BURST_LIB $BURST test/fpvos_cp_mrc_test.c -lm -o /tmp/fpvos_cp_mrc_test
           /tmp/fpvos_cp_mrc_test
+          cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude service/ar8030_ldpc.c test/fpvos_harq_test.c -lm -o /tmp/fpvos_harq_test
+          /tmp/fpvos_harq_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_again_test.c -o /tmp/fpvos_again_test
           /tmp/fpvos_again_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_early_test.c -lm -o /tmp/fpvos_early_test

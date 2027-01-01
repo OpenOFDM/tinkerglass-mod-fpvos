@@ -223,7 +223,9 @@ static inline void s2_ap_mpu_init_fpvos(void)
     cm7_mpu_set_region(6u,  0x71200000u, CM7_RASR_SIZE_1M,   CM7_RASR_ATTR_RAM_RW_XN);
     /* R7: DSP DMEM bus window 0x72000000 (512 KiB, Non-Cacheable RW/XN) */
     cm7_mpu_set_region(7u,  0x72000000u, CM7_RASR_SIZE_512K, CM7_RASR_ATTR_RAM_RW_XN);
-    /* R8: Full SHARERAM 0x73000000 (4 MiB, Non-Cacheable RW/XN) */
+    /* R8: Full SHARERAM 0x73000000 (4 MiB, Non-Cacheable RW/XN)
+     * NOTE: 0x73080000..0x730fffff (512 KiB) is an unbacked AXI hole on Sparrow2 silicon;
+     * reads there hang the AP (stock AP MPU R10 stops at 0x7307ffff). Keep buffers out of it. */
     cm7_mpu_set_region(8u,  0x73000000u, CM7_RASR_SIZE_4M,   CM7_RASR_ATTR_RAM_RW_XN);
     /* R9: Cortex-M7 PPB 0xe0000000 (1 MiB, Strongly-ordered RW/XN) */
     cm7_mpu_set_region(9u,  0xe0000000u, CM7_RASR_SIZE_1M,   CM7_RASR_ATTR_PPB_RW_XN);

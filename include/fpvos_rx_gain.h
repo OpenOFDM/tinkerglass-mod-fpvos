@@ -14,13 +14,14 @@
 
 #include <stdint.h>
 
-/* Mean of I^2 + Q^2; full scale is 8.4 million (69.2 dB). Measured 2026-12-23: symbols equally clean from 48 to 62 dB, 2 dB
- * more noise at 39, code words failing now and then from 58 on. A wide window: the signal itself moves by 16 dB within
- * seconds, and following every fade (55, 48 and 4 looks) took ten times as many changes on the same recording. */
-#define FPVOS_GAIN_CLIP            4000000u /* 66 dB: the true level is unknown */
-#define FPVOS_GAIN_HIGH            794000u  /* 59 */
-#define FPVOS_GAIN_TARGET          158000u  /* 52 */
-#define FPVOS_GAIN_LOW             10000u   /* 40 */
+/* Mean of I^2 + Q^2; full scale is 8.4 million (69.2 dB). Measured 2026-12-31 on Goggles 3 40 MHz MCS 8 gain ramp:
+ * RX front-end/ADC compression starts around ~277k (54.4 dB; 4.4 passes at ~420k, 13.0 at 663k, 16.4 at 1.4M), while
+ * 11k..160k (40..52 dB) decodes at 0.0..0.1 passes and 2.4k..7.8k (34..39 dB) stays at 0.1..0.8. Keep a wide window
+ * below the compression knee so fades and close-range swings avoid gain chatter and clipping. */
+#define FPVOS_GAIN_CLIP            1000000u /* 60 dB: heavy RX compression, drop 12 dB at once */
+#define FPVOS_GAIN_HIGH            200000u  /* 53.0 dB: strictly below ~54.5 dB / 277k compression knee */
+#define FPVOS_GAIN_TARGET          110000u  /* 50.4 dB: high-SNR linear sweet spot for 40 MHz MCS 10 */
+#define FPVOS_GAIN_LOW             45000u   /* 46.5 dB: 6.5 dB hysteresis, prevents front-end starvation */
 #define FPVOS_GAIN_CLIP_STEPS      6u
 #define FPVOS_GAIN_TABLE_STEPS     44u      /* Band 4 RFIC gain LUT entries (0x16..0x80) */
 #define FPVOS_GAIN_MAX_DOWN        38u      /* full near-field attenuation headroom across 44-step table */
