@@ -5,6 +5,7 @@
  */
 #include "ar8030_burst.h"
 #include "fpvos_cp_mrc.h"
+#include "fpvos_wide.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -549,8 +550,75 @@ static void test_reflection_that_moves(void) {
     }
 }
 
+/* The header of a burst whose windows are off their place, as after a change of width: beyond 64 samples the CP reads another rate and it looks like
+ * half a symbol early, wherever it is. Symbol 0 says before that how far off they are; taken again there it is read, and half a symbol is only that. */
+static void test_header_off_its_place(void) {
+    static ar8030_burst_tables bt;
+    static ar8030_cf air[LEN];
+    static uint8_t sent[2 * WORDS][L];
+    static ar8030_ci16 x[4][LEN];
+    static fpvos_cp_ci16 y[3][4][AR8030_BURST_TONES], w[4][AR8030_BURST_TONES], said[3][AR8030_BURST_TONES];
+    static struct fpvos_cp_mrc_state cp;
+    static int16_t power[AR8030_BURST_TONES];
+    static uint32_t sym0[AR8030_BURST_TONES];
+    const double ant_gain[4] = { 0.05, 0.40, 1.00, 0.90 }, ant_ph[4] = { 0.0, 1.3, -2.1, 0.7 }; /* (the first one hears next to nothing) */
+    const int32_t unity[4][2] = { { 32767, 0 }, { 32767, 0 }, { 32767, 0 }, { 32767, 0 } };
+    const int offs[] = { -480, -300, -170, -130, -100, -40, 0, 40, 100, 130, 170, 300, 480, -1024 };
+    fpvos_wide_shape shape;
+    CHECK(fpvos_wide_shape_of(40u, &shape) == 0 && ar8030_burst_tables_make(&bt, 4) == 0);
+    const int len = burst_test_air(&bt, 3, 0, 0, 77u, air, sent);
+    double sum = 0.0;
+    for (int i = LEAD; i < LEAD + 27 * bt.symbol; i++) sum += air[i].re * air[i].re + air[i].im * air[i].im;
+    const double scale = 450.0 / sqrt(sum / (27.0 * bt.symbol)), noise = 450.0 * pow(10.0, -20.0 / 20.0) * sqrt((double)bt.fft / bt.tones / 2.0);
+    for (int a = 0; a < 4; a++) for (int i = 0; i < len; i++) {
+        const double c = cos(ant_ph[a]) * ant_gain[a] * scale, s = sin(ant_ph[a]) * ant_gain[a] * scale;
+        x[a][i].i = (int16_t)lround(fmax(-2048.0, fmin(2047.0, air[i].re * c - air[i].im * s + noise * nrand())));
+        x[a][i].q = (int16_t)lround(fmax(-2048.0, fmin(2047.0, air[i].re * s + air[i].im * c + noise * nrand())));
+    }
+    fpvos_comb_cov quiet;
+    measure_quiet(x, 256, &quiet);
+    fpvos_cp_mark marks[56];
+    for (int i = 0; i < bt.marks; i++) marks[i] = (fpvos_cp_mark){ bt.mark[i].at, bt.mark[i].positive, 0u };
+    int misled = 0;
+    for (unsigned o = 0; o < sizeof offs / sizeof *offs; o++) {
+        int off = offs[o];
+        for (int again = 0; again < 2; again++) {
+            uint32_t turns[FPVOS_BURST_TURN_WORDS4];
+            ar8030_ci16 dc[4];
+            const fpvos_cp_ci16 *yp[3][4];
+            fpvos_cp_ci16 *wp[4], *sp[3] = { said[0], said[1], said[2] };
+            struct fpvos_cp_header_out h;
+            fpvos_cp_mrc_init_tables(&cp, 4u, FPVOS_BURST_ID_BUILT, marks, (uint32_t)bt.marks);
+            burst_test_turns_n(0.0, 450.0, unity, 4, bt.symbol, turns, dc);
+            memset(dc, 0, sizeof dc);
+            for (int k = 0; k < 3; k++) for (int a = 0; a < 4; a++) {
+                ar8030_burst_row_ant(&bt, turns, dc[a], x[a] + LEAD + bt.fft / 32 + k * bt.symbol + off, 1, (ar8030_ci16 *)y[k][a]);
+                yp[k][a] = y[k][a];
+                wp[a] = w[a];
+            }
+            fpvos_cp_mrc_header_ex(&cp, yp, &turns[FPVOS_BURST_LEAD], &quiet, 4u, 0u, 0, 0u, 0x7fu, FPVOS_CP_SAID_ALL, wp, power, sp, &h);
+            const int half = fpvos_wide_half((const uint32_t *)(const void *)said[1], 4u), sway = fpvos_wide_half_sway((const uint32_t *)(const void *)said[1], 4u);
+            int32_t by = 9999;
+            for (int i = 0; i < bt.tones; i++) sym0[i] = (uint32_t)(uint16_t)(int16_t)(cp.sym0[0][i] * 16384);
+            const int seen = fpvos_wide_aligned_n((const uint32_t *)(const void *)y[0], 4u, sym0, &shape, &by);
+            CHECK(seen);
+            if (!again) {
+                misled += offs[o] != -1024 && FPVOS_SYM0_FITS(h.along, h.all) && half && sway && h.rate != 3;
+                CHECK(abs(offs[o] == -1024 ? by : by + offs[o]) <= 8);
+                off += by;
+                continue;
+            }
+            CHECK(abs(by) <= 8 && FPVOS_SYM0_FITS(h.along, h.all));
+            CHECK(offs[o] == -1024 ? half && sway : !half && !sway && h.rate == 3); /* (3: MCS 3) */
+        }
+    }
+    printf("cp_mrc_test: %d of 13 headers off their place misled the half symbol check, none once symbol 0 had said where\n", misled);
+    CHECK(misled >= 6);
+}
+
 int main(void) {
     test_reflection_that_moves();
+    test_header_off_its_place();
     test_weights_end();
     test_smooth_ends();
     test_clean_mcs10();

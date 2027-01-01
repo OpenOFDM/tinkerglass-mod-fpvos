@@ -44,6 +44,64 @@ static void test_aligned(uint32_t mhz) {
     }
 }
 
+/* Windows up to 50 us off either way, over a burst's beginning: what repeats, symbol 0, symbols 1 and 2. What they say, and the next answer where that is asked for
+ * (burst_place()), leads to the place; a window that is over half a symbol late may not see symbol 0, then one a symbol sooner does */
+enum { FAR_PRE = 4400, FAR_ALL = FAR_PRE + 2048 + 2 * 2176 + 2600 };
+static double far_cos[2048]; /* 2,048 to the turn */
+#define FAR_SIN(i) far_cos[((i) + 1536) & 2047]
+static void far_rows(uint32_t *rows, const double (*air)[2], int from, const fpvos_wide_shape *s, int noise) {
+    for (uint32_t two = 0u; two < 2u; two++) for (uint32_t ant = 0u; ant < 4u; ant++) for (uint32_t i = 0u; i < 256u; i++) {
+        const uint32_t at = (i & 128u ? 288u * s->m + 1u : 72u * s->m) + (i & 127u);
+        const int tone = (int)at - 216 * (int)s->m + (i >= 128u);
+        double re = 0.0, im = 0.0;
+        for (int n = 0; n < 2048; n++) {
+            const double *x = air[FAR_PRE + from - 64 + n + (int)two * 2176];
+            const int t = -tone * (n - 64) & 2047;
+            re += x[0] * far_cos[t] - x[1] * FAR_SIN(t), im += x[0] * FAR_SIN(t) + x[1] * far_cos[t];
+        }
+        const double size = (ant ? 1.2 : 0.5) * (1.0 + 0.5 * cos(tone * 0.011 * (ant + 1u))), t = tone * 0.004 * ant + ant; /* its channel */
+        const double a = size * (re * cos(t) - im * sin(t)) + (rand() % 2001 - 1000) * 1e-3 * noise, b = size * (re * sin(t) + im * cos(t)) + (rand() % 2001 - 1000) * 1e-3 * noise;
+        rows[(two * 4u + ant) * s->row + at] = ((uint32_t)lround(a) & 0xffffu) | (uint32_t)lround(b) << 16;
+    }
+}
+static void test_aligned_far(uint32_t mhz) {
+    static uint32_t rows[8 * 1728], sym0[1728];
+    static double air[FAR_ALL][2];
+    fpvos_wide_shape s;
+    assert(fpvos_wide_shape_of(mhz, &s) == 0);
+    const int half = 216 * (int)s.m, most = (int)(50u * s.per_ms / 1000u);
+    for (int i = 0; i < 2048; i++) far_cos[i] = cos(2.0 * 3.14159265358979323846 * i / 2048.0);
+    srand(mhz);
+    memset(air, 0, sizeof air);
+    for (int i = 0; i < 2 * half; i++) {
+        const int tone = i < half ? i - half : i - half + 1, bits = rand(), sign[3] = { bits & 64 ? 1 : -1, bits & 128 ? 1 : -1, bits & 256 ? 1 : -1 };
+        sym0[i] = (uint32_t)(sign[0] * 11585) & 0xffffu;
+        for (int t = -FAR_PRE; t < FAR_ALL - FAR_PRE; t++) {
+            const int which = t < 2048 ? 0 : t < 2048 + 2176 ? 1 : 2;
+            if (which == 0 && (tone & 1)) { t = 2047; continue; }
+            const double size = which ? 1.0 : 1.414;
+            const int turn = tone * (t - which * 2176) & 2047;
+            air[FAR_PRE + t][0] += size * sign[which] * far_cos[turn], air[FAR_PRE + t][1] += size * sign[which] * FAR_SIN(turn);
+        }
+    }
+    for (int noise = 0; noise <= 800; noise += 800) for (int off = -most; off <= most; off += most / 14) {
+        int from = -off, sooner = 0; /* the burst is `off` later than the windows */
+        for (int asked = 0; asked < 4; asked++) {
+            int32_t late;
+            far_rows(rows, (const double (*)[2])air, from, &s, noise);
+            if (!fpvos_wide_aligned_n(rows, 4u, sym0, &s, &late)) {
+                assert(!sooner && from > 512);
+                sooner = 1;
+                from -= 2176;
+                continue;
+            }
+            from += late = fpvos_wide_aligned_far(rows, 4u, &s, late);
+            if (late > -512) break;
+        }
+        assert(from <= 24 && from >= -24);
+    }
+}
+
 /* A burst of 5 MHz in the wide one's tones, by a channel with fades and with noise; the wide link's own ones, and noise, are not it */
 static void test_only5(uint32_t mhz) {
     static uint32_t row[1728];
@@ -231,11 +289,15 @@ static void test_says(void) {
     const uint32_t mhz[3] = { 5u, 20u, 40u };
     for (int k = 0; k < 3; k++) {
         const uint16_t *at = k ? k_fpvos_says20 : k_fpvos_says5;
-        const int n = k ? 32 : 6, spare = k ? 4 : 1;
+        const int n = k ? 32 : 6, spare = k ? 7 : 1;
         for (int turned = 0; turned <= n; turned++) {
             for (uint32_t i = 0u; i < 2u * 1728u; i++) row[i] = i % 3u ? 0x7fff8123u : 0x80000123u; /* the upper half has no say */
             for (int i = 0; i < n; i++) row[at[i] & 0x7fffu] = (at[i] >> 15 != 0) != (i < turned) ? 0xfedcu : 0x0123u;
             assert(fpvos_wide_says(mhz[k], row) == (turned >= n - spare));
+        }
+        for (int faded = 0; faded <= n / 2; faded++) for (int all = 0; all < 2; all++) { /* tones that are all but gone, and wrong, change nothing */
+            for (int i = 0; i < n; i++) row[at[i] & 0x7fffu] = i < faded ? ((at[i] >> 15 != 0) != !all ? 0xffe0u : 0x0020u) : (at[i] >> 15 != 0) != all ? 0xfedcu : 0x0123u;
+            assert(fpvos_wide_says(mhz[k], row) == all);
         }
     }
     assert(!fpvos_wide_says(10u, row));
@@ -252,6 +314,10 @@ static void test_says(void) {
         }
         assert(deg > 25 || !fpvos_wide_half(row, deg % 2 ? 1u : 4u));
         assert(deg > 25 || !fpvos_wide_half_sway(row, deg % 2 ? 1u : 4u));
+    }
+    for (int across = 40; across <= 100; across += 10) { /* noise beside the bits, as a fade leaves it: 1.97 to 1 is still at its place, 1.5 is not */
+        for (uint32_t i = 0u; i < 1728u; i++) row[i] = 9000u | (uint32_t)(90 * across) << 16;
+        assert(fpvos_wide_half(row, 4u) == (across >= 60) && fpvos_wide_half_sway(row, 4u) == (across >= 60));
     }
     assert(fpvos_wide_half(row + 1728, 4u) && fpvos_wide_half(row + 1728, 1u));
     assert(fpvos_wide_half_sway(row + 1728, 4u) && fpvos_wide_half_sway(row + 1728, 1u));
@@ -325,6 +391,9 @@ static void test_cells(void) {
 int main(void) {
     test_cells();
     test_share();
+    test_aligned_far(20u);
+    test_aligned_far(40u);
+    test_aligned_far(10u);
     test_only5(10u);
     test_only5(20u);
     test_only5(40u);

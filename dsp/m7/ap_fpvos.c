@@ -2277,7 +2277,9 @@ static void ring_begin(uint32_t ant) {
 #define BURST_FILLS_BB      36864u      /* 300 us: the ring runs */
 #define BURST_LOOKS_BB      30720u      /* 250 us, one look after the other: what is between two is how far off the place can be */
 #define BURST_OFF           (16 * 12)   /* 12 samples */
+#define BURST_OFF_READ      (16 * 40)   /* so far off its place a burst can still be read: from 64 samples on not (fpvos_wide_half()) */
 #define BURST_ASIDES        6u
+#define BURST_PLACES        4u          /* so often symbol 0 is asked for the first burst's place */
 #define BURST_HOP           4096u       /* samples */
 #define BURST_AHEAD_BB      30720u      /* 250 us ahead of symbol 0: the noise is measured there */
 #define BURST_PASS_US       8           /* a pass of the error correction with its check: 6.6-6.8 us at MCS 10, 7.0-7.2 at MCS 8, 7.3-7.7 at MCS 6
@@ -2312,6 +2314,7 @@ static struct {
     uint32_t says, gone;                /* so often the air unit has said that it goes; its last burst here is over */
     uint32_t carried, aside;            /* the first burst's place is the old clock's too (2: put right by its symbol 0); tries next to it */
     int32_t  aside_by;                  /* how far from the place they are by now */
+    uint32_t placed, seen0, sooner;     /* this burst's symbol 0 has been asked so often how far off the windows are; it is there; a symbol sooner (1, 2: found there): burst_place() */
     uint32_t halves;                    /* it was so many half symbols too early: fpvos_wide_half() */
     uint32_t finds, overruns, longest, seen_rate;
     fpvos_wide_track old;               /* a gap: the place it had */
@@ -2764,7 +2767,7 @@ static void burst_link(uint32_t mhz) {
 /* Enable per-subcarrier 4-ant CP MRC/IRC across 10, 20, and 40 MHz.
  * At 40 MHz with the short ring (1.0 ms, burst_keeps()) all 24 data symbols Z[3..26] are combined and
  * stashed to cp_mrc_stash_base (0x731C0000) before Half 0 / Half 1 data_eq + LDPC. */
-static void burst_cp_mrc_set(uint32_t mhz) {
+static void burst_cp_mrc_begin(uint32_t mhz) { /* (170 us, in which the caller has other things to do: at a step down the first burst is only some 90 us off when all is done) */
     g_b.cp_mrc = (g_b.ants == 4u && (mhz == 10u || mhz == 20u || mhz == 40u) &&
                   (g_b.t.s.m == 2u || g_b.t.s.m == 4u) &&
                   cp_mrc_alive() && !(g_bench & FPVOS_RXGAIN_NO_CP_MRC)) ? 1u : 0u;
@@ -2776,6 +2779,10 @@ static void burst_cp_mrc_set(uint32_t mhz) {
         cm7_dsb();
         CP_CTRL->req_seq = ++g_b.cp_seq;
         cm7_dsb();
+    }
+}
+static void burst_cp_mrc_end(void) {
+    if (g_b.cp_mrc) {
         if (!cp_wait_ack(g_b.cp_seq, 15u * 122880u)) {
             g_b.cp_mrc = 0u;
         } else {
@@ -2816,7 +2823,8 @@ static void burst_on(uint32_t base, uint32_t ant) {
     g_comb_on = g_b.ants == 4u ? 2u : 1u;
     fpvos_comb_init_n(&g_comb, g_b.ants, ant);
     BURST_DSP(FPVOS_BURST_AT_QUAD) = g_b.ants == 4u;
-    burst_cp_mrc_set(mhz);
+    burst_cp_mrc_begin(mhz);
+    burst_cp_mrc_end();
     burst_lanes();
     fpvos_bend_width(&g_b.bend, &g_b.t.s);
     BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_SIGNS) = 0u;
@@ -2871,12 +2879,13 @@ static void burst_change(uint32_t base, uint32_t ant) {
     if (from == 10u || to == 10u) burst_link(to);
     g_burst_mhz = to;
     g_b.after = burst_after(to);
+    burst_cp_mrc_begin(to);
     if (l1c_lite_rpc(FPVOS_L1C_CMD_SET_RATE, burst_rate(to), burst_capture(), 0u) != FPVOS_L1C_OK || g_dsp_state != DSP_RUNS || !burst_captures() || burst_clock(base) != 0) {
         g_b.t.taken = g_b.gone = 0u; /* (its place says nothing any more) */
         burst_off(base, ant);
         return;
     }
-    burst_cp_mrc_set(to);
+    burst_cp_mrc_end();
     burst_lanes();
     fpvos_bend_width(&g_b.bend, &g_b.t.s);
     g_b.good = g_b.t.step = fpvos_wide_step(&g_b.t.s, narrow);
@@ -3096,6 +3105,7 @@ static void burst_begin(void) {
         if (g_lite_pwr[a] > g_tpc_pwr_peak[a]) g_tpc_pwr_peak[a] = g_lite_pwr[a];
     }
     g_b.times = g_b.loud = times;
+    g_b.placed = g_b.seen0 = g_b.sooner = 0u;
     g_b.eased = g_b.curve = g_b.bend_up = g_b.jumped = 0u;
     for (uint32_t i = 0u; i < 2u; i++) BURST_DSP(FPVOS_BURST_AT_NUM + 4u * (FPVOS_BURST_EASED + i)) = 0u;
     burst_turns(g_b.t.step);
@@ -3333,6 +3343,37 @@ static void burst_moved(int32_t by) {
     burst_next(0);
     burst_tell(0u);
 }
+/* The first burst after a change of width or a search: its three header symbols are there, the CP has not read them yet. Symbol 0 alone says to a sample how far
+ * off the windows are, and the ring still has them all: 1: they are taken again, there. The CP cannot read a header 1.4 us (40 MHz) or 2.9 us (20) off its place,
+ * and the air unit's stop for the change is not known better than to some 5: it was then taken for half a symbol early, moved away and lost, and the
+ * next ones with it until a search (4 to 7 bursts; traced 2026-12-31). Up to 50 us either way: one that came so much sooner has its symbol 0 ahead of the first window,
+ * so that is looked for a symbol sooner once. A window that is late can be half a symbol later than it says: then it is asked again. */
+static uint32_t burst_place(void) {
+    fpvos_wide_track *t = &g_b.t;
+    if (!g_b.cp_mrc || g_b.anchored || t->taken || g_b.placed >= BURST_PLACES) return 0u;
+    g_b.placed++;
+    g_b.seen0 = 0u;
+    int32_t by = 0;
+    for (uint32_t which = 0u; which < 2u && !g_b.seen0; which++)
+        g_b.seen0 = (uint32_t)fpvos_wide_aligned_n(burst_yhead0_ptr(), g_b.ants, burst_sym0_ptr(which), &t->s, &by);
+    if (g_b.seen0) by = 16 * fpvos_wide_aligned_far(burst_yhead0_ptr(), g_b.ants, &t->s, by);
+    if (!g_b.seen0 && g_b.carried == 1u && g_b.sooner < 2u) {
+        const int32_t symbol = (int32_t)(16u * t->s.symbol);
+        g_b.sooner ^= 1u;
+        t->at = fpvos_wide_add(&t->s, t->at, g_b.sooner ? -symbol : symbol); /* (not there either: back, and on as without an answer) */
+        if (!g_b.sooner) { g_b.sooner = 2u; return 0u; }
+        g_b.k = 0u;
+        return 1u;
+    }
+    if (g_b.seen0) g_b.sooner = 2u;
+    if (by > -(int32_t)(4u * t->s.fft)) g_b.placed = BURST_PLACES; /* only a window that is late by more than a quarter of a symbol can be later still; asking takes the second half's time */
+    if (!g_b.seen0 || (by <= BURST_OFF / 2 && by >= -BURST_OFF / 2)) return 0u;
+    t->at = fpvos_wide_add(&t->s, t->at, by);
+    g_b.k = 0u;
+    return 1u;
+}
+/* May it be half a symbol early? That can only be said of windows that are at their place */
+static int burst_may_half(void) { return g_b.halves < 5u && (!g_b.cp_mrc || g_b.seen0); }
 /* Its header is through. 1: it was not at its place, on to the next one. Else its samples are taken, and burst_step() looks at the rest after that. */
 static uint32_t burst_first40(int fits) {
     const fpvos_wide_track *t = &g_b.t;
@@ -3355,11 +3396,12 @@ static uint32_t burst_first40(int fits) {
         return 1u;
     }
     by = fpvos_wide_late(t, &BURST_DSP(FPVOS_BURST_AT_NUM));
-    if (g_b.carried != 1u || (by <= BURST_OFF && by >= -BURST_OFF)) {
+    const int32_t off = g_b.seen0 ? BURST_OFF_READ : BURST_OFF;
+    if (g_b.carried != 1u || (by <= off && by >= -off)) {
         g_b.half_due = 1u;
         return 0u;
     }
-    if (g_b.halves < 5u && fpvos_wide_half_sway(burst_said_ptr() + t->s.row, t->s.m)) {
+    if (burst_may_half() && fpvos_wide_half_sway(burst_said_ptr() + t->s.row, t->s.m)) {
         g_b.halves++;
         by += (int32_t)(8u * t->s.fft);
     } else {
@@ -3421,7 +3463,7 @@ static uint32_t burst_step(void) {
             g_b.hop_due = 0u;
             if (g_b.half_due) {
                 g_b.half_due = 0u;
-                if (g_b.halves < 5u && fpvos_wide_half_sway(burst_said_ptr() + t->s.row, t->s.m)) {
+                if (burst_may_half() && fpvos_wide_half_sway(burst_said_ptr() + t->s.row, t->s.m)) {
                     g_b.halves++;
                     g_b.anchored = 0u;
                     sched_stop();
@@ -3439,6 +3481,7 @@ static uint32_t burst_step(void) {
         if (g_b.swayed && g_b.k >= 3u) fpvos_sway_heard(&g_b.sway, &t->s, &BURST_DSP(FPVOS_BURST_AT_NUM), g_b.k, g_b.count);
         g_b.k += g_b.count;
         burst_ease();
+        if (g_b.k == 3u && burst_place()) return 0u;
         if (g_b.k == 3u && g_b.cp_mrc) {
             if (!cp_run_header()) {
                 BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_ALONG) = 0u;
@@ -3459,6 +3502,7 @@ static uint32_t burst_step(void) {
                 }
                 if (by < (int32_t)t->s.fft / 2 && by > -(int32_t)t->s.fft / 2) by = fpvos_wide_aside(g_b.aside) * (int32_t)(8u * t->s.fft);
                 g_b.aside++;
+                g_b.placed = g_b.seen0 = 0u;
                 t->at = fpvos_wide_add(&t->s, t->at, by);
                 g_b.aside_by += by;
                 g_b.k = 0u;
@@ -3484,7 +3528,8 @@ static uint32_t burst_step(void) {
                 g_b.aside = 0u;
             } else if (g_b.carried && !g_b.anchored) { /* the first one at this width: it gets its reply already */
                 g_b.aside_by = 0;
-                const int half = g_b.halves < 5u && fpvos_wide_half(burst_said_ptr() + t->s.row, t->s.m);
+                const int half = burst_may_half() && fpvos_wide_half(burst_said_ptr() + t->s.row, t->s.m) &&
+                                 (!g_b.cp_mrc || (g_bench & FPVOS_RXGAIN_NO_SWAY) || fpvos_wide_half_sway(burst_said_ptr() + t->s.row, t->s.m)); /* (tones elsewhere: not both in a fade) */
                 const int32_t late = fpvos_wide_late(t, &BURST_DSP(FPVOS_BURST_AT_NUM)) + (half ? (int32_t)(8u * t->s.fft) : 0);
                 if (half || (g_b.carried == 1u && (late > BURST_OFF || late < -BURST_OFF))) { /* once more, where it is */
                     t->at = fpvos_wide_add(&t->s, t->at, late);

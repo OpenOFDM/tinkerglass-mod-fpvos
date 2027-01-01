@@ -228,7 +228,16 @@ It works at the radio's rate, with a transform of 1,024 or 2,048 points, correct
   at the old width fixed tones of the header are turned round (`fpvos_wide_says()`; 6 at 5 MHz, 32 at 20 and 40; seen in 28 of 28 changes). After the second
   the bridge stops the replies and changes over in the pause. The frames come later by a fixed time from then on (`fpvos_wide_stops()`), so it knows the
   place (`fpvos_wide_carry()`, `fpvos_track_place()`) and need not search. The place is right to 5 us mostly, but up to 92 us off were seen: a
-  window next to symbol 0 tells how far it is off (`fpvos_wide_aligned()`), and the ring still has the burst. Not from 10 MHz, whose announcement is not known.
+  window next to symbol 0 tells how far it is off (`fpvos_wide_aligned_n()`), and the ring still has the burst. That is asked first (`burst_place()`), before the CP reads
+  the header: its weights stand every 16 tones, so 64 samples off the place (1.4 us at 40 MHz, 2.9 at 20) a header is read as nonsense, though symbol 0 still fits, and
+  the check for half a symbol (`fpvos_wide_half()`) says yes to it. Symbol 0 tells a quarter of a symbol at most, 11 us at 40 MHz, and some 7 of 100 changes are 14 to 20 off:
+  those look 3 to 9 us off the other way. Which half symbol it is, up to 50 us either way, `fpvos_wide_aligned_far()` tells by two things. A window that is late has part of symbol 1 in
+  it, and so something on the odd tones, which symbol 0 and the pattern before it leave empty. One that is early leaves the rest of symbol 0 to the next symbol's window, which is then like it.
+  A window too late to have symbol 0 at all is looked for a symbol sooner, once. Not from 10 MHz, whose announcement is not known.
+- *What the announcement is.* The 32 tones are bits 10, 17, 18 and 35 of the header's control message, eight tones each: command 5, length 3, and the width in byte 4. They count by their strength,
+  as one in a fade is wrong half of the time.
+- *The time for it.* The change takes the bridge some 1.1 ms (traced on the goggles: rate and ring 0.35, waiting for the ring to run 0.3, looking at its pointer 0.25, the CP's reset). From 40 MHz down the
+  first burst comes 1.4 ms after the last pair of the one before, and has to be waited for 0.25 ms ahead. So the CP is reset while the radio changes, not after it.
 - *Changing the channel* (`fpvos_hop.h`, at every width). The air unit counts down in its headers to its last burst on the old channel. (At 40 MHz the message is read only when the data's symbols are taken: the header has no time for it.) Once two of these
   announcements agree on where and when, the bridge gives the order to the L1C (`struct fpvos_l1c_hop`), which retunes 350 us before the reply that would follow the last
   burst, some 1.4 ms, and leaves that reply out. The next burst is then heard on the new channel, at the usual time. The noise of the antennas is learnt anew.
