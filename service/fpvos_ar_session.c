@@ -180,6 +180,7 @@ static void session_clock(fpvos_ar_session *s, double t) {
         }
         s->flash_until = s->notice_until = -1.0;
         s->landed_t = -1.0;
+        s->summary_until = 0.0;
         s->last_t = t;
         return;
     }
@@ -287,28 +288,33 @@ void fpvos_ar_session_set_armed(fpvos_ar_session *s, double t, int armed) {
     fpvos_ar_pose_set_armed(&s->pf, a);
     if (a) {
         s->n_flight_laps = 0;
+        s->n_flight_gates = 0;
         s->flight_best_before = s->race.best_s > 0.0 ? s->race.best_s : 0.0;
         if (s->course_best > 0.0 && (s->flight_best_before <= 0.0 || s->course_best < s->flight_best_before))
             s->flight_best_before = s->course_best;
         s->landed_t = -1.0;
+        s->summary_until = 0.0;
     } else if (was) {
         fpvos_ar_race_restart(&s->race);
-        if (s->n_flight_laps > 0) {
+        if (s->n_flight_laps > 0 || s->n_flight_gates > 0) {
             fpvos_ar_summary *m = &s->summary;
             memset(m, 0, sizeof *m);
             snprintf(m->course, sizeof m->course, "%s", s->course_name);
             m->n_laps = s->n_flight_laps;
-            m->best = s->flight_laps[0];
-            for (int i = 0; i < s->n_flight_laps; i++) {
-                m->laps[i] = s->flight_laps[i];
-                if (s->flight_laps[i] < m->best) m->best = s->flight_laps[i];
-                m->total += s->flight_laps[i];
-            }
-            m->avg = m->total / s->n_flight_laps;
-            m->last = s->flight_laps[s->n_flight_laps - 1];
             m->before = s->flight_best_before;
-            m->new_best = (s->flight_best_before <= 0.0 || m->best < s->flight_best_before) ? 1 : 0;
+            if (s->n_flight_laps > 0) {
+                m->best = s->flight_laps[0];
+                for (int i = 0; i < s->n_flight_laps; i++) {
+                    m->laps[i] = s->flight_laps[i];
+                    if (s->flight_laps[i] < m->best) m->best = s->flight_laps[i];
+                    m->total += s->flight_laps[i];
+                }
+                m->avg = m->total / s->n_flight_laps;
+                m->last = s->flight_laps[s->n_flight_laps - 1];
+                m->new_best = (s->flight_best_before <= 0.0 || m->best < s->flight_best_before) ? 1 : 0;
+            }
             s->landed_t = t;
+            s->summary_until = t + FPVOS_AR_SUMMARY_S;
         }
     }
     if (s->rec && !s->playing) fprintf(s->rec, "R %.4f %d\n", t, s->armed);
@@ -468,6 +474,8 @@ void fpvos_ar_session_step(fpvos_ar_session *s, double t, fpvos_ar_pose *pose_ou
         if (e->gate >= 0 && e->gate < s->n_gates) {
             s->pass_t[e->gate] = e->t;
             s->pass_p[e->gate] = p.p;
+            if (e->kind == FPVOS_AR_EV_LAP_START || e->kind == FPVOS_AR_EV_PASS || e->kind == FPVOS_AR_EV_LAP)
+                s->n_flight_gates++;
         }
         if (e->kind != FPVOS_AR_EV_LAP) continue;
         if (s->n_flight_laps < FPVOS_AR_FLIGHT_LAPS) s->flight_laps[s->n_flight_laps++] = e->lap_s;
@@ -498,10 +506,29 @@ void fpvos_ar_session_step(fpvos_ar_session *s, double t, fpvos_ar_pose *pose_ou
     text_out->have_delta = s->race.have_delta;
     text_out->delta_s = s->race.delta_s;
     snprintf(text_out->course, sizeof text_out->course, "%s", s->course_name);
-    if (s->landed_t >= 0.0 && t >= s->landed_t && t < s->landed_t + FPVOS_AR_SUMMARY_S && s->armed != 1) {
-        text_out->summary = s->summary;
+    if (s->summary_until > 0.0 && t < s->summary_until && s->armed != 1 &&
+        (s->landed_t < 0.0 || t >= s->landed_t)) {
+        const fpvos_ar_summary *m = &s->summary;
+        text_out->summary = *m;
         text_out->summary.show = 1;
-        text_out->summary.since = t - s->landed_t;
+        text_out->summary.since = s->landed_t >= 0.0 ? (t - s->landed_t) : 0.0;
+        text_out->summary_show = 1;
+        text_out->summary_laps = m->n_laps;
+        text_out->summary_best_s = m->best;
+        text_out->summary_last_s = m->last;
+        double all_best = text_out->best_s;
+        if (m->best > 0.0 && (all_best <= 0.0 || m->best < all_best)) all_best = m->best;
+        if (m->before > 0.0 && (all_best <= 0.0 || m->before < all_best)) all_best = m->before;
+        text_out->summary_all_best_s = all_best;
+        text_out->summary_new_best = m->new_best;
+        snprintf(text_out->summary_course, sizeof text_out->summary_course, "%s", m->course);
+        text_out->summary_rem_s = s->summary_until - t;
+        const int n_keep = m->n_laps < 3 ? m->n_laps : 3;
+        const int start = m->n_laps - n_keep;
+        text_out->summary_n_laps_s = n_keep;
+        for (int k = 0; k < n_keep; k++) {
+            text_out->summary_laps_s[k] = m->laps[start + k];
+        }
     }
     if (t < s->flash_until) {
         char tb[24];

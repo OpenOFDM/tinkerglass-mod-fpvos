@@ -423,6 +423,25 @@ static void draw_text_pill(fpvos_ar_renderer *r, const char *str, int x, int y, 
     }
 }
 
+static void draw_fill_rect(fpvos_ar_renderer *r, int x0, int y0, int x1, int y1, uint32_t rgb, uint8_t alpha) {
+    if (alpha == 0u || x1 < 0 || y1 < 0 || x0 >= FPVOS_AR_CANVAS_W || y0 >= FPVOS_AR_CANVAS_H) return;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 >= FPVOS_AR_CANVAS_W) x1 = FPVOS_AR_CANVAS_W - 1;
+    if (y1 >= FPVOS_AR_CANVAS_H) y1 = FPVOS_AR_CANVAS_H - 1;
+    if (x0 > x1 || y0 > y1) return;
+    tile_mark_rect(r->curr_dirty, x0, y0, x1, y1);
+    const uint8_t cr = (uint8_t)((rgb >> 16) & 0xffu);
+    const uint8_t cg = (uint8_t)((rgb >> 8) & 0xffu);
+    const uint8_t cb = (uint8_t)(rgb & 0xffu);
+    for (int py = y0; py <= y1; py++) {
+        uint32_t *row = r->px + (size_t)py * FPVOS_AR_CANVAS_W;
+        for (int px = x0; px <= x1; px++) {
+            row[px] = blend_over_u32(row[px], cr, cg, cb, alpha);
+        }
+    }
+}
+
 static void draw_gate_number(fpvos_ar_renderer *r, int num, int cx, int cy, uint32_t rgb) {
     char buf[8];
     snprintf(buf, sizeof buf, "%d", num);
@@ -461,7 +480,7 @@ static void draw_race_hud(fpvos_ar_renderer *r, const fpvos_ar_race_text *rt, co
         snprintf(buf, sizeof buf, "REC %d GATES", rt->gates);
         draw_text_pill(r, buf, rx, ry, 2, 2, look->accent, 170);
         ry += 24;
-    } else if (rt->show) {
+    } else if (rt->show && !rt->summary_show && !rt->summary.show) {
         char buf[40], tb[20];
         if (rt->in_lap) {
             fpvos_ar_format_time(rt->lap_s, tb, sizeof tb);
@@ -492,19 +511,127 @@ static void draw_race_hud(fpvos_ar_renderer *r, const fpvos_ar_race_text *rt, co
     }
 
     /* 15 s post-landing race summary card */
-    if (rt->summary.show && rt->summary.n_laps > 0) {
+    if (rt->summary_show || rt->summary.show) {
         const fpvos_ar_summary *m = &rt->summary;
-        char l1[48], l2[48], l3[48], b1[16], b2[16], b3[16];
-        fpvos_ar_format_time(m->best, b1, sizeof b1);
-        fpvos_ar_format_time(m->avg, b2, sizeof b2);
-        fpvos_ar_format_time(m->last, b3, sizeof b3);
-        snprintf(l1, sizeof l1, "%s  %d LAPS%s", m->course[0] ? m->course : "RACE", m->n_laps, m->new_best ? "  NEW BEST" : "");
-        snprintf(l2, sizeof l2, "BEST %s   AVG %s", b1, b2);
-        snprintf(l3, sizeof l3, "LAST %s", b3);
-        const int cx = FPVOS_AR_CANVAS_W / 2, cy = FPVOS_AR_CANVAS_H / 2 - 36;
-        draw_text_pill(r, l1, cx, cy, 2, 1, m->new_best ? look->accent : look->text, 200);
-        draw_text_pill(r, l2, cx, cy + 26, 2, 1, look->data, 190);
-        draw_text_pill(r, l3, cx, cy + 52, 2, 1, look->text, 185);
+        const int n_laps = rt->summary_show ? rt->summary_laps : m->n_laps;
+        const double best_s = rt->summary_show ? rt->summary_best_s : m->best;
+        const double last_s = rt->summary_show ? rt->summary_last_s : m->last;
+        const double rec_s = (rt->summary_show && rt->summary_all_best_s > 0.0)
+                                 ? rt->summary_all_best_s
+                                 : (m->before > 0.0 && (best_s <= 0.0 || m->before < best_s) ? m->before : best_s);
+        const int new_best = rt->summary_show ? rt->summary_new_best : m->new_best;
+        const char *course = (rt->summary_show && rt->summary_course[0]) ? rt->summary_course : m->course;
+
+        /* Smooth fade-in (0.25 s) and fade-out (0.6 s) over the 15 s window */
+        float fade = 1.0f;
+        if (rt->summary_rem_s > 0.0) {
+            const float sn = (float)(FPVOS_AR_SUMMARY_S - rt->summary_rem_s);
+            const float fi = sn < 0.0f ? 0.0f : (sn > 0.25f ? 1.0f : sn / 0.25f);
+            const float fo = rt->summary_rem_s > 0.6 ? 1.0f : (float)(rt->summary_rem_s / 0.6);
+            fade = fi * fo;
+            if (fade < 0.15f) fade = 0.15f;
+        }
+
+        const int cw = 440;
+        const int has_bars = (n_laps > 0 && (m->n_laps > 0 || rt->summary_n_laps_s > 0));
+        const int ch = n_laps > 0 ? (has_bars ? 152 : 120) : 104;
+        const int x0 = (FPVOS_AR_CANVAS_W - cw) / 2;
+        const int x1 = x0 + cw - 1;
+        const int y0 = 172;
+        const int y1 = y0 + ch - 1;
+
+        /* Translucent dark card backing, 1 px accent border, and 3 px top accent bar */
+        draw_fill_rect(r, x0, y0, x1, y1, 0x040a12u, (uint8_t)(205.0f * fade));
+        draw_fill_rect(r, x0, y0, x1, y0 + 2, look->accent, (uint8_t)(240.0f * fade));
+        draw_fill_rect(r, x0, y1, x1, y1, look->accent, (uint8_t)(120.0f * fade));
+        draw_fill_rect(r, x0, y0 + 3, x0, y1 - 1, look->accent, (uint8_t)(120.0f * fade));
+        draw_fill_rect(r, x1, y0 + 3, x1, y1 - 1, look->accent, (uint8_t)(120.0f * fade));
+
+        /* Header: RACE SUMMARY + course name */
+        draw_text_pill(r, "RACE SUMMARY", x0 + 16, y0 + 12, 2, 0, look->text, 0);
+        if (course && course[0]) {
+            char cbuf[26];
+            snprintf(cbuf, sizeof cbuf, "%.25s", course);
+            draw_text_pill(r, cbuf, x1 - 16, y0 + 16, 1, 2, look->data, 0);
+        }
+        draw_fill_rect(r, x0 + 14, y0 + 32, x1 - 14, y0 + 32, look->data, (uint8_t)(75.0f * fade));
+
+        char buf[48], tb[20];
+        if (n_laps > 0) {
+            /* Row 1: LAPS <n> and optional NEW BEST badge */
+            snprintf(buf, sizeof buf, "LAPS %d", n_laps);
+            draw_text_pill(r, buf, x0 + 16, y0 + 42, 2, 0, look->text, 0);
+            if (new_best) {
+                draw_text_pill(r, "NEW BEST", x1 - 16, y0 + 42, 2, 2, look->accent, 140);
+            } else if (m->avg > 0.0) {
+                fpvos_ar_format_time(m->avg, tb, sizeof tb);
+                snprintf(buf, sizeof buf, "AVG %s", tb);
+                draw_text_pill(r, buf, x1 - 16, y0 + 42, 2, 2, look->data, 0);
+            }
+
+            /* Row 2: BEST and LAST */
+            fpvos_ar_format_time(best_s, tb, sizeof tb);
+            snprintf(buf, sizeof buf, "BEST %s", tb);
+            draw_text_pill(r, buf, x0 + 16, y0 + 68, 2, 0, new_best ? look->accent : look->text, 0);
+
+            fpvos_ar_format_time(last_s, tb, sizeof tb);
+            snprintf(buf, sizeof buf, "LAST %s", tb);
+            draw_text_pill(r, buf, x1 - 16, y0 + 68, 2, 2, look->text, 0);
+
+            /* Row 3: RECORD (all-time best) and AVG (when NEW BEST took row 1 right) */
+            if (rec_s > 0.0) {
+                fpvos_ar_format_time(rec_s, tb, sizeof tb);
+                snprintf(buf, sizeof buf, "RECORD %s", tb);
+                draw_text_pill(r, buf, x0 + 16, y0 + 94, 2, 0, look->data, 0);
+            }
+            if (new_best && m->avg > 0.0) {
+                fpvos_ar_format_time(m->avg, tb, sizeof tb);
+                snprintf(buf, sizeof buf, "AVG %s", tb);
+                draw_text_pill(r, buf, x1 - 16, y0 + 94, 2, 2, look->data, 0);
+            }
+
+            /* Compact lap-time bar strip along bottom of card */
+            if (has_bars) {
+                const double *larr = m->n_laps > 0 ? m->laps : rt->summary_laps_s;
+                const int lcnt = m->n_laps > 0 ? m->n_laps : rt->summary_n_laps_s;
+                const int shown = lcnt > 16 ? 16 : lcnt;
+                const int start = lcnt - shown;
+                double hi = 0.0, lo = 1e9;
+                int best_idx = start;
+                for (int i = start; i < lcnt; i++) {
+                    if (larr[i] > hi) hi = larr[i];
+                    if (larr[i] < lo) { lo = larr[i]; best_idx = i; }
+                }
+                const int area_w = cw - 32;
+                const int gap = 4;
+                int bw = (area_w - (shown - 1) * gap) / shown;
+                if (bw > 24) bw = 24;
+                if (bw < 4) bw = 4;
+                const int base_y = y1 - 10;
+                const int max_h = 26;
+                for (int k = 0; k < shown; k++) {
+                    const int idx = start + k;
+                    const double f0 = (hi > lo) ? (0.35 + 0.65 * (larr[idx] - lo * 0.9) / (hi - lo * 0.9)) : 1.0;
+                    int bh = (int)((f0 > 1.0 ? 1.0 : f0) * max_h + 0.5);
+                    if (bh < 4) bh = 4;
+                    const int bx0 = x0 + 16 + k * (bw + gap);
+                    const int is_best = (idx == best_idx);
+                    draw_fill_rect(r, bx0, base_y - bh, bx0 + bw - 1, base_y,
+                                   is_best ? look->accent : look->data,
+                                   (uint8_t)((is_best ? 235.0f : 175.0f) * fade));
+                }
+            }
+        } else {
+            /* Disarmed after gate pass(es) with 0 completed laps */
+            draw_text_pill(r, "LAPS 0", x0 + cw / 2, y0 + 46, 2, 1, look->text, 0);
+            if (rec_s > 0.0) {
+                fpvos_ar_format_time(rec_s, tb, sizeof tb);
+                snprintf(buf, sizeof buf, "RECORD %s", tb);
+                draw_text_pill(r, buf, x0 + cw / 2, y0 + 74, 2, 1, look->data, 0);
+            } else {
+                draw_text_pill(r, "NO COMPLETED LAP", x0 + cw / 2, y0 + 74, 2, 1, look->data, 0);
+            }
+        }
     }
 }
 

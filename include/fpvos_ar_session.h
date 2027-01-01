@@ -87,6 +87,17 @@ typedef struct {
     int              perf_hw;  /* 1: OSD0 hardware-scaled, 0: GFX1 NEON fallback */
     int              perf_low; /* 1: budget guard low_detail */
     fpvos_ar_summary summary;
+    /* 15 s post-landing race summary card */
+    int              summary_show;
+    int              summary_laps;
+    double           summary_best_s;
+    double           summary_last_s;
+    double           summary_all_best_s;
+    int              summary_new_best;
+    char             summary_course[32];
+    double           summary_rem_s;
+    double           summary_laps_s[3];
+    int              summary_n_laps_s;
 } fpvos_ar_race_text;
 
 typedef struct {
@@ -118,9 +129,11 @@ typedef struct {
     double               course_best;
     double               flight_laps[FPVOS_AR_FLIGHT_LAPS];
     int                  n_flight_laps;
+    int                  n_flight_gates;
     double               flight_best_before;
     fpvos_ar_summary     summary;
     double               landed_t;
+    double               summary_until;
     double               flash_until, flash_lap;
     int                  flash_best;
     char                 notice[80];
