@@ -402,7 +402,10 @@ void fpvos_trick_convert(fpvos_trick_feed *f, int64_t rx_us, const int16_t acc[3
          * apart than their arrival is uncertain, and some stay away (13 of 20 came in a flight with a Lite+): on an even clock a gap
          * comes out too short and the next one too long, and 6 in 10 tricks were read wrong. So they are taken as they come */
         if (f->n < 8 || f->period > SPARSE_US || (double)gap > 2.2 * f->period) f->t = rx_us > f->t ? rx_us : f->t + 1;
-        else f->t = (int64_t)(pred + 0.05 * err);
+        else {
+            const int64_t even = (int64_t)(pred + 0.05 * err);
+            f->t = even > f->t ? even : f->t + 1; /* never back: the detector leaves such a one out */
+        }
     }
     f->last_rx = rx_us;
     *t_us = f->t;
@@ -553,6 +556,7 @@ void fpvos_tricks_init(fpvos_tricks *t) {
 
 static void start_flight(fpvos_tricks *t) {
     t->flying = 1;
+    t->n_before = 0;
     memset(&t->flight, 0, sizeof t->flight);
     t->combo_n = t->combo_points = 0;
     t->banked_points = t->banked_n = t->score_before = 0;
@@ -574,15 +578,21 @@ static void tick(fpvos_tricks *t, int64_t now_ms) {
     if (t->combo_n && now_ms - t->combo_ms > FPVOS_COMBO_MS) bank(t, now_ms);
 }
 
-/* Disarmed right after the last trick: that was a crash. (Its combo cannot have been banked yet: FPVOS_COMBO_MS is longer) */
+/* Disarmed right after a trick: that was a crash, and so were those just before it. (Their combo cannot have been banked yet: FPVOS_COMBO_MS is longer) */
 static void take_back(fpvos_tricks *t, int64_t now_ms) {
-    if (!t->flying || !t->have_last || !t->combo_n || now_ms - t->last_ms > FPVOS_CRASH_BEFORE_MS) return;
-    t->flight = t->before.flight;
-    t->combo_n = t->before.combo_n, t->combo_points = t->before.combo_points, t->combo_ms = t->before.combo_ms;
-    if (t->before.move >= 0) t->move[t->before.move].landed = t->before.landed, t->move[t->before.move].turns = t->before.turns;
+    int back = 0;
+    while (t->flying && t->n_before && now_ms - t->before[t->n_before - 1].at_ms <= FPVOS_CRASH_BEFORE_MS) {
+        const int n = --t->n_before, i = t->before[n].move;
+        t->flight = t->before[n].flight;
+        t->combo_n = t->before[n].combo_n, t->combo_points = t->before[n].combo_points, t->combo_ms = t->before[n].combo_ms;
+        t->save = t->before[n].save;
+        if (i >= 0) t->move[i].landed = t->before[n].landed, t->move[i].turns = t->before[n].turns;
+        back++;
+    }
+    if (!back) return;
     t->have_last = 0;
     t->version++;
-    printf("tricks: %s taken back: disarmed %d ms after it\n", t->last.name, (int)(now_ms - t->last_ms));
+    printf("tricks: %d taken back: disarmed %d ms after %s\n", back, (int)(now_ms - t->last_ms), t->last.name);
 }
 
 static void end_flight(fpvos_tricks *t, int64_t now_ms) {
@@ -621,16 +631,31 @@ void fpvos_tricks_armed(fpvos_tricks *t, int armed, int64_t now_ms) {
     } else if (armed == 0 && was == 1) {
         take_back(t, now_ms);
         end_flight(t, now_ms);
+        fpvos_trick_reset(&t->det, 0);  /* what it was turning through is not the next flight's */
         t->disarmed_ms = now_ms;
     }
+}
+
+void fpvos_tricks_gone(fpvos_tricks *t, int other, int64_t now_ms) {
+    end_flight(t, now_ms);
+    t->armed = -1;
+    t->disarmed_ms = 0;
+    t->have_last = 0;
+    fpvos_trick_reset(&t->det, 1);
+    if (other) fpvos_trick_feed_init(&t->feed); /* (the same one need not say again which firmware it has) */
+    t->version++;
 }
 
 void fpvos_tricks_land(fpvos_tricks *t, const fpvos_trick *k, int64_t now_ms) {
     if (!t->flying) start_flight(t);
     tick(t, now_ms);
     const int i = fpvos_move_index(k->kind, k->dir);
-    t->before.flight = t->flight, t->before.combo_n = t->combo_n, t->before.combo_points = t->combo_points, t->before.combo_ms = t->combo_ms, t->before.move = i;
-    if (i >= 0) t->before.landed = t->move[i].landed, t->before.turns = t->move[i].turns;
+    if (t->n_before == FPVOS_TRICKS_BACK) memmove(t->before, t->before + 1, (size_t)--t->n_before * sizeof t->before[0]);
+#define B t->before[t->n_before]
+    B.flight = t->flight, B.combo_n = t->combo_n, B.combo_points = t->combo_points, B.combo_ms = t->combo_ms, B.move = i, B.save = t->save, B.at_ms = now_ms;
+    if (i >= 0) B.landed = t->move[i].landed, B.turns = t->move[i].turns;
+#undef B
+    t->n_before++;
     t->combo_n++, t->combo_points += k->points, t->combo_ms = now_ms;
     t->flight.tricks++;
     if (k->points > t->flight.best_points) {

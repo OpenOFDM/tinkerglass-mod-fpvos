@@ -513,7 +513,7 @@ static void test_air_units(void) {
 static void test_library(void) {
     fpvos_ui_menu_row rows[FPVOS_UI_MENU_ROWS];
     start();
-    assert(m.want[FPVOS_ROW_TRICKS] == FPVOS_TRICKS_AUTO);
+    assert(m.want[FPVOS_ROW_TRICKS] == FPVOS_TRICKS_OFF);
     m.stage = FPVOS_UI_MENU_BROWSE, m.side = 0, m.tab[0] = FPVOS_TAB_HUD;
     const int n = fpvos_ui_menu_rows(&m, &w, FPVOS_TAB_HUD, rows);
     for (m.row = 0; m.row < n && rows[m.row].id != FPVOS_ROW_LIBRARY;) m.row++;

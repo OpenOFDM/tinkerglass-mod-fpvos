@@ -340,7 +340,7 @@ static float say(const pen_t *q, const char *s, float x, float base, float px, i
     }
     const float det = q->a * q->d - q->b * q->c;
     int b[4];
-    if (fabsf(det) < 1e-4f || !inside(q, lx, ly, hx, hy, b)) return (float)k->wide; /* edge on: nothing to see */
+    if (fabsf(det) < 0.02f || !inside(q, lx, ly, hx, hy, b)) return (float)k->wide; /* edge on: nothing to see */
     const int alpha = (int)(256.0f * clamp01(a) + 0.5f), still = q->a == 1 && q->d == 1 && q->b == 0 && q->c == 0;
     const int sx = (int)lroundf(left + q->e), sy = (int)lroundf(top + q->f);
     const float ia = q->d / det, ib = -q->b / det, ic = -q->c / det, id = q->a / det;
@@ -348,8 +348,8 @@ static float say(const pen_t *q, const char *s, float x, float base, float px, i
         uint32_t *row = q->px + (size_t)j * W;
         const float py = (float)j + 0.5f - q->f, px0 = (float)b[0] + 0.5f - q->e;
         /* 1/256 of the word's pixels */
-        int32_t u = (int32_t)((ia * px0 + ic * py - left - 0.5f) * 65536.0f), v = (int32_t)((ib * px0 + id * py - top - 0.5f) * 65536.0f);
-        const int32_t du = (int32_t)(ia * 65536.0f), dv = (int32_t)(ib * 65536.0f);
+        int64_t u = (int64_t)((ia * px0 + ic * py - left - 0.5f) * 65536.0f), v = (int64_t)((ib * px0 + id * py - top - 0.5f) * 65536.0f); /* (nearly edge on they are far off) */
+        const int64_t du = (int64_t)(ia * 65536.0f), dv = (int64_t)(ib * 65536.0f);
         for (int i = b[0]; i <= b[2]; i++, u += du, v += dv) {
             unsigned c[3];
             if (still) {
@@ -358,10 +358,10 @@ static float say(const pen_t *q, const char *s, float x, float base, float px, i
                 const uint8_t *m = k->m + ((size_t)my * k->w + mx) * 3u;
                 c[0] = m[0], c[1] = m[1], c[2] = m[2];
             } else {
-                const int mx = u >> 16, my = v >> 16;
-                if (mx < 0 || my < 0 || mx >= k->w - 1 || my >= k->h - 1) continue;
+                if (u < 0 || v < 0 || u >> 16 >= k->w - 1 || v >> 16 >= k->h - 1) continue;
+                const int mx = (int)(u >> 16), my = (int)(v >> 16);
                 const uint8_t *m = k->m + ((size_t)my * k->w + mx) * 3u, *n = m + k->w * 3;
-                const unsigned fx = (unsigned)u >> 8 & 255u, fy = (unsigned)v >> 8 & 255u;
+                const unsigned fx = (unsigned)(u >> 8 & 255), fy = (unsigned)(v >> 8 & 255);
                 const unsigned w0 = (256 - fx) * (256 - fy), w1 = fx * (256 - fy), w2 = (256 - fx) * fy, w3 = fx * fy;
                 if (!(m[1] | m[2] | m[4] | m[5] | n[1] | n[2] | n[4] | n[5] | m[0] | n[3])) continue;
                 for (int e = 0; e < 3; e++) c[e] = (m[e] * w0 + m[3 + e] * w1 + n[e] * w2 + n[3 + e] * w3) >> 16;

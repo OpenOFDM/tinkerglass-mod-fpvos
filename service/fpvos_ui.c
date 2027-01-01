@@ -60,6 +60,7 @@
 #define VALUES_US      250000u /* a reading on the HUD is at most this old */
 #define SECOND_US     1000000u
 #define TRICK_US        33000u /* what moves of the trick score, and the Trick Library */
+#define TRICKS_GONE_US 10000000u /* no link for so long: the flight is over */
 #define BAR_US        4000000u /* DJI's quick bar, if it never says it is in use */
 
 /* The layer's buffers. The Dynamic HUD's thread moves the side panels in `px` between drawings. */
@@ -744,14 +745,15 @@ static void *ui_thread(void *arg) {
     int move_us = 0; /* the HUD wants drawing again this soon, changed or not */
     uint64_t frame_us = FRAME_US, drawn_at = 0u, linked_at = 0u, values_at = 0u, second_at = 0u, slow_at = 0u, bar_until = 0u;
     uint64_t picture_at = 0u, lock_us = 0u, locked_us = 0u, pairing_beep = 0u, stats_at = 0u;
-    uint32_t screen_seq = 0u;
+    uint64_t tricks_at = 0u; /* the link was there */
+    uint32_t screen_seq = 0u, tricks_peer = 0u;
     int tune = !getenv("FPVOS_RESTARTED"); /* not again when the receiver starts anew within a session */
 
     while (!__atomic_load_n(&ui->done, __ATOMIC_ACQUIRE)) {
         int wait_ms = 100;
         if (move_us && move_us < 100000) { /* from the last drawing, so its own time is not waited twice */
             const int64_t left = (int64_t)(drawn_at + (uint64_t)move_us) - (int64_t)ui_now_us();
-            wait_ms = left > 0 ? (int)(left / 1000) : 0;
+            wait_ms = left > 0 ? (int)((left + 999) / 1000) : 0;
         }
         if (poll(fd, 2, wait_ms) < 0) usleep(100000);
         const int ui_busy = access(busy, F_OK) == 0;
@@ -847,6 +849,15 @@ static void *ui_thread(void *arg) {
         const uint64_t last = ui->link.last_video_us;
         if (!w.linked) linked_at = 0u;
         else if (!linked_at) linked_at = now;
+        const int other = w.linked && ui->link.peer && tricks_peer && ui->link.peer != tricks_peer;
+        if (other || (!w.linked && tricks_at && now - tricks_at >= TRICKS_GONE_US)) {
+            pthread_mutex_lock(&ui->mu);
+            fpvos_tricks_gone(&ui->tricks, other, (int64_t)(now / 1000u));
+            pthread_mutex_unlock(&ui->mu);
+            tricks_at = 0u;
+        }
+        if (w.linked) tricks_at = now;
+        if (w.linked && ui->link.peer) tricks_peer = ui->link.peer;
         is.data.frozen = linked_at && last >= linked_at && now > last && now - last > 400000u;
         /* with no picture the idle screen covers the video layer, or "LAST PICTURE" keeps what it holds */
         const int picture = last && (on[FPVOS_ROW_NO_SIGNAL] == 1 || now < last || now - last < NO_PICTURE_US);

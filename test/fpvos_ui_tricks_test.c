@@ -260,6 +260,62 @@ static void test_crash(void) {
     }
 }
 
+/* A crash read as two tricks and more: all of them are taken back, those of the flight stay */
+static void test_crash_of_two(void) {
+    const fpvos_trick flip = { .kind = FPVOS_TRICK_FLIP, .turns = 1, .dir = 1, .points = 100, .name = "BACKFLIP" };
+    const fpvos_trick big = { .kind = FPVOS_TRICK_POWER_LOOP, .turns = 1, .dir = 1, .points = 200, .name = "POWER LOOP" };
+    const fpvos_trick spin3 = { .kind = FPVOS_TRICK_TRIPPY_SPIN, .turns = 3, .dir = 1, .points = 1800, .name = "TRIPLE TRIPPY SPIN" };
+    const int at_flip = fpvos_move_index(FPVOS_TRICK_FLIP, 1), at_big = fpvos_move_index(FPVOS_TRICK_POWER_LOOP, 1), at_spin = fpvos_move_index(FPVOS_TRICK_TRIPPY_SPIN, 1);
+    static fpvos_tricks t;
+    fpvos_tricks_init(&t);
+    fpvos_tricks_armed(&t, 1, 1000);
+    fpvos_tricks_land(&t, &flip, 5000);
+    fpvos_tricks_land(&t, &big, 6900), fpvos_tricks_land(&t, &spin3, 7600), fpvos_tricks_land(&t, &spin3, 8000);
+    fpvos_tricks_armed(&t, 0, 8300);    /* the flip is 3.3 s old: that was a trick */
+    assert(t.ended.score == 100 && t.ended.tricks == 1 && t.best == 100 && !strcmp(t.ended.best_trick, "BACKFLIP") && t.save);
+    assert(t.move[at_flip].landed == 1 && !t.move[at_big].landed && !t.move[at_spin].landed && !t.move[at_spin].turns && !t.have_last);
+    /* nothing but the crash: no flight, and nothing to keep */
+    t.save = t.card = 0;
+    fpvos_tricks_armed(&t, 1, 20000);
+    fpvos_tricks_land(&t, &big, 25000), fpvos_tricks_land(&t, &spin3, 25900);
+    fpvos_tricks_armed(&t, 0, 26400);
+    assert(!t.save && !t.card && !t.flying && t.best == 100 && !t.move[at_big].landed && !t.move[at_spin].landed);
+    /* more at once than are remembered: the rest stays, and nothing breaks */
+    fpvos_tricks_armed(&t, 1, 40000);
+    for (int i = 0; i < 11; i++) fpvos_tricks_land(&t, &flip, 41000 + i * 100);
+    fpvos_tricks_armed(&t, 0, 42100);
+    assert(t.ended.tricks == 11 - FPVOS_TRICKS_BACK && t.move[at_flip].landed == 1 + 11 - FPVOS_TRICKS_BACK);
+}
+
+/* Answers that come in heaps never go back in time */
+static void test_heaps(void) {
+    fpvos_trick_feed f;
+    const int16_t acc[3] = { 0, 0, 512 }, gyro[3] = { 0 };
+    double w[3], a[3];
+    int64_t rx = 1000000, was = 0, at;
+    srand(5);
+    fpvos_trick_feed_init(&f);
+    for (int i = 0; i < 20000; i++) {
+        rx += rand() % 6 ? rand() % 3 : rand() % 140000;
+        fpvos_trick_convert(&f, rx, acc, gyro, &at, w, a);
+        assert(at > was);
+        was = at;
+    }
+}
+
+/* The link goes away in flight: what was flown is kept. Another air unit's flight controller may count otherwise */
+static void test_gone(void) {
+    fresh(50, 0, 1u);
+    fpvos_tricks_msp(&s.t, 2u, (const uint8_t *)"INAV", 4u, s.us);
+    s.per_dps = 1.0;
+    backflip(), hold(1500, 1.0);
+    assert(s.t.flying && s.t.combo_n == 1);
+    fpvos_tricks_gone(&s.t, 0, s.us / 1000);
+    assert(!s.t.flying && s.t.armed == -1 && s.t.best == 100 && s.t.save && s.t.move[fpvos_move_index(FPVOS_TRICK_FLIP, 1)].landed == 1 && s.t.feed.gyro_per_dps == 1.0);
+    fpvos_tricks_gone(&s.t, 1, s.us / 1000);
+    assert(s.t.feed.gyro_per_dps == 16.4 && s.t.best == 100);
+}
+
 /* INAV sends degrees a second, and messages cut short or of other kinds do nothing */
 static void test_messages(void) {
     fresh(50, 0, 2u);
@@ -280,6 +336,9 @@ int main(void) {
     test_score();
     test_messages();
     test_crash();
+    test_crash_of_two();
+    test_heaps();
+    test_gone();
     int of50 = 0, of20 = 0, of_lost = 0, of13 = 0;
     const int b50 = all(50, 0, 6, &of50), b20 = all(20, 0, 6, &of20), lost = all(20, 10, 6, &of_lost), b13 = all(20, 35, 6, &of13);
     printf("read wrong: %d of %d at 50 a second, %d of %d at 20, %d of %d at 20 with one in ten lost, %d of %d with 35 in a hundred, as flown\n", b50, of50, b20, of20, lost, of_lost, b13, of13);

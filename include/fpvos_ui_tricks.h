@@ -120,6 +120,7 @@ int fpvos_move_fly(int i, int hz, fpvos_move_pose *out, int cap);
 /* A crash turns the aircraft over too. What is read just before disarming is taken back, and nothing counts for a while after it */
 #define FPVOS_CRASH_BEFORE_MS 1500
 #define FPVOS_CRASH_AFTER_MS  5000
+#define FPVOS_TRICKS_BACK 8        /* so many are remembered for that */
 #define FPVOS_REST_END_US 5000000 /* not armed: at rest this long ends a flight */
 enum { FPVOS_TRICKS_OFF, FPVOS_TRICKS_AUTO, FPVOS_TRICKS_ON };
 
@@ -153,7 +154,8 @@ typedef struct {
     int64_t  last_ms, card_ms;
     struct { int landed, turns; } move[FPVOS_MOVES];
     int64_t  disarmed_ms;  /* 0: not since this began */
-    struct { fpvos_trick_flight flight; int combo_n, combo_points, move, landed, turns; int64_t combo_ms; } before; /* the last trick, to take it back */
+    struct { fpvos_trick_flight flight; int combo_n, combo_points, move, landed, turns, save; int64_t combo_ms, at_ms; } before[FPVOS_TRICKS_BACK]; /* how it was ahead of each of the last tricks */
+    int      n_before;
     int      save;         /* the best or a count has changed since the last fpvos_tricks_save() */
     uint32_t version;      /* counts what is new to draw */
     uint32_t samples;      /* the gyro's answers taken */
@@ -162,6 +164,8 @@ typedef struct {
 void fpvos_tricks_init(fpvos_tricks *t);
 void fpvos_tricks_mode(fpvos_tricks *t, int mode);
 void fpvos_tricks_armed(fpvos_tricks *t, int armed, int64_t now_ms);
+/* The link has been away for long, or is with another air unit (`other`): its flight is over, and what its flight controller said no longer holds */
+void fpvos_tricks_gone(fpvos_tricks *t, int other, int64_t now_ms);
 /* The flight controller's messages: MSP_RAW_IMU, MSP_STATUS and MSP_FC_VARIANT; others are left alone */
 void fpvos_tricks_msp(fpvos_tricks *t, unsigned cmd, const uint8_t *d, size_t n, int64_t now_us);
 void fpvos_tricks_land(fpvos_tricks *t, const fpvos_trick *k, int64_t now_ms);

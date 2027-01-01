@@ -1181,7 +1181,7 @@ void fpvos_ui_menu_init(fpvos_ui_menu *m) {
     for (int id = FPVOS_ROW_VOLTS; id <= FPVOS_ROW_DEBUG; id++) m->want[id] = 0;
     m->want[FPVOS_ROW_HUD_SCALE] = 10;
     m->want[FPVOS_ROW_DYNAMIC] = 0;
-    m->want[FPVOS_ROW_TRICKS] = FPVOS_TRICKS_AUTO;
+    m->want[FPVOS_ROW_TRICKS] = FPVOS_TRICKS_OFF; /* how long it takes to draw has not been measured on goggles */
     m->want[FPVOS_ROW_PICTURE] = 100;
     m->want[FPVOS_ROW_SYNC] = 1;
     m->want[FPVOS_ROW_LICENCE] = 0;

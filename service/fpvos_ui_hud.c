@@ -140,12 +140,14 @@ static int load_font(font_t *f, const char *dir, const char *name) {
     snprintf(path, sizeof path, "%s/hud_%s.tgf", dir, name);
     size_t n = 0;
     f->blob = load_asset(path, 4u << 20, &n);
-    if (f->blob && n >= 16u && !memcmp(f->blob, "TGF1", 4) && le16(f->blob + 10) <= (n - 16u) / 20u) {
+    if (f->blob && n >= 16u && !memcmp(f->blob, "TGF1", 4) && le16(f->blob + 4) && le16(f->blob + 10) && le16(f->blob + 10) <= (n - 16u) / 20u) {
         f->size = n;
         f->ascent = (int)le16(f->blob + 8);
         f->count = (int)le16(f->blob + 10);
         return 0;
     }
+    free(f->blob);
+    f->blob = NULL;
     return -1;
 }
 
