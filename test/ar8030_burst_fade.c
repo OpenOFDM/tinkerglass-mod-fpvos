@@ -231,6 +231,7 @@ static void receive_per_tone(const ar8030_burst_tables *t, const ar8030_ci16 x[M
             }
             for (uint32_t j = 0u; j < cp.n_pilots; j++) y_pil[a][j] = y_sym[a][cp.pilots[d][j]];
         }
+        /* (10 MHz only, and there it comes some symbols late on the goggles. At 20 and 40 ar8030_burst_symbol_eq() follows the channel, as the DSP does) */
         (void)fpvos_cp_mrc_follow(&cp, (uint32_t)d, yp_ptr, wc_ptr, w_ptr, st.power);
         fpvos_cp_mrc_combine_row(ys_ptr, wc_ptr, (uint32_t)g_ants, (uint32_t)t->tones, (fpvos_cp_ci16 *)z_row);
         ar8030_burst_symbol_eq(t, &st, k, z_row);

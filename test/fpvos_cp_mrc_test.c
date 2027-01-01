@@ -306,7 +306,7 @@ static int decode_burst_per_tone(const ar8030_burst_tables *bt,
                 }
             }
         }
-        if (follow_en) {
+        if (follow_en) { /* (10 MHz; at 20 and 40 the weights stay and ar8030_burst_symbol_eq() follows) */
             (void)fpvos_cp_mrc_follow(&cp, (uint32_t)d, yp_ptr, wc_ptr, w_ptr, st.power);
         }
         fpvos_cp_mrc_combine_row(ys_ptr, wc_ptr, ants, (uint32_t)bt->tones, (fpvos_cp_ci16 *)z_row);
@@ -563,8 +563,40 @@ static void test_even(void) {
     }
 }
 
+/* Close by and fast: a reflection of each antenna turns against the direct path within the burst, so what the header told of the channel is no longer true
+ * at its end. The weights stay the header's; ar8030_burst_rest() has to follow what comes of them. (Until 2026-12-31 nothing did between the CP's updates,
+ * one a burst at 40 MHz, and such second halves were lost at 40 dB: seen in flight.) */
+static void test_reflection_that_moves(void) {
+    static ar8030_burst_tables bt;
+    static ar8030_cf air[LEN];
+    static uint8_t sent[2 * WORDS][L];
+    static ar8030_ci16 x[4][LEN];
+    static const int mcs[3] = { 6, 8, 10 };
+    CHECK(ar8030_burst_tables_make(&bt, 4) == 0);
+    for (int r = 0; r < 3; r++) for (int back = 0; back < 2; back++) {
+        const int len = burst_test_air(&bt, mcs[r], 0, 0, 300u + (uint32_t)r, air, sent);
+        double sum = 0.0;
+        for (int i = LEAD; i < LEAD + 27 * bt.symbol; i++) sum += air[i].re * air[i].re + air[i].im * air[i].im;
+        const double scale = 300.0 / sqrt(sum / (27.0 * bt.symbol)), noise = 300.0 * pow(10.0, -30.0 / 20.0) * sqrt((double)bt.fft / bt.tones / 2.0);
+        for (int a = 0; a < 4; a++) for (int i = 0; i < len; i++) {
+            const int late = 3 + a;
+            const double turn = (back ? -1.0 : 1.0) * (0.5 + 0.1 * a) * 6.283185307179586 * (i - LEAD) / (27.0 * bt.symbol) + 1.7 * a, c = 0.5 * cos(turn), q = 0.5 * sin(turn);
+            const double er = i >= late ? air[i - late].re : 0.0, ei = i >= late ? air[i - late].im : 0.0;
+            x[a][i].i = (int16_t)lround(fmax(-2048.0, fmin(2047.0, (air[i].re + er * c - ei * q) * scale + noise * nrand())));
+            x[a][i].q = (int16_t)lround(fmax(-2048.0, fmin(2047.0, (air[i].im + er * q + ei * c) * scale + noise * nrand())));
+        }
+        fpvos_comb_cov quiet;
+        measure_quiet(x, 256, &quiet);
+        uint32_t passes = 0u;
+        const int fail = decode_burst_per_tone(&bt, x, &quiet, 4u, 0u, 1, 1, 300.0, &passes, NULL);
+        printf("cp_mrc_test: MCS %d, reflections that turn %s -> failed=%d passes=%u\n", mcs[r], back ? "back" : "on", fail, passes);
+        CHECK(fail == 0 && passes <= (mcs[r] == 10 ? 150u : 32u)); /* (MCS 10: 115 to 125 in 24 bursts that turn back. Some tones get three times as strong, and REST_MOST follows to 1.7: with 16000 it was 83 to 92, but that runs over on the DSP) */
+    }
+}
+
 int main(void) {
     test_even();
+    test_reflection_that_moves();
     test_weights_end();
     test_smooth_ends();
     test_clean_mcs10();

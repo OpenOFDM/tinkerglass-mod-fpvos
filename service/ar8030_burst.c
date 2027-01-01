@@ -287,6 +287,7 @@ static void header(const ar8030_burst_tables *t, ar8030_burst_state *st) {
 #define FOLLOW_LITTLE 31 /* 1/64 of the size left: a 16th is taken over */
 #define FOLLOW_SOME   36 /* a quarter, above that half */
 #endif
+#define REST_MOST     14000 /* a tone can become 1.7 times as strong as the header had it; twice this and the largest step fit into 16 bits on the DSP */
 static ar8030_ci16 add16(ar8030_ci16 a, ar8030_ci16 b) { return (ar8030_ci16){ (int16_t)(a.i + b.i), (int16_t)(a.q + b.q) }; }
 static ar8030_ci16 sub16(ar8030_ci16 a, ar8030_ci16 b) { return (ar8030_ci16){ (int16_t)(a.i - b.i), (int16_t)(a.q - b.q) }; }
 static int32_t doubled(int32_t *re, int32_t *im) { /* up to 14 bits; how often */
@@ -333,6 +334,79 @@ static void follow(const ar8030_burst_tables *t, ar8030_burst_state *st, int d, 
         const ar8030_ci16 a = node[i / 16], c = add16(a, mulc16(sub16(node[i / 16 + 1], a), (ar8030_ci16){ (int16_t)(i % 16 * 2048), 0 }));
         st->h[i] = add16(st->h[i], (ar8030_ci16){ (int16_t)(up < 0 ? c.i >> 2 : c.i * (1 << up)), (int16_t)(up < 0 ? c.q >> 2 : c.q * (1 << up)) });
         st->power[i] = mulc16(st->h[i], st->h[i]).i;
+    }
+}
+
+/* The same behind the CP's weights, 20 and 40 MHz. Those are the header's for the whole burst, and what has become of the channel since is one number a
+ * tone, `rest`: the combined signal by what the header promised, `told`. It is smooth over the tones, so every 16th is enough. (Until 2026-12-31 the CP made
+ * new weights of the pilots: at 40 MHz one set a burst came in time, and second halves were lost close by and fast.)
+ *
+ * As in follow() each pilot, turned back and sized by all of them together, tells how far off that is. What it tells is counted in the received signal,
+ * smoothed, and only then divided by what was promised around there: so weak tones do not drown the others. */
+static ar8030_ci16 rest_at(const ar8030_burst_state *st, int i) {
+    const ar8030_ci16 a = st->rest[i / 16];
+    return add16(a, mulc16(sub16(st->rest[i / 16 + 1], a), (ar8030_ci16){ (int16_t)(i % 16 * 2048), 0 }));
+}
+static int16_t part(int v, int of) { /* 2048 times v / of, less than 1 */
+    int n = abs(v), q = 0;
+    if (of < 16) of = 16;
+    if (n > of - 1) n = of - 1;
+    for (int i = 0; i < 11; i++) {
+        n = 2 * n - of, q = 2 * q + (n >= 0);
+        if (n < 0) n += of;
+    }
+    return (int16_t)(v < 0 ? -q : q);
+}
+static int16_t within(int v) { return (int16_t)(v > REST_MOST ? REST_MOST : v < -REST_MOST ? -REST_MOST : v); }
+void ar8030_burst_rest(const ar8030_burst_tables *t, ar8030_burst_state *st, int d, ar8030_ci16 *row) {
+    static const int16_t w[4] = { 8192, 6992, 4096, 1200 };
+    const int np = t->m * FPVOS_BURST_PILOTS, due = st->num[FPVOS_BURST_DUE];
+    ar8030_ci16 x[AR8030_BURST_PILOTS], was[AR8030_BURST_PILOTS], off[AR8030_BURST_PILOTS], even[AR8030_BURST_PILOTS];
+    int16_t told[AR8030_BURST_PILOTS];
+    int32_t raw = 0, left = 0, re = 0, im = 0;
+    if (d == 0) {
+        memcpy(st->told, st->power, sizeof st->told);
+        for (int v = 0; v <= t->tones / 16; v++) st->rest[v] = (ar8030_ci16){ 8192, 0 };
+    }
+    for (int j = 0; j < np; j++) {
+        const int at = t->pilots[d][j];
+        x[j] = row[at], was[j] = rest_at(st, at), told[j] = st->told[at];
+        const ar8030_ci16 v = mulc16(x[j], was[j]);
+        re += v.i * t->signs[d][j], im += v.q * t->signs[d][j];
+    }
+    re >>= 3 + t->m / 2, im >>= 3 + t->m / 2; /* / 8 m: the products are half of what the row will be */
+    const int32_t half = due << doubled(&re, &im) >> 1, size = (int32_t)(((uint32_t)(re * re) + (uint32_t)(im * im)) >> 13);
+    if (half <= 32767 && size >= 4096 && size >= half * half >> 15) { /* a quarter here: with the header's weights the antennas come apart in time */
+        const int32_t r = half * 22528 / size;
+        const ar8030_ci16 g = { (int16_t)(re * r >> 13), (int16_t)(im * r >> 13) };
+        for (int j = 0; j < np; j++) { /* in units of 4 */
+            const ar8030_ci16 z = mulc16(x[j], g), h = mulc16(was[j], (ar8030_ci16){ told[j], 0 });
+            const int s = t->signs[d][j];
+            off[j] = (ar8030_ci16){ (int16_t)(2 * s * z.i - h.i), (int16_t)(2 * s * z.q - h.q) };
+            raw += abs(off[j].i) + abs(off[j].q);
+        }
+        for (int j = 0; j < np; j++) {
+            int16_t of = mulc16((ar8030_ci16){ (int16_t)(told[j] >> 2), 0 }, (ar8030_ci16){ w[0], 0 }).i;
+            even[j] = mulc16(off[j], (ar8030_ci16){ w[0], 0 });
+            for (int k = 1; k < 4; k++) {
+                const int a = j - k < 0 ? k - j : j - k, b = j + k >= np ? 2 * np - 2 - j - k : j + k;
+                even[j] = add16(even[j], mulc16(add16(off[a], off[b]), (ar8030_ci16){ w[k], 0 }));
+                of = (int16_t)(of + mulc16((ar8030_ci16){ (int16_t)((told[a] >> 2) + (told[b] >> 2)), 0 }, (ar8030_ci16){ w[k], 0 }).i);
+            }
+            left += abs(even[j].i) + abs(even[j].q);
+            even[j] = (ar8030_ci16){ part(even[j].i, of), part(even[j].q, of) };
+        }
+        const int first = t->pilots[d][0], up = 64 * left < FOLLOW_LITTLE * raw ? -2 : 64 * left < FOLLOW_SOME * raw ? 0 : 1;
+        for (int v = 0; v <= t->tones / 16; v++) {
+            const int at = 16 * v + (16 * v >= t->tones / 2) - first, j = at < 0 ? 0 : at / 18 < np - 1 ? at / 18 : np - 1, k = j + 1 < np ? j + 1 : j;
+            const ar8030_ci16 a = add16(even[j], mulc16(sub16(even[k], even[j]), (ar8030_ci16){ (int16_t)(at < 0 ? 0 : (at - 18 * j) * 1820 & 32767), 0 }));
+            st->rest[v] = (ar8030_ci16){ within(st->rest[v].i + (up < 0 ? a.i >> 2 : a.i * (1 << up))), within(st->rest[v].q + (up < 0 ? a.q >> 2 : a.q * (1 << up))) };
+        }
+    }
+    for (int i = 0; i < t->tones; i++) { /* both at half the size: a tone can become stronger */
+        const ar8030_ci16 c = rest_at(st, i), z = mulc16(row[i], c);
+        row[i] = (ar8030_ci16){ (int16_t)(z.i * 2), (int16_t)(z.q * 2) };
+        st->power[i] = (int16_t)(mulc16((ar8030_ci16){ st->told[i], 0 }, (ar8030_ci16){ (int16_t)(mulc16(c, c).i * 2), 0 }).i * 4);
     }
 }
 
@@ -442,6 +516,7 @@ void ar8030_burst_symbol_eq(const ar8030_burst_tables *t, ar8030_burst_state *st
     const int n = t->tones, d = k - 3, s = d % S, np = t->m * FPVOS_BURST_PILOTS, by_m = t->m / 2;
     int32_t *num = st->num;
     int32_t c[2] = { 0, 0 };
+    if (t->m == 4) ar8030_burst_rest(t, st, d, x);
     for (int j = 0; j < np; j++) {
         c[0] += x[t->pilots[d][j]].i * t->signs[d][j];
         c[1] += x[t->pilots[d][j]].q * t->signs[d][j];

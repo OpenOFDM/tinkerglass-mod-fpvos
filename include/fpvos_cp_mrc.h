@@ -31,8 +31,9 @@
  *   - Because E[Z[k] | s_k] = (1/c_h) * power[k] * s_k and Var(noise in Z[k]) = (beta/c_h^2) * power[k],
  *     Z[k] is ALREADY the exact SNR-weighted matched-filter equalized spectrum matching
  *     ar8030_burst.c's post-channel-multiply stage (for ants==1, Q=1, beta=1 it is bit-identical).
- *   - During data symbols d=0..23, per-antenna scattered pilots (4 x 24*m bins/sym) update
- *     each antenna's H_a[k] independently and refresh W[a][k] + power[k] asynchronously on CP.
+ *   - During data symbols d=0..23, at 10 MHz, per-antenna scattered pilots (4 x 48 bins/sym) update
+ *     each antenna's H_a[k] independently and refresh W[a][k] + power[k] asynchronously on CP. At 20 and 40 MHz
+ *     the weights stay the header's: the DSP follows the combined signal itself, ar8030_burst_rest().
  */
 #ifndef FPVOS_CP_MRC_H
 #define FPVOS_CP_MRC_H
@@ -2099,7 +2100,8 @@ static inline void fpvos_cp_mrc_header_ex(struct fpvos_cp_mrc_state *st,
     }
 
     /* Soft-value scaling factors (exact match to ar8030_burst.c header()). */
-    const int32_t pwr = res->power_sum / (int32_t)st->m;
+    /* (20 and 40 MHz: the DSP brings the row and the power to half their size, ar8030_burst_symbol_eq()) */
+    const int32_t pwr = res->power_sum / (int32_t)st->m / (st->m == 4u ? 2 : 1);
     const int32_t mean = pwr >> 4;
     const int32_t due = ((pwr >> 9) * 21183) >> 15;
     int32_t less = (mean > 5829) ? (191010960 / mean) : 32767;
@@ -2130,7 +2132,8 @@ static inline void fpvos_cp_mrc_header(struct fpvos_cp_mrc_state *st,
                            w_out, power_out, said_out, res);
 }
 
-/* ---- Per-antenna scattered-pilot channel tracking within a burst (runs on CP) ---- */
+/* ---- Per-antenna scattered-pilot channel tracking within a burst (runs on CP), 10 MHz only: an update takes 0.2 ms, at 40 MHz one a burst
+ * came in time ---- */
 
 static inline int32_t fpvos_cp_doubled(int32_t *re, int32_t *im) {
     int32_t seen = (*re ^ (*re >> 31)) | (*im ^ (*im >> 31));
@@ -2172,7 +2175,7 @@ static int32_t fpvos_cp_even(const fpvos_cp_ci16 *off, fpvos_cp_ci16 *even, uint
 
 /*
  * Update per-antenna channel estimates H[a][0..tones-1] from data symbol `d` (0..23)'s
- * scattered pilot bins `y_pilots[a][0..n_pilots-1]` (4x96 at 20/40 MHz, 4x48 at 10 MHz),
+ * scattered pilot bins `y_pilots[a][0..n_pilots-1]` (4x48),
  * reading active combining weights `w_in` (may alias `w_out`) and writing refreshed Q15
  * W_BUF (`w_out`, `power_out`) using the burst's fixed `Q` and `beta`.
  *
@@ -2186,7 +2189,7 @@ static inline int fpvos_cp_mrc_follow(struct fpvos_cp_mrc_state *st, uint32_t d,
                                       const fpvos_cp_ci16 *const w_in[FPVOS_CP_MRC_MAX_ANTS],
                                       fpvos_cp_ci16 *w_out[FPVOS_CP_MRC_MAX_ANTS],
                                       int16_t *power_out) {
-    if (d >= 24u || st->due <= 0) return 0;
+    if (d >= 24u || st->due <= 0 || st->m != 2u) return 0;
     const uint32_t np = st->n_pilots, n = st->tones, ants = st->ants;
 
     /* 1. Burst-load scattered pilots from uncached SHARERAM into DTCM, then compute joint pilot sum. */
