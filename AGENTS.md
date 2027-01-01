@@ -20,7 +20,7 @@
 
 | Path | Role |
 |---|---|
-| `mod.json` | Schema 3 tinkerglass manifest (`zv902` fw `1.0.1600`, `zv300` fw `1.0.900`, `sdk: ^1.0.0`) |
+| `mod.json` | Schema 3 tinkerglass manifest (`zv902` fw `1.0.1600`, `zv300` fw `1.0.900` and `1.0.1500`, `sdk: ^1.0.0`) |
 | `contract.json` | Mod-local constants → `gen/tg_fpvos_contract.h` |
 | `include/` | Shared C headers (`open8030_mac.h`, DSP/USB wire structs) |
 | `channels.c` | The channel list (`tg_ui`) |

@@ -36,6 +36,7 @@
 #include "fpvos_air.h"
 #include "fpvos_sym.h"
 #include "osd.h"
+#include "stock_build.h"
 #include "tg_fpvos_contract.h"
 
 #define EXPORT __attribute__((visibility("default")))
@@ -209,7 +210,7 @@ static void hide(void *v, int on) {
     hide_any(v, on);
 }
 
-#define REC_OF_GOGGLES 0x5e0            /* the sign's text, after __vmt_DuOSDRecStateGroup */
+static unsigned g_rec_literal;           /* the sign's text, after __vmt_DuOSDRecStateGroup */
 static void recorder(void *osd, int on) {
     /* the fpvOS HUD has its own REC: nothing of DJI's beside it */
     const int ours = on && record_in_hud() && record_runs();
@@ -226,7 +227,7 @@ static void recorder(void *osd, int on) {
     const int rec = on && record_runs() && !ours;
     if (rec == g_rec) return;
     g_rec = rec;
-    if (rec) R.flicker(signs, R.load_str((char *)R.literals + REC_OF_GOGGLES), 0);
+    if (rec) R.flicker(signs, R.load_str((char *)R.literals + g_rec_literal), 0);
     else DuOSDRecordIndicators_hideBothRec(signs);
 }
 
@@ -406,7 +407,9 @@ static int start(const tg_host *host) {
         S(R.record, "__vmt_DuOSDRecordAndCapture"); S(R.indicators, "__vmt_DuOSDRecordIndicators");
         S(R.card, "__vmt_DuOSDSDStateGroup"); S(R.literals, "__vmt_DuOSDRecStateGroup"); S(R.load_str, "EwLoadString");
         S(R.flicker, "DuOSDRecordIndicators_flickerTopRec");
-        if (!ok) R.flicker = NULL;
+        const stock_build *b = stock_build_here();
+        if (b) g_rec_literal = b->rec_literal;
+        if (!ok || !b) R.flicker = NULL; /* on an unknown build the sign stays DJI's */
         ok = 1;
         *(void **)&g_new_str = tg_sym("EwNewStringAnsi");
     }

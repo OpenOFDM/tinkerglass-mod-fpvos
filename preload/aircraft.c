@@ -1,5 +1,5 @@
 /*
- * aircraft.c — the FPVOS row in the stock Select Aircraft menu (Goggles 3, fw 01.00.1600; Goggles N3, fw 01.00.0900).
+ * aircraft.c — the FPVOS row in the stock Select Aircraft menu (Goggles 3, fw 01.00.1600; Goggles N3, fw 01.00.0900 and 01.00.1500).
  *
  * After aircraft.c of OpenOFDM and aircraft_switch.c of the Analog mod, whose RE-aircraft-switch.md has the class map.
  * Select Aircraft is a radio group fed by DuStatusMenuUavSwitchItemMenuDataSource. Three pointers are replaced:
@@ -36,12 +36,10 @@
 #include "fpvos_session.h"
 #include "fpvos_sym.h"
 #include "osd.h"
+#include "stock_build.h"
 #include "tg_fpvos_contract.h"
 #include "tg_request.h"
 
-/* The UI build and the menu offset they are for: contract.json's stock_menu, per goggles. */
-#define BUILD_LINE "ro.build.version.incremental=" TG_STOCK_MENU_BUILD
-#define SET_GOT_FROM_VMT TG_STOCK_MENU_SET_GOT
 #define SLOT_SIZE 11
 #define SLOT_AT   12
 #define SETTLE_MS 6000              /* after libew_gls.so: the other mods' rows come first */
@@ -287,16 +285,7 @@ static int aircraft_install(const ew_syms_t *s)
 
 #ifndef FPVOS_AIRCRAFT_TEST /* the device side */
 
-static int build_ok(const char *prop)
-{
-    const size_t len = strlen(BUILD_LINE);
-    while (prop) {
-        if (!strncmp(prop, BUILD_LINE, len) && (prop[len] == 0 || prop[len] == '\n' || prop[len] == '\r')) return 1;
-        prop = strchr(prop, '\n');
-        if (prop) prop++;
-    }
-    return 0;
-}
+static const stock_build *g_build;      /* the offsets below are for this one */
 
 static void resolve(void *h, ew_syms_t *s)
 {
@@ -317,7 +306,7 @@ static void resolve(void *h, ew_syms_t *s)
     SYM(unlock_bmp, "EwUnlockBitmap");
     SYM(res_bmp, "__vmt_ResourcesBitmap");
 #undef SYM
-    if (s->ds_vmt) s->set_slot = (void **)((char *)s->ds_vmt + SET_GOT_FROM_VMT);
+    if (s->ds_vmt) s->set_slot = (void **)((char *)s->ds_vmt + g_build->set_got);
 }
 
 /* A slot may only be replaced if it holds what belongs there: the function of that name, or another mod's hook over it
@@ -380,15 +369,12 @@ void aircraft_start(const tg_host *host)
     if (H->path(TG_PATH_KIND_RUN, NULL, run, sizeof run) <= 0) return;
     snprintf(g_lock, sizeof g_lock, "%s/" TG_FPVOS_LOCK_FILE, run);
     snprintf(g_leave, sizeof g_leave, "%s/" TG_FPVOS_LEAVE_FILE, run);
-    char buf[16384];
-    const int fd = open("/system/build.prop", O_RDONLY | O_CLOEXEC);
-    const ssize_t n = fd >= 0 ? read(fd, buf, sizeof buf - 1) : -1;
-    if (fd >= 0) close(fd);
-    buf[n > 0 ? n : 0] = 0;
-    if (!build_ok(buf)) {       /* the offsets are for this one build */
-        TG_LOG(H, TG_WARN, "aircraft row: off, needs the firmware of build " TG_STOCK_MENU_BUILD);
+    g_build = stock_build_here();
+    if (!g_build) {
+        TG_LOG(H, TG_WARN, "aircraft row: off, this firmware's build is not known (" TG_STOCK_MENU_BUILD " " TG_STOCK_MENU_BUILD_2 "): start fpvOS from the mod's page");
         return;
     }
+    TG_LOG(H, TG_INFO, "aircraft row: firmware of build %s", g_build->build);
     pthread_t th;
     pthread_attr_t a;
     pthread_attr_init(&a);

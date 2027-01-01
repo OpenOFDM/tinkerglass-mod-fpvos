@@ -24,7 +24,7 @@ The goggles transmit on 5.8 GHz during a session, to answer the air unit. Follow
 
 ## What works
 
-- **Goggles:** DJI Goggles 3 (`zv902`), firmware `01.00.1600`. DJI Goggles N3 (`zv300`), firmware `01.00.0900`, see [below](#goggles-n3)
+- **Goggles:** DJI Goggles 3 (`zv902`), firmware `01.00.1600`. DJI Goggles N3 (`zv300`), firmware `01.00.0900`, or `01.00.1500` (not tried on goggles yet), see [below](#goggles-n3)
 - **Air unit:** BETAFPV P1 with fpvOS. Others, such as the Caddx Ascent, are untested
 - **Video:** Flown at up to 100 pictures a second (4:3 720p). The menu offers the modes your air unit has
 - **Link:** 5 to 40 MHz wide (up to 20 unless you allow more), rate and width chosen by the signal. The Goggles 3 receives with the best four of its six antennas, the Goggles N3 with all four
@@ -38,7 +38,7 @@ The N3 is supported too, from release 0.2.0 beta 1 on.
 
 | | Goggles 3 | Goggles N3 |
 |---|---|---|
-| **Firmware** | `01.00.1600` | `01.00.0900` |
+| **Firmware** | `01.00.1600` | `01.00.0900`, `01.00.1500` (untried) |
 | **Package** | `fpvos-G3-<version>.zip` | `fpvos-N3-<version>.zip` |
 | **HUD, unless you choose** | Reception HUD | fpvOS HUD, with the menu on the goggles' buttons |
 | **Transmit power of the goggles** | Controlled, with a stop when the amplifier gets hot | The same |

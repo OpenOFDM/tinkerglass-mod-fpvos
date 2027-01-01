@@ -165,6 +165,10 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Ipreload -Itinkerglass/device/sdk \
             test/fpvos_aircraft_test.c -o /tmp/fpvos_aircraft_test
           /tmp/fpvos_aircraft_test
+          for N3 in "" -DN3; do
+            cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Ipreload $N3 test/fpvos_stock_build_test.c -o /tmp/fpvos_stock_build_test
+            /tmp/fpvos_stock_build_test
+          done
           cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Ipreload -Itinkerglass/device/sdk \
             test/fpvos_rec_test.c -o /tmp/fpvos_rec_test
           /tmp/fpvos_rec_test
