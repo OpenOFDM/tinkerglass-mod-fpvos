@@ -234,8 +234,13 @@ static void join_defaults(void) {
     assert(fpvos_join_reply_muted(&fe, 1u, TG_S2DSP_BOARD_N3));
 }
 
-static void paths(void) {
-    char b[300];
+static void mkexec(const char *path) {
+    const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+    assert(fd >= 0 && close(fd) == 0);
+}
+
+static void paths(const char *root) {
+    char b[300], flat_view[128], flat_tgd[128], cur_dir[128], cur_bin[128], cur_tgd[128];
     unsetenv("TG_CURRENT_DIR");
     assert(!strcmp(fpvos_current_dir(), TG_PATH_CURRENT));
     setenv("TG_CURRENT_DIR", "", 1);
@@ -244,7 +249,29 @@ static void paths(void) {
     assert(!strcmp(fpvos_current_dir(), TG_PATH_CURRENT));
     setenv("TG_CURRENT_DIR", "/data/x", 1);
     assert(!strcmp(fpvos_current_dir(), "/data/x"));
-    assert(!strcmp(fpvos_view_bin(b, sizeof b, "/m"), TG_S2DSP_BOARD_N3 ? "/vendor/tg_fpvos_fpvos_view" : "/m/bin/fpvos_view"));
+
+    /* fpvos_view: relative path, missing flat path -> versioned fallback, existing flat path -> flat */
+    assert(!strcmp(fpvos_view_bin(b, sizeof b, "/m"), "/m/bin/fpvos_view"));
+    assert(snprintf(flat_view, sizeof flat_view, "%s/tg_fpvos_view", root) < (int)sizeof flat_view);
+    assert(!strcmp(fpvos_view_bin_at(b, sizeof b, "/m", flat_view), "/m/bin/fpvos_view"));
+    mkexec(flat_view);
+    assert(!strcmp(fpvos_view_bin_at(b, sizeof b, "/m", flat_view), flat_view));
+    assert(!strcmp(fpvos_view_bin_at(b, sizeof b, "/m", "bin/fpvos_view"), "/m/bin/fpvos_view"));
+
+    /* tgd: flat executable wins, else TG_CURRENT_DIR/bin/tgd when executable, else TG_PATH_VENDOR_ROOT/current/bin/tgd */
+    assert(snprintf(flat_tgd, sizeof flat_tgd, "%s/tg_tgd", root) < (int)sizeof flat_tgd);
+    assert(snprintf(cur_dir, sizeof cur_dir, "%s/cur", root) < (int)sizeof cur_dir);
+    assert(snprintf(cur_bin, sizeof cur_bin, "%s/cur/bin", root) < (int)sizeof cur_bin);
+    assert(snprintf(cur_tgd, sizeof cur_tgd, "%s/cur/" TG_FILE_TGD, root) < (int)sizeof cur_tgd);
+    assert(mkdir(cur_dir, 0755) == 0 && mkdir(cur_bin, 0755) == 0);
+    setenv("TG_CURRENT_DIR", cur_dir, 1);
+    assert(!strcmp(fpvos_tgd_bin_at(b, sizeof b, flat_tgd), TG_PATH_VENDOR_ROOT "/current/" TG_FILE_TGD));
+    mkexec(cur_tgd);
+    assert(!strcmp(fpvos_tgd_bin_at(b, sizeof b, flat_tgd), cur_tgd));
+    mkexec(flat_tgd);
+    assert(!strcmp(fpvos_tgd_bin_at(b, sizeof b, flat_tgd), flat_tgd));
+    unsetenv("TG_CURRENT_DIR");
+    assert(!strcmp(fpvos_tgd_bin(b, sizeof b), TG_PATH_VENDOR_ROOT "/current/" TG_FILE_TGD));
 }
 
 int main(void) {
@@ -255,7 +282,7 @@ int main(void) {
     fcc_power();
     receiver_start();
     join_defaults();
-    paths();
+    paths(root);
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", root);
     assert(chdir("/") == 0 && system(cmd) == 0);
     printf("fpvos_n3_host_test (%s): OK\n", NAME);

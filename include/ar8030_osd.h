@@ -111,6 +111,17 @@ typedef struct {
     int8_t   videos_listed; /* 1: that is all of its 16:9 ones, 0: it has the usual ones as well */
 } ar8030_air_report;
 
+/* Its reading is its radio's own detector, a quarter of a dBm each where the radio's output goes to the antenna. A Lite+ has a front end behind it: there it is
+ * 77 at 13 dBm and 145 at 26 (medians of 2,720 and 1,124 lines of the logs of one, 2026-12-31; nine in ten within 2), which as quarters were 19 and 36 dBm.
+ * Between them a straight line, not checked. `read`: dBm as it says them, 0: none; `set_mw`: its setting, AUTO is the level plus one. Never above that */
+static inline float ar8030_lite_plus_dbm(float read, unsigned set_mw) {
+    static const struct { uint16_t mw; uint8_t dbm; } lv[] = { { 25, 13 }, { 100, 19 }, { 150, 21 }, { 200, 22 }, { 316, 24 }, { 400, 25 }, { 500, 26 } };
+    if (read <= 0.0f) return 0.0f;
+    float most = 26.0f, dbm = 13.0f + (4.0f * read - 77.0f) * (13.0f / 68.0f);
+    for (unsigned i = 0; i < sizeof lv / sizeof lv[0]; i++) if (set_mw == lv[i].mw || set_mw == lv[i].mw + 1u) most = (float)lv[i].dbm;
+    return dbm > most ? most : dbm < 1.0f ? 1.0f : dbm;
+}
+
 typedef struct {
     ar8030_osd_screen screen;
     ar8030_air_report air;

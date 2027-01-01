@@ -571,15 +571,17 @@ twice at 5 MHz, over both symbols, 4 times at 10 and 8 times at 20 and 40. `fpvo
   has 2 dB less by the same name (two antennas). The lower of that and the setting is the highest level we count on (`fpvos_air_most()`). A model we do not know counts as having the setting, and the readings show if not.
 - **How strong it sends within that** (`fpvos_air_pwr.h`, on the AP, every 50 ms, after rate and width). At full power the amplifier
   squashes the signal's peaks. While the signal is strong we ask for less, at most 2 dB at once, down to 16 dBm; when it gets
-  weaker, or three half bursts are lost within 0.5 s, for the highest level at once. The measure is the signal over the noise before the burst, all antennas
+  weaker, or three half bursts are lost within 0.5 s (16 in a row of such while the signal has been 24 dB or more over the noise), for the highest level at once. The measure is the signal over the noise before the burst, all antennas
   together. How squashed it arrives is not used.
   - The request is control message 8 with TTL 1, sub-type 6: `6 | dBm << 4 | direction << 12`. Direction "up" to a level the air unit already has makes it go 1 dB
     further, so a repeated one would climb. "Down" takes the level as it is, also a higher one, so all of ours say that.
   - It stands in the header where the rate request stands, and only in replies that say nothing of the rate. So it never delays that one. A request for less goes
     into 3 replies, one for more into 6. The host sends 14 patterns once (`FPVOS_SAY_PWR_AT`), the AP puts the level together itself.
+    The check of 29 dBm does not come right that way (the air unit's table for it has zeros from 248 on), so 28 is asked for instead.
   - No less within 3 s of asking for more (longer each time if half bursts got lost within 10 s of a step down), nor within 1 s of another rate or width. None at 5 MHz: full power there.
   - The air unit announces its level in a control message we cannot read. The host passes on the reading in type 5 (1/4 dBm, up to 1.5 dB off on a P1). If it is more than 2 dB from what we
     asked for, it is taken as right. Three short answers in a row: it has no more, or is hot (kestrel-air allows 20 dBm then). That counts as its highest level until it says more, and we ask for all of it every 10 s only.
+    A Lite+ has a front end behind the detector, so its reading is on another scale: 77 at 13 dBm, 145 at 26 (`ar8030_lite_plus_dbm()`). It is converted before anything uses it, and may be 3.5 dB off, as nothing is known between the two.
     "All of it" is always said a second time 0.8 s later: with 2 dB missing the reading would not show that it got lost. Three times no change at all: we stop asking.
   - None while it is in low power, or when its reports name another setting than ours. After a lost link both sides are at the highest level again.
   - Each request is in the log ("air unit's power:") with the reason, both levels, the signal, the passes since the last change and the reading.

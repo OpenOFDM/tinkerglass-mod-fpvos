@@ -39,14 +39,23 @@
 #define FPVOS_PWR_AGAIN_US     10000000u
 #define FPVOS_PWR_LOST         3u       /* half bursts lost within LOST_US: all of it. One burst has two */
 #define FPVOS_PWR_LOST_US      500000u
+/* With no burst below CLEAR in the current window, a few lost ones are not for want of power: then it takes so many, with less than LOST_US between one and the
+ * next. In two flights with a Lite+ (N3, 20 and 40 MHz, 2027-01-01) the ones that failed had as much signal over the noise as those that were read, 43 dB in
+ * the middle and 36 at the weakest hundredth, and three within half a second came in a third of the seconds. */
+#define FPVOS_PWR_CLEAR        240      /* 1/10 dB */
+#define FPVOS_PWR_LOST_MANY    16u
 #define FPVOS_PWR_CHANGE_US    60000u   /* until the air unit has it: what comes meanwhile is of either level */
 #define FPVOS_PWR_RATE_US      1000000u /* no less so soon after another rate or width */
 #define FPVOS_PWR_SAYS_US      800000u  /* its report is older than the request until then */
 #define FPVOS_PWR_OFF_BY       8        /* 1/4 dB its reading may be off: 1.5 dB at 23 dBm, 0.75 at 19 on a P1 */
+#define FPVOS_PWR_OFF_ROUGH    14       /* and with `rough`. Less than two steps down, or one that takes no requests would not be noticed */
 #define FPVOS_PWR_DEAF         3u       /* so often it stayed where it was: it takes no requests */
 #define FPVOS_PWR_SHORT        3u       /* so often in a row it did not go up as far as asked: not a lost request. It is hot, or has no more: that is
                                          * its highest level then, */
 #define FPVOS_PWR_CAP_US       10000000u /* and only so often it is asked for more, if that is needed */
+/* The modem puts a request together of its bits (FPVOS_SAY_PWR_AT()), which is right only as long as the check of the whole is the sum of theirs. The air
+ * unit's table for it has zeros from 248 on (fpvos_hop_crc()), and one level that can come up gets there. (13, 40 to 47 and 61 do too) */
+#define FPVOS_PWR_UNSAID       29
 #define FPVOS_PWR_UP_TIMES     6u       /* replies a request goes into */
 #define FPVOS_PWR_DOWN_TIMES   3u
 
@@ -66,6 +75,7 @@ typedef struct {
     int32_t  fixed;         /* bench: this one and no other; 0: as it suits */
     int32_t  is, asked;     /* the level we take it to have, the one last asked for */
     int32_t  top;           /* how far it really goes: `most`, or less by its own reports */
+    uint32_t rough;         /* its reading is known at both ends only: a Lite+ (ar8030_lite_plus_dbm()) */
     uint32_t on, deaf, short_of, why, requests;
     uint32_t twice;         /* "all of it" is to be said once more: if that gets lost with 2 dB missing, its reports do not show it */
     int32_t  fast, low, last; /* signal over noise, 1/10 dB: of the last few bursts, the least of that since `t0`, as it was at the last request */
@@ -104,6 +114,8 @@ static inline void fpvos_pwr_window(fpvos_air_pwr *a, uint64_t now) {
 
 /* Another highest level (0: leave it alone), or another fixed one. The air unit begins at the highest */
 static inline void fpvos_pwr_set(fpvos_air_pwr *a, int32_t most, int32_t fixed) {
+    most -= most == FPVOS_PWR_UNSAID;
+    fixed -= fixed == FPVOS_PWR_UNSAID;
     if (most == a->most && fixed == a->fixed) return;
     a->most = most;
     a->fixed = fixed;
@@ -126,6 +138,7 @@ static inline void fpvos_pwr_burst(fpvos_air_pwr *a, uint64_t now, int32_t snr) 
 }
 
 static inline int32_t fpvos_pwr_ask(fpvos_air_pwr *a, uint64_t now, int32_t level, uint32_t why) {
+    level -= level == FPVOS_PWR_UNSAID;
     a->last = a->fast;
     const int32_t gets = level < a->top ? level : a->top; /* "all of it" is always `most`: it may have more again than it had */
     if (gets > a->is) {
@@ -151,8 +164,9 @@ static inline int32_t fpvos_pwr_ask(fpvos_air_pwr *a, uint64_t now, int32_t leve
 static inline void fpvos_pwr_said(fpvos_air_pwr *a, uint64_t now, int32_t said) {
     if (!a->on || !said || a->deaf >= FPVOS_PWR_DEAF || now - a->since < FPVOS_PWR_SAYS_US) return;
     const int32_t off = said - 4 * a->is, level = (said + 2) / 4;
-    if (off <= FPVOS_PWR_OFF_BY && off >= -FPVOS_PWR_OFF_BY) {
-        if (!a->checked && a->is < a->most - 2) a->deaf = 0u; /* (nearer the top the reading does not tell) */
+    const int32_t by = a->rough ? FPVOS_PWR_OFF_ROUGH : FPVOS_PWR_OFF_BY;
+    if (off <= by && off >= -by) {
+        if (!a->checked && 4 * (a->most - a->is) > by) a->deaf = 0u; /* (nearer the top the reading does not tell) */
         a->checked = 1u;
         if (a->is == a->asked || a->is == a->top) a->short_of = 0u;
         return;
@@ -212,17 +226,19 @@ static inline int32_t fpvos_pwr_step(fpvos_air_pwr *a, uint64_t now, const fpvos
     if (bad) {
         a->lost = a->lost && now - a->lost_at < FPVOS_PWR_LOST_US ? a->lost + (uint32_t)bad : (uint32_t)bad;
         a->lost_at = now;
+        if (a->lost >= FPVOS_PWR_LOST) a->rate_at = now; /* no less just now */
     }
+    const int clear = a->n && a->low >= FPVOS_PWR_CLEAR;
+    const int fails = a->lost >= (clear ? FPVOS_PWR_LOST_MANY : FPVOS_PWR_LOST) && now - a->lost_at < FPVOS_PWR_LOST_US;
     /* All of it once more. And if it says it has less: was that lost, or has it no more? */
     if (now - a->since >= FPVOS_PWR_SAYS_US && (a->twice || (a->is < a->top && a->asked == a->most && a->short_of && a->short_of < FPVOS_PWR_SHORT)))
         return fpvos_pwr_ask(a, now, a->most, FPVOS_PWR_AGAIN);
     /* All it has, as far as we know, and that is not enough: now and then once more. It may have more again, or never have heard us */
-    const int fails = a->lost >= FPVOS_PWR_LOST && now - a->lost_at < FPVOS_PWR_LOST_US;
     if (a->is >= a->top && now - a->since >= FPVOS_PWR_CAP_US &&
         (fails || (a->top < a->most && (s->mhz < 10 || (a->n && fpvos_pwr_suits(a, a->fast, a->is) >= a->top))))) return fpvos_pwr_ask(a, now, a->most, FPVOS_PWR_AGAIN);
     if (a->is < a->top) {
         if (s->mhz < 10) return fpvos_pwr_ask(a, now, a->most, FPVOS_PWR_NARROW);
-        if (a->lost >= FPVOS_PWR_LOST) return fpvos_pwr_ask(a, now, a->most, FPVOS_PWR_FAILS);
+        if (fails) return fpvos_pwr_ask(a, now, a->most, FPVOS_PWR_FAILS);
         if (a->n && fpvos_pwr_suits(a, a->fast, a->is) >= a->is + FPVOS_PWR_UP_BY) return fpvos_pwr_ask(a, now, a->most, FPVOS_PWR_WEAK);
     }
     if (s->mhz < 10 || now - a->up_at < a->hold || now - a->rate_at < FPVOS_PWR_RATE_US || now - a->t0 < FPVOS_PWR_DOWN_US) return 0;

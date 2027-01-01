@@ -3,7 +3,7 @@
   "schema": 3,
   "platforms": {
     "zv902": "1.0.1600",
-    "zv300": "1.0.1500"
+    "zv300": "1.0.900 || 1.0.1500"
   },
   "sdk": "^1.0.0",
   "id": "fpvos",
@@ -207,7 +207,7 @@
       "default": "Off",
       "options": ["Off", "2", "3", "4"],
       "live": true,
-      "help": "Send each picture in strips for ~5-6 ms less delay. Experimental: the decoder driver has crashed with this once and restarted the goggles. Resets to Off after a bad run."
+      "help": "Sends each picture in strips for ~5-6 ms less delay. Experimental: the decoder driver has crashed with this once and restarted the goggles. Resets to Off after a bad run."
     },
     "refresh_sync": {
       "type": "bool",

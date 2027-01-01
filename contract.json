@@ -1,7 +1,7 @@
 {
   "$comment": "fpvOS mod contract: Sparrow2 DSP memory map landmarks, AR8030 OFDM/LDPC geometry, Open8030 framing constants, and run-directory filenames. Regenerate gen/tg_fpvos_contract.h via tinkerglass `./tg dev pack` or `./tg dev build`.",
   "paths": {
-    "$comment": "fpvos_view as preload/guard.c and channels.c start it (relative: in the mod's directory), and tinkerglass's tgd. N3 (zv300): tinkerglass keeps programs as flat files in /vendor there.",
+    "$comment": "fpvos_view as preload/guard.c and channels.c start it (relative: in the mod's directory), and tinkerglass's tgd. N3 (zv300): tinkerglass up to 0.4 kept programs as flat files in /vendor; where they are gone, the Goggles 3's places are taken (preload/fpvos_paths.h).",
     "tgd": { "zv902": "/vendor/tinkerglass/current/bin/tgd", "zv300": "/vendor/tg_tgd" },
     "view_bin": { "zv902": "bin/fpvos_view", "zv300": "/vendor/tg_fpvos_fpvos_view" }
   },
@@ -111,9 +111,13 @@
     "osd_rows": 20
   },
   "stock_menu": {
-    "$comment": "DJI's Select Aircraft menu in dji_glasses: the UI build the offset is for (01.00.1600 and 01.00.0900), and the setter's GOT slot relative to the tile class vtable.",
+    "$comment": "DJI's UI (libew_gls.so) by its build, ro.build.version.incremental (preload/stock_build.h): Goggles 3 01.00.1600; Goggles N3 01.00.0900 and, as _2, 01.00.1500. set_got: the GOT slot of Select Aircraft's setter, from the tile class vtable; checked against its symbol before anything is written. rec_literal: the recorder sign's text, from __vmt_DuOSDRecStateGroup. The values of 01.00.1500 are the Analog mod's (tinkerglass-mod-analog, contract.json stock_menu, 2026-12-29), whose authors compared the UI's functions of both N3 builds: the fields of its objects are the same.",
     "build": { "zv902": "38460", "zv300": "29024" },
-    "set_got": { "zv902": 179072, "zv300": 1189392 }
+    "set_got": { "zv902": 179072, "zv300": 1189392 },
+    "rec_literal": { "zv902": 1504, "zv300": 1504 },
+    "build_2": { "zv902": "", "zv300": "41539" },
+    "set_got_2": { "zv902": 0, "zv300": 400176 },
+    "rec_literal_2": { "zv902": 0, "zv300": 1528 }
   },
   "osd_ui": {
     "$comment": "DJI's own DisplayPort OSD in dji_glasses (fw 01.00.1600): fields of the event DisplayPortProcess (libapp_util.so) takes, and of the UI objects (libew_gls.so) the preload reads.",

@@ -28,6 +28,7 @@
 #include "fpvos_channels.h"
 #include "fpvos_rate.h"
 #include "fpvos_unit.h"
+#include "../preload/fpvos_paths.h"
 #include "fpvos_video.h"
 #include "fpvos_width.h"
 #include "tg_contract.h"
@@ -346,8 +347,9 @@ static int unit_put_away(const uint8_t air[4]) {
  * hold any lock */
 pid_t fpvos_setting_write(const char *const *pairs, int count) {
     extern char **environ;
+    char tgd_buf[300];
     const char *tgd = getenv("FPVOS_TGD"); /* tests */
-    if (!tgd || !*tgd) tgd = TG_PATHS_TGD;
+    if (!tgd || !*tgd) tgd = fpvos_tgd_bin(tgd_buf, sizeof tgd_buf);
     char *argv[5 + PAGE_PAIRS] = { (char *)"tgd", (char *)"config", (char *)"set", (char *)"fpvos" }, *envp[128];
     if (count < 0 || count > PAGE_PAIRS) return -1;
     for (int i = 0; i < count; i++) argv[4 + i] = (char *)pairs[i];

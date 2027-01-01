@@ -351,5 +351,6 @@ int main(int argc, char **argv) {
     char mod[256], bin[300];
     snprintf(mod, sizeof mod, "%s/mods/fpvos", fpvos_current_dir());
     execl(fpvos_view_bin(bin, sizeof bin, mod), "fpvos_view", "session", what == DO_PAIR ? "--pair" : (char *)NULL, (char *)NULL);
+    perror(bin); /* else a press on FPVOS does nothing, and nothing says why */
     return 127;
 }

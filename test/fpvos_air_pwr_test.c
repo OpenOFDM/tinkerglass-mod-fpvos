@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "fpvos_air.h"
 #include "fpvos_air_pwr.h"
 #include "fpvos_reply.h"
 
@@ -47,7 +48,7 @@ static void run(double seconds, double sway) {
         look = now + 50000u;
         const int was = p.is, want = fpvos_pwr_step(&p, now, &seen);
         if (!want) continue;
-        assert(want == p.asked && p.is == (want < p.top ? want : p.top) && want <= p.most);
+        assert(want != FPVOS_PWR_UNSAID && want == p.asked && p.is == (want < p.top ? want : p.top) && want <= p.most);
         u.asks++;
         u.ups += want > was;
         u.downs += want < was;
@@ -64,6 +65,21 @@ int main(void) {
     assert(!memcmp(m, k16, sizeof m));
     fpvos_reply_ctl_power(m, 22);
     assert(!memcmp(m, k22, sizeof m));
+
+    /* Put together of its bits, as the modem does: right for every level that is asked for */
+    uint8_t zero[7];
+    fpvos_reply_ctl_power(zero, 0);
+    for (int level = FPVOS_PWR_LEAST; level <= 35; level++) {
+        uint8_t sum[7];
+        memcpy(sum, zero, sizeof sum);
+        for (int b = 0; b < 6; b++) {
+            if (!(level >> b & 1)) continue;
+            fpvos_reply_ctl_power(m, 1 << b);
+            for (int i = 0; i < 7; i++) sum[i] ^= m[i] ^ zero[i];
+        }
+        fpvos_reply_ctl_power(m, level);
+        assert(!memcmp(sum, m, sizeof m) == (level != FPVOS_PWR_UNSAID));
+    }
 
     for (uint32_t v = 1u; v < 1u << 31; v += v / 7u + 1u) assert(abs(fpvos_pwr_db10(v) - (int)lround(100.0 * log10(v))) <= 1);
     const int32_t burst[4] = { 1000 * 100 + 100, 100, 1500000000, 100 }, quiet[4] = { 100, 100, 1500000, 100 };
@@ -82,6 +98,18 @@ int main(void) {
     int asks = u.asks;
     run(60.0, 2.0);
     assert(u.asks == asks);
+
+    /* A GT Pro comes past the level that cannot be asked for, whichever it begins at, and may be left there by the signal */
+    for (int top = 30; top <= 33; top++) for (double s = 20.0; s <= 40.0; s += 0.5) {
+        begin(top, s);
+        run(30.0, 1.0);
+        assert(u.ups == 0 && u.level != FPVOS_PWR_UNSAID);
+        if (s >= 38.0) assert(u.level <= 27);
+    }
+    begin(33, 40.0);
+    fpvos_pwr_set(&p, 33, FPVOS_PWR_UNSAID);                /* bench */
+    run(5.0, 1.0);
+    assert(u.level == FPVOS_PWR_UNSAID - 1 && u.asks == 1);
 
     /* Far away: never less */
     begin(22, 19.0);
@@ -127,7 +155,21 @@ int main(void) {
     run(1.3, 1.0);
     assert(u.level == 22);                                  /* seen, and said again */
 
-    /* Half bursts lost: all of it, whatever the signal; the wait grows while that comes soon after a step down */
+    /* A few half bursts lost while the signal is clear: not for want of power, so nothing; many, or a few with a signal that was not: all of it */
+    begin(26, 44.0);
+    for (int i = 0; i < 40; i++) seen.halves_bad += 4u, run(1.5, 1.0);
+    printf("a few lost every 1.5 s, clear signal: %d dBm\n", u.level);
+    assert(u.level <= 18 && u.ups == 0);
+    for (int i = 0; i < 5; i++) seen.halves_bad += 4u, run(0.1, 1.0);
+    assert(u.level == 26 && u.ups == 1 && p.why == FPVOS_PWR_FAILS);
+    begin(26, 24.0);
+    run(20.0, 0.5);
+    assert(u.level == 24 || u.level == 25);
+    seen.halves_bad += 4u;
+    run(0.1, 0.5);
+    assert(u.level == 26 && p.why == FPVOS_PWR_FAILS);
+
+    /* Many lost: all of it, whatever the signal; the wait grows while that comes soon after a step down */
     begin(22, 34.0);
     run(20.0, 1.0);
     seen.halves_bad += 2u;                                  /* a single burst: no reason */
@@ -136,9 +178,9 @@ int main(void) {
     uint64_t waits = 0u;
     for (int i = 0; i < 4; i++) {
         while (u.level > 20) run(0.05, 1.0);
-        seen.halves_bad += 2u;
+        seen.halves_bad += 8u;
         run(0.1, 1.0);
-        seen.halves_bad += 2u;
+        seen.halves_bad += 8u;
         run(0.15, 1.0);
         assert(u.level == 22 && p.why == FPVOS_PWR_FAILS && p.hold >= waits);
         waits = p.hold;
@@ -209,6 +251,41 @@ int main(void) {
     asks = u.asks;
     run(600.0, 1.0);
     assert(u.asks == asks);
+
+    /* A Lite+, whose detector reads 5.2 a dB: as quarters of a dBm its report says that it never goes down, and it is given up. By its own scale it is not, also
+     * if that is 3 dB off between the ends; and one that is deaf is noticed all the same */
+    ar8030_air_report r = { .model = "CADDX Ascent Lite+", .power = 501 };
+    assert(fpvos_air_dbm(&r, 145 / 4.0f) == 26.0f && fabsf(fpvos_air_dbm(&r, 77 / 4.0f) - 13.0f) < 0.01f && fpvos_air_dbm(&r, 63.0f) == 26.0f);
+    r.power = 25;
+    assert(fpvos_air_dbm(&r, 145 / 4.0f) == 13.0f && fpvos_air_dbm(&r, 0.0f) == 0.0f);
+    r.power = 501;
+    for (int scale = 0; scale < 2; scale++) {
+        begin(26, 44.0);
+        p.rough = (uint32_t)scale;
+        for (int i = 0; i < 400; i++) {
+            const float read = (77.0f + (float)(u.level - 13) * 68.0f / 13.0f) / 4.0f;
+            u.off = (int)lroundf(4.0f * (scale ? fpvos_air_dbm(&r, read) : read)) - 4 * u.level;
+            run(0.1, 1.0);
+        }
+        printf("a Lite+, its reading %s: %d dBm%s\n", scale ? "by its own scale" : "as quarters", u.level, p.why == FPVOS_PWR_NO_ANSWER ? ", given up" : "");
+        assert(scale ? u.level <= 18 && !p.deaf : p.why == FPVOS_PWR_NO_ANSWER && u.level == 26);
+    }
+    begin(26, 44.0);
+    p.rough = 1u;
+    for (int i = 0; i < 400; i++) u.off = u.level < 26 ? 12 : 0, run(0.1, 1.0);
+    assert(u.level <= 18 && !p.deaf);
+    begin(26, 44.0);
+    p.rough = 1u;
+    u.least = 26;
+    run(60.0, 1.0);
+    assert(p.why == FPVOS_PWR_NO_ANSWER && p.is == 26);
+    /* A deaf Lite+ stuck at 26 asked for 23 (+12 <= OFF_ROUGH=14) must not clear p.deaf */
+    begin(26, 44.0);
+    p.rough = 1u;
+    p.deaf = 2u;
+    fpvos_pwr_ask(&p, now, 23, FPVOS_PWR_STRONG);
+    fpvos_pwr_said(&p, now + FPVOS_PWR_SAYS_US, 4 * 26);
+    assert(p.deaf == 2u);
 
     /* Not an "up to" setting, or low power while disarmed: nothing at all */
     begin(22, 40.0);
