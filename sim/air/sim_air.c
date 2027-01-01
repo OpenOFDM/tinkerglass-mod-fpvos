@@ -183,7 +183,7 @@ struct sim_air_state {
     uint8_t             sym0_u[FPVOS_BURST_PERIOD];
     uint8_t             sym0_v[FPVOS_BURST_PERIOD];
 
-    /* Current burst-width tables (rebuilt only when m changes). */
+    /* Current burst-width tables (rebuilt only when the link's m changes). */
     ar8030_burst_tables tbl;
 };
 
@@ -222,7 +222,7 @@ static int width_to_m(uint8_t mhz)
 
 static uint32_t width_sample_rate(uint8_t mhz)
 {
-    return mhz == 40u ? 44800000u : mhz == 20u ? 22400000u : 11200000u;
+    return mhz == 40u ? 44800000u : mhz == 5u ? 11200000u : 22400000u; /* as the goggles take them */
 }
 
 /* Ahead of symbol 0 (fpvos_wide_shape.before), in samples */
@@ -657,7 +657,7 @@ static void overlay_says(uint8_t mhz, uint32_t tones, bool announce, float *hdr_
     }
 }
 
-static void overlay_hop(uint8_t mhz, uint32_t tones, uint8_t target_ch, uint8_t count, float *hdr_re)
+static void overlay_hop(uint8_t mhz, uint32_t tones, uint32_t on, uint8_t target_ch, uint8_t count, float *hdr_re)
 {
     uint8_t m[7];
     memset(m, 0, sizeof(m));
@@ -677,8 +677,9 @@ static void overlay_hop(uint8_t mhz, uint32_t tones, uint8_t target_ch, uint8_t 
             unsigned from = (same && k >= 2u) ? (i + 1u) : i;
             unsigned bit  = (m[from >> 3] >> (from & 7u)) & 1u;
             uint32_t idx  = at[i][k] & 0x7fffu;
-            if (idx >= 2u * tones) continue;
-            hdr_re[idx] = (bit ^ (at[i][k] >> 15)) ? -1.0f : 1.0f;
+            const uint32_t own = tones - 2u * on;
+            if (idx >= 2u * own) continue;
+            hdr_re[idx / own * tones + on + idx % own] = (bit ^ (at[i][k] >> 15)) ? -1.0f : 1.0f;
         }
         i += (unsigned)same;
     }
@@ -690,7 +691,8 @@ static void synthesize_current_burst(bool is_arq_dup)
     const uint8_t mhz   = g_air.stats.cur_width_mhz;
     const int8_t  mcs   = g_air.stats.cur_mcs;
     const int     m     = width_to_m(mhz);
-    const int     n     = g_air.tbl.tones;
+    const int     n     = g_air.tbl.tones;          /* a row of the DSP's */
+    const int     on    = FPVOS_BURST_ON(m);        /* the link's own first tone in it: 10 MHz is the middle of 20 */
     const int     fft   = g_air.tbl.fft;
     const int     cp    = fft / 16;
     const int     sym   = g_air.tbl.symbol;
@@ -705,7 +707,7 @@ static void synthesize_current_burst(bool is_arq_dup)
     const int     data_bits = AIR_LDPC_N - ar8030_ldpc_checks(lrate);
     const size_t  half_bytes = (size_t)words * (size_t)data_bits / 8u;
     const int     nd    = m * AR8030_WIDE_DATA_TONES;
-    const int     np    = m * FPVOS_BURST_PILOTS;
+    const int     np    = g_air.tbl.m * FPVOS_BURST_PILOTS;
     const int     twice = (mcs == -1);
     const int     own   = twice ? (nd / 2) : nd;
 
@@ -839,7 +841,7 @@ static void synthesize_current_burst(bool is_arq_dup)
     float hdr_re[2 * AR8030_BURST_TONES];
     for (int i = 0; i < 2 * n; i++) hdr_re[i] = (prng_next(&g_air.rng) >> 63) ? 1.0f : -1.0f;
 
-    overlay_width(mhz, 0u, g_air.width_countdown > 0u && g_air.width_countdown <= 2u, hdr_re);
+    overlay_width(mhz, (uint32_t)on, g_air.width_countdown > 0u && g_air.width_countdown <= 2u, hdr_re);
     overlay_says(mhz, (uint32_t)n, false, hdr_re);
 
     for (int mk = 0; mk < g_air.tbl.marks; mk++) {
@@ -850,7 +852,7 @@ static void synthesize_current_burst(bool is_arq_dup)
     }
 
     if (g_air.hop_countdown > 0u) {
-        overlay_hop(mhz, (uint32_t)n, g_air.hop_target_ch, g_air.hop_countdown, hdr_re);
+        overlay_hop(mhz, (uint32_t)n, (uint32_t)on, g_air.hop_target_ch, g_air.hop_countdown, hdr_re);
     }
     if (g_air.width_countdown > 0u && g_air.width_countdown <= 2u) {
         overlay_says(mhz, (uint32_t)n, true, hdr_re);
@@ -865,10 +867,10 @@ static void synthesize_current_burst(bool is_arq_dup)
 
     for (int s = 0; s < 27; s++) {
         memset(g_fft_bins, 0, (size_t)fft * sizeof(g_fft_bins[0]));
-        for (int i = 0; i < n; i++) {
+        for (int i = on; i < n - on; i++) {
             ar8030_cf *to = &g_fft_bins[i < n / 2 ? fft - n / 2 + i : i - n / 2 + 1];
             if (s == 0) {
-                float sg = (float)fpvos_burst_sym0(g_air.sym0_u, g_air.sym0_v, m, sym0_id, i);
+                float sg = (float)fpvos_burst_sym0(g_air.sym0_u, g_air.sym0_v, m, sym0_id, i - on);
                 if (wide_rot) {
                     *to = (ar8030_cf){ sg * AIR_SYM0_LOUDER * AIR_HEADER_ROT_RE, sg * AIR_SYM0_LOUDER * AIR_HEADER_ROT_IM };
                 } else {
@@ -888,6 +890,7 @@ static void synthesize_current_burst(bool is_arq_dup)
         if (s >= 3) {
             for (int j = 0; j < np; j++) {
                 int i = g_air.tbl.pilots[s - 3][j];
+                if (g_air.tbl.signs[s - 3][j] == 0) continue;
                 g_fft_bins[i < n / 2 ? fft - n / 2 + i : i - n / 2 + 1] = (ar8030_cf){ (float)g_air.tbl.signs[s - 3][j], 0.0f };
             }
         }
@@ -944,7 +947,7 @@ static void apply_width_change(uint8_t new_mhz, uint64_t now_bb64, bool from_lin
 
     const int64_t old_lead = lead_ticks();
     int new_m = width_to_m(new_mhz);
-    if (g_air.tbl.m != new_m) {
+    if (g_air.tbl.link != new_m) {
         (void)ar8030_burst_tables_make(&g_air.tbl, new_m);
     }
     g_air.stats.cur_width_mhz = new_mhz;

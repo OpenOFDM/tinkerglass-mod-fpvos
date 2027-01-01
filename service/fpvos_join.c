@@ -179,6 +179,7 @@ typedef struct {
     int              slot_for;      /* the air unit whose burst is in the slots, -1: none */
     int              air_id;        /* 1 + the air unit's fpvos_reply_identity(), 0: not known. __atomic */
     int              burst_for;     /* the one whose symbol 0 is in the image for wide links, as above; atomic */
+    int              burst_for10;   /* the same for those of 10 MHz, which come first */
     uint32_t         burst_row[AR8030_BURST_TONES];
     uint8_t         *burst;         /* FPVOS_SLOT_MSG_AT bytes: the samples and the carrier's turns */
     /* orders to the modem's reply loop, one at a time; what comes next: SAY_* */
@@ -958,11 +959,6 @@ static void join_width_setting(join_ctx *c) {
     const int most = fpvos_setting_width();
     if ((!c->session && !getenv("FPVOS_AIR")) || c->widths.fixed || !c->widths.most || most == c->widths.most) return;
     printf("join: width: up to %d MHz from now on\n", most);
-    if (c->width && (most == 10) != (c->width == 10)) { /* another program */
-        c->end = FPVOS_END_SETTING;
-        g_stop = 1;
-        return;
-    }
     fpvos_width_most(&c->widths, most);
 }
 
@@ -1910,9 +1906,11 @@ static int join_pull_cb(void *ctx, s2_duplex_pkt *pk) {
     const int air_id = __atomic_load_n(&c->air_id, __ATOMIC_ACQUIRE);
     /* What the modem needs before it may go wide: this air unit's symbol 0 in the image, and when the replies are due at each width */
     if (c->width && air_id && air_id != c->burst_for && __atomic_load_n(&c->width_narrow, __ATOMIC_ACQUIRE)) {
-        const int words = ar8030_burst_sym0_row(c->width >= 20 ? 4 : c->width / 5, (uint8_t)(air_id - 1), c->burst_row);
-        __atomic_store_n(&c->burst_for, air_id, __ATOMIC_RELEASE);
-        pk->a0 = s2_bridge_burst_sym0(c->burst_row, (size_t)words);
+        const int link = c->width < 10 ? 1 : c->burst_for10 != air_id ? 2 : 4; /* one packet each */
+        const int words = ar8030_burst_sym0_row(link, (uint8_t)(air_id - 1), c->burst_row);
+        if (link == 2) c->burst_for10 = air_id;
+        else __atomic_store_n(&c->burst_for, air_id, __ATOMIC_RELEASE);
+        pk->a0 = s2_bridge_burst_sym0(link, c->burst_row, (size_t)words);
         if (pk->a0) {
             pk->op = S2_DUPLEX_OP_WRITE;
             pk->a1 = pk->len = 4u * (uint32_t)words;
@@ -2719,7 +2717,7 @@ static void *join_ctl_worker(void *arg) {
                 const uint32_t jobs = ((now1 >> 20) - (k->correct[1] >> 20)) & 0xfffu; /* (in this second) */
                 printf("join: wide: %u MHz %u dB over the noise slots=%llu halves=%llu taken=%u missed=%u finds=%u again=%u late=%+.2f carrier=%+.1f Hz place=%u lag=%u power=%u/%u over=%x state=%u longest=%u us, correction jobs %u of %.0f us and %.2f passes\n", h[6] & 0xffu, h[15] >> 24,
                        (unsigned long long)st.slots_wide, (unsigned long long)st.halves_wide, h[5], h[9] & 0xffffu, h[9] >> 16 & 0xffu, h[9] >> 24, (int32_t)h[10] / 16.0,
-                       (int32_t)h[8] / 4294967296.0 * 11.2e6 * ((h[6] & 0xffu) == 40u ? 4.0 : (h[6] & 0xffu) == 20u ? 2.0 : 1.0) + 480062.5,
+                       (int32_t)h[8] / 4294967296.0 * 11.2e6 * ((h[6] & 0xffu) == 40u ? 4.0 : (h[6] & 0xffu) == 5u ? 1.0 : 2.0) + 480062.5,
                        h[11] & 0xfffffu, h[11] >> 20, h[12], h[13], h[14] & 0xffffffu, h[14] >> 24 & 15u, (unsigned)((h[15] & 0xffffffu) / 123u),
                        jobs, jobs ? (now0 - k->correct[0]) / 122.88 / jobs : 0.0, jobs ? (double)(((now1 & 0xfffffu) - (k->correct[1] & 0xfffffu)) & 0xfffffu) / jobs : 0.0);
                 const uint32_t bend = c->burst_bend; /* fpvos_bend.h */
@@ -2939,7 +2937,7 @@ static int join_receivers(join_ctx *c, const fpvos_rx_config *cfg, int width) {
         fpvos_rx_maps(c->rx, maps);
         fpvos_rx_use_maps(c->rx, s2_bridge_dsp_maps(maps, FPVOS_MAPS_WORDS));
     }
-    c->width = width && own_dsp && fpvos_burst_image_load(width >= 20 ? 4 : width / 5) == 0 ? width : 0;
+    c->width = width && own_dsp && fpvos_burst_image_load(width >= 10 ? 4 : 1) == 0 ? width : 0;
     c->rx_bind = fpvos_rx_create(&probe);
     return 1;
 }
@@ -2956,7 +2954,7 @@ static void join_link_new(join_ctx *c, const join_ctx *fresh, const uint8_t grou
     }
     pthread_mutex_lock(&c->s_mu);
     AS_NEW(refused); AS_NEW(key); AS_NEW(rate); AS_NEW(probe_rate); AS_NEW(tlm); AS_NEW(tlm_valid); AS_NEW(track); AS_NEW(next_seq);
-    AS_NEW(slot_for); AS_NEW(air_id); AS_NEW(burst_for); AS_NEW(burst_row); AS_NEW(gain_tlm); AS_NEW(comb_tlm); AS_NEW(comb_tlm2); AS_NEW(comb_excl);
+    AS_NEW(slot_for); AS_NEW(air_id); AS_NEW(burst_for); AS_NEW(burst_for10); AS_NEW(burst_row); AS_NEW(gain_tlm); AS_NEW(comb_tlm); AS_NEW(comb_tlm2); AS_NEW(comb_excl);
     AS_NEW(say_step); AS_NEW(say_at); AS_NEW(say_no); AS_NEW(say_done); AS_NEW(say_again); AS_NEW(say_kind); AS_NEW(say_count); AS_NEW(say_msg);
     AS_NEW(say_one); AS_NEW(say_us); AS_NEW(say_t0); AS_NEW(say_login); AS_NEW(say_rates); AS_NEW(say_pwrs); AS_NEW(say_asks); AS_NEW(say_tx_step); AS_NEW(say_ant_done);
     AS_NEW(policy_want); AS_NEW(say_policy); AS_NEW(widths_want); AS_NEW(say_widths); AS_NEW(air_most); AS_NEW(air_rough); AS_NEW(say_most); AS_NEW(say_fixed);
@@ -2995,11 +2993,11 @@ static void join_link_new(join_ctx *c, const join_ctx *fresh, const uint8_t grou
     pthread_mutex_unlock(&c->au_mu);
 }
 
-/* The settings that are read only at the start are as they were then: the video's, and which program for wide links the DSP has */
-static int join_as_set(const join_ctx *c, int width) {
+/* The settings that are read only at the start are as they were then: the video's */
+static int join_as_set(const join_ctx *c) {
     ar8030_picture_mode m;
     (void)fpvos_setting_video(&m);
-    return memcmp(&m, &c->mode_set, sizeof m) == 0 && fpvos_setting_strips() == c->strips && (!width || (fpvos_setting_width() == 10) == (width == 10));
+    return memcmp(&m, &c->mode_set, sizeof m) == 0 && fpvos_setting_strips() == c->strips;
 }
 
 /* join: as the menu starts it, but at 5 MHz unless --width= says so, and without transmitting unless --live-tx does. The options
@@ -3653,12 +3651,11 @@ again: /* here for every link of a session */
             memset(&cpc, 0, sizeof cpc);
             if (s2_bridge_read_shm((uint32_t)TG_S2DSP_CP_CTRL_GLOBAL, &cpc, sizeof cpc, 1000) == 0 &&
                 cpc.magic == FPVOS_CP_MRC_MAGIC) {
-                printf("join: cp magic=0x%08x ver=%u rdy=%u hb=%u seq=%u/%u wgen=%u wslot=%u hdr=%u pil=%u cyc(hdr=%.1fus max=%.1fus pil=%.1fus) irc=%u last(sgn=%d rate=%d along=%d/%d pwr=%d sh=%u/%u/%u/%u) fault=(0x%08x,0x%08x)\n",
+                printf("join: cp magic=0x%08x ver=%u rdy=%u hb=%u seq=%u/%u wgen=%u hdr=%u cyc(hdr=%.1fus max=%.1fus) irc=%u last(sgn=%d rate=%d along=%d/%d pwr=%d sh=%u/%u/%u/%u) fault=(0x%08x,0x%08x)\n",
                        cpc.magic, cpc.version, cpc.ready, cpc.heartbeat, cpc.req_seq, cpc.ack_seq,
-                       cpc.w_gen, cpc.w_slot, cpc.header_cnt, cpc.pilot_cnt,
+                       cpc.w_gen, cpc.header_cnt,
                        cpc.last_header_cyc / (double)FPVOS_CP_CLK_MHZ,
                        cpc.max_header_cyc / (double)FPVOS_CP_CLK_MHZ,
-                       cpc.last_pilot_cyc / (double)FPVOS_CP_CLK_MHZ,
                        cpc.irc_used_cnt, cpc.out_signs, cpc.out_rate, cpc.out_along, cpc.out_all,
                        cpc.out_power_sum, cpc.out_share_q8[0], cpc.out_share_q8[1],
                        cpc.out_share_q8[2], cpc.out_share_q8[3], cpc.fault_cfsr, cpc.fault_hfsr);
@@ -3672,7 +3669,7 @@ again: /* here for every link of a session */
 
     /* Only the link begins anew, with the radio: the last picture stays, and the decoders and the HUD go on. What fails here, and a setting that is read
      * at the start only, is for the session: it starts the program again. */
-    if (fresh && rx_thr_ok && fpvos_session_relinks(c->end) && join_as_set(c, width) && join_go_on()) {
+    if (fresh && rx_thr_ok && fpvos_session_relinks(c->end) && join_as_set(c) && join_go_on()) {
         const uint64_t t0 = join_now_us();
         int was = c->end;
         (void)__atomic_compare_exchange_n(&c->end, &was, FPVOS_END_STOPPED, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); /* (the decode thread may have its own reason) */

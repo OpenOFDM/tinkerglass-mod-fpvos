@@ -391,10 +391,9 @@ void     s2_mmio_clear_traces(void);
 | `0x73150800..0x73150fff` | 2 KiB | `dsp_burst_boot_base` | Wide DSP bootstrap (placeholder in sim). |
 | `0x73151000..0x7316bfff` | 108 KiB | `dsp_burst_thin_base` | `4 * 24 * 1152 = 110,592 B` thin-rate cell tables. |
 | `0x73180000..0x73197fff` | 96 KiB | `cp_mrc_yhead_base` (`cp_mrc_shm_base`) | `Y_head[3][4][1728]`. **Inside CP `shm_range_ok()` `[0x73180000, 0x731c0000)`.** |
-| `0x73198000..0x7319bfff` | 16 KiB | `cp_mrc_pilot_base` | Scattered pilots `4 x 96 ci16`. |
 | `0x7319c000..0x731a3fff` | 32 KiB | `cp_mrc_said_base` | Header `said[3][1728]`. |
-| `0x731a4000..0x731acfff` | 36 KiB | `cp_mrc_wbuf0_base` | CP `W_BUF[0]` (`0x8c00` used, `0x9000` slot, 64-B aligned). |
-| `0x731ad000..0x731b5fff` | 36 KiB | `cp_mrc_wbuf1_base` | CP `W_BUF[1]` (`0x8c00` used, `0x9000` slot; ends `0x731b6000`). |
+| `0x731a4000..0x731acfff` | 36 KiB | `cp_mrc_wbuf_base` | CP `W_BUF` (`0x8c00` used, 64-B aligned). |
+| `0x731ad000..0x731befff` | 72 KiB | `dsp_burst10_ten_base` | 10 MHz cell tables, MCS 10 and 5; those of the other rates lie at `0x7314a200`, `0x7316c000` and `0x731f0000` (`include/fpvos_burst_cells.h`). |
 | `0x731c0000..0x731f7fff` | 224 KiB | `cp_mrc_stash_base` | DSP 24-sym `Z[3..26]` stash (40 MHz `burst_keeps_all()`). **Outside CP `shm_range_ok()`.** |
 | `0x731f8000..0x73224fff` | 180 KiB | `dsp_burst_base` | Wide DSP image slot (shifted -32 KiB from `0x73200000` on 2026-12-29). |
 | `0x73225000..0x73263fff` | 252 KiB | `dsp_burst_cells_base` | `4 * 56 * 1152 = 258,048 B` MCS 6/8/10 cell tables. |
@@ -481,7 +480,7 @@ bool sim_ap_is_faulted(void);
 /* sim_cp.h — wraps dsp/m7/cp_fpvos.c (non-blocking step + modeled latency) */
 int  sim_cp_init(bool enabled);
 void sim_cp_step(uint64_t now_bb64);
-void sim_cp_set_latency(uint32_t hdr_us, uint32_t hdr_hop_us, uint32_t pil_us);
+void sim_cp_set_latency(uint32_t hdr_us, uint32_t hdr_hop_us);
 bool sim_cp_is_ready(void);
 bool sim_cp_is_faulted(void);
 
@@ -501,7 +500,6 @@ typedef struct sim_dsp_latency {
     uint32_t op_bins_us;
     uint32_t op_gather_us;
     uint32_t op_reply_us;
-    uint32_t burst_sym_10m_us;
     uint32_t burst_sym_20m_us;
     uint32_t burst_sym_40m_us;
     uint32_t burst_hdr_us;
@@ -536,7 +534,6 @@ bool sim_dsp_is_burst_mode(void);
 | LK quiet time (`lk_quiet_ms`) | **20 ms** | `contract.json` | **3 ms** | `docs/n3.md:83`. |
 | L1C Band-4 retune / hop | **~1.4 ms** (awake; `<15 ms` cold) | `l1c_fpvos.c:9,298`, `rfic.c:714` | **~1.4 ms** *(unmeasured separately)* | `HOP_AHEAD = 43008` ticks = **350 us** (`ap_fpvos.c:494`). |
 | CP header (4-ant MRC+IRC) | **509–519 us** (`439–530` bench; `635` max) | `docs/status.md:79,224,775` | **509–519 us** *(same CP FW)* | Default sim: **515 us** (`+92 us` only if hop-in-header; `hop_rest` defers it). |
-| CP scattered-pilot update | **284 us** | `docs/status.md:79,82` | **284 us** | Runs in parallel with DSP demap/LDPC. |
 | DSP 5 MHz `OP_DDC` (2:1) | **~67 us** (41,982 pkts @ 624+ MHz ref) | `dsp/README.md:11` | same | Live 819 MHz faster; cap 1,100 us (`DSP_JOB_MAX_BB`). |
 | DSP 5 MHz `OP_GATHER` (2-ant) | **~44 us** (27,180 pkts) | `dsp/README.md:12` | same | `OP_SEEK`: 114,216 pkts; `OP_BINS`: 63k–91.6k pkts. |
 | DSP 5 MHz `OP_REPLY` (1 sym) | **~12 us** (7,526 pkts) | `dsp/README.md:23` | same | 14 symbols/reply. |
@@ -560,7 +557,7 @@ bool sim_dsp_is_burst_mode(void);
    - **Never** advance `cm7_cycles()` without advancing `BB_TIMER_0` (and vice versa), unless `s2_sim_set_bb_frozen(true)` is explicitly requested by a test — otherwise `ap_calibrate_clock()` (`ap_fpvos.c:367`) or `rxdfe_start()` (`rxdfe.c:473`) diverges.
    - Inside `rxdfe_start()` (`rxdfe.c:473-477`), `cm7_nop()` advances `BB_TIMER_0` cleanly so the `[100000, 101000)` / `[112000, 113000)` subframe alignment window is always hit within `<= 1` ms virtual time (far below `400,000` nops).
 3. **Modeled IPC/DSP completion latency (prevents zero-time spin bugs):**
-   - `sim_cp_step()` observes `g_ctrl.req_seq != seen_seq` and sets `done_at_bb = now + lat_bb`, completing `handle_header` / `handle_pilots` **after** `done_at_bb` (publishing `ack_seq` and `w_gen` atomically, then `hop_rest` / `spur_scan_after_header`). Note: execute the C math right away into staging or at `done_at_bb` so AP's `cp_run_header()` loop (`ap_fpvos.c:2365`) naturally interleaves `burst_ahead()` DSP jobs while CP is busy — matching real silicon!
+   - `sim_cp_step()` observes `g_ctrl.req_seq != seen_seq` and sets `done_at_bb = now + lat_bb`, completing `handle_header` **after** `done_at_bb` (publishing `ack_seq` and `w_gen` atomically, then `hop_rest` / `spur_scan_after_header`). Note: execute the C math right away into staging or at `done_at_bb` so AP's `cp_run_header()` loop (`ap_fpvos.c:2365`) naturally interleaves `burst_ahead()` DSP jobs while CP is busy — matching real silicon!
    - `sim_dsp_step()` similarly stamps `done_at_bb = now + op_lat_bb` and clears `DSP_MB + 4u` when `now_bb64 >= done_at_bb`.
 4. **Hard deadlock watchdog:**
    - Track `last_progress_wall_ms` (updated whenever any mailbox seq, `heartbeat`, `ev_idx`, `door2_wr_cnt`, or `bb_ticks` advances) and `max_wall_ms` (default 10 s). On stall: invoke `sim_sched_dump_state()`, fail the test with non-zero exit code, request stop, and unblock `sim_ap` so `pthread_join()` always exits cleanly.
@@ -672,7 +669,7 @@ const sim_air_stats_t *sim_air_stats(void);
 
 | Parameter | 5 MHz | 10 MHz | 20 MHz | 40 MHz |
 | --- | ---: | ---: | ---: | ---: |
-| Baseband rate (`per_ms`) | `5.6 MS/s` (radio `11.2 MS/s`) | `11.2 MS/s` | `22.4 MS/s` | `44.8 MS/s` |
+| Baseband rate (`per_ms`) | `5.6 MS/s` (radio `11.2 MS/s`) | `22.4 MS/s`, the middle tones of a 20 MHz row | `22.4 MS/s` | `44.8 MS/s` |
 | FFT / CP / symbol | `512 / 32 / 544` | `1024 / 64 / 1088` | `2048 / 128 / 2176` | `2048 / 128 / 2176` (2× speed) |
 | Used tones (`m * 432`) | `432` (`m=1`) | `864` (`m=2`, note `contract.json` `tones_10m=866` incl. guards) | `1728` (`m=4`) | `1728` (`m=4`) |
 | TDD cycle (`fpvos_wide.h:35`) | **`5,633.96 us`** (`177,229,057` Q8) | **`5,633.96 us`** | **`5,633.96 us`** | **`4,233.64 us`** (`133,178,799` Q8) |
@@ -764,7 +761,7 @@ All host builds/tests execute in **WSL2** (`gcc` AND `clang`, `-std=c11 -Wall -W
 | **2** | Compile gate (`ap/cp/l1c_fpvos_sim.o`) | `gcc`, `clang` (G3, N3, N3-RX-only) | Clean compilation of real `dsp/m7/*.c` with `-std=c11 -Wall -Wextra -Werror` | **0 errors, 0 warnings** across all 3 cores × 3 board configs = 9 object builds |
 | **3** | `w3_boot_ipc_test` | `gcc`, `clang`, ASan+UBSan+TSan | Full cold boot AP+CP+L1C+DSP: `ap_thermal_init` EOC, `s2_dwc3_init` SS enum, `l1c` `PF1L` heartbeat & AFE lock, `cp` `FPCM` 624 MHz & `ready=1`, `dsp_boot` `0x44565046`, 100% deterministic under same seed | Boot `< 50 ms` virtual, `< 2 s` wall; 0 races under TSan; `pmu_lock_violations == 0` |
 | **3** | `w3_usb_loader_test` | `gcc`, `clang`, ASan+UBSan+TSan | Real `service/s2_loader.c` over `sim_usb`: `RDSHM`, `WRSHM` (4 KiB), `TUNE_5G`, `TX_INFO`, `TX_PWR`, `DSP_CTL`, `SCHED_CTL`, `STREAM_FIQ`, `STREAM_DUPLEX`, HS 512 B fallback, ZLP skips, `FPVS_FAIL_DATA` drain, disconnect recovery | Byte-exact SHM readback, `slot_unfold()` matches, clean recovery on every injected fault |
-| **3** | `w3_cp_mrc_dsp_test` | `gcc`, `clang`, ASan+UBSan | Real AP→CP `REQ_HEADER` (4-ant) + `REQ_PILOTS`, `cp_mrc` vs host reference, `DSP_OP_OTHER` switch 5↔wide, Door 2 4-ant `burst_clock()`, `TX_LOOPBACK` PA-OFF invariant (`RF_GPIO_BANK1 == 0`) | Bit-exact `W_BUF` / `out_signs` / `out_rate` match; `cold_sw_violations == 0`; `loopback_pa_off == true` |
+| **3** | `w3_cp_mrc_dsp_test` | `gcc`, `clang`, ASan+UBSan | Real AP→CP `REQ_HEADER` (4-ant), `cp_mrc` vs host reference, `DSP_OP_OTHER` switch 5↔wide, Door 2 4-ant `burst_clock()`, `TX_LOOPBACK` PA-OFF invariant (`RF_GPIO_BANK1 == 0`) | Bit-exact `W_BUF` / `out_signs` / `out_rate` match; `cold_sw_violations == 0`; `loopback_pa_off == true` |
 | **4** | `w4_e2e_link_test` (G3 & N3) | `gcc`, `clang`, ASan+UBSan | Full closed-loop link: AP+CP+L1C+DSP+`sim_usb`+`sim_air`+`sim_channel` across **5, 10, 20, 40 MHz**, MCS `-1, 0, 3, 5, 6, 8, 10`, pairing CH 15, UL replies scheduled & decoded | `0` missed bursts post-lock, `0` failed LDPC words at clean SNR, `tx_burst <= 2.0 ms`, `duty <= 50%`, `cold_sw_violations == 0`, identical trace hash across 2 runs with same `--seed` |
 | **4** | `w4_hop_width_fade_test` (G3 & N3) | `gcc`, `clang`, ASan+UBSan | Dynamic width step 5→10→20→40→5 MHz, CH hop (incl. `hop_rest()` at 40 MHz), 100 ns multipath @ 20 m/s, **+12 dB co-channel interferer** (CP-MRC vs 4x4 MMSE-IRC), PA `80/85 °C` thermal throttle/cutoff/recovery, forced 1 s air-unit silence → relink | Hop followed with `0` late bursts, MMSE-IRC recovers `0` failed words where pure MRC fails, `-6 dB` throttle @ `80 °C`, hard PA-off @ `85 °C`, auto-resume `< 80 °C`, clean shutdown `< 10 s` wall |
 | **4** | `w4_stream_test` (G3 & N3) | `gcc`, ASan+UBSan | The bridge's own receive loop: `s2_bridge_stream_duplex()` (`RING`, `DDC`, `QUAD`) while `ap_fpvos.c` finds, follows and decodes `sim_air`'s bursts; 20 and 40 MHz at MCS 6, 8, 10; 24 changes 20 <-> 40 MHz. Not in it: 5 and 10 MHz, the login, replies that reach the air unit, fading | No half burst wrong; none missing but the first and the last; hardly a pass of the error correction; no search after the one at the start |

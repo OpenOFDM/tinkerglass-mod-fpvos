@@ -5,7 +5,7 @@
  *
  * Implements both Sparrow2 programs:
  *   - 5 MHz program (magic 0x44565046 'FPVD'): ops 1..8, 9
- *   - Wide burst program (magic 0x4456504d 'FPVM' = 'FPVD' ^ 0xb): ops 1, 2, 3, 6, 9
+ *   - Wide burst program (magic 0x4456504d 'FPVM' = 'FPVD' ^ 0xb): ops 1, 2, 3, 6, 7, 9
  *     including both wideband (AT_CP_MRC == 0) and CP-MRC/IRC (AT_CP_MRC == 1) paths.
  *
  * Job outputs are staged at submission time and committed to guest DMEM/SHARERAM
@@ -79,6 +79,7 @@
 #define OPW_SYMBOLS             2u
 #define OPW_PAIRS               3u
 #define OPW_REPLY               6u
+#define OPW_LINK                ((uint32_t)FPVOS_BURST_OP_LINK)
 
 #define RING_BLOCK_N0           32704u
 #define RING_BLOCK_N1           (44800u - RING_BLOCK_N0) /* 12096u */
@@ -119,6 +120,7 @@ struct sim_dsp_state {
     sim_dsp_stats_t   stats;
     uint8_t           air_id;
     int               wide_m_override;
+    int               wide_link; /* 2: 10 MHz, 4: 20 or 40 (op 7) */
     int               sym0_written_m;
     bool              sym0_set_by_api;
     uint32_t          last_half;
@@ -138,7 +140,7 @@ struct sim_dsp_state {
     bool              maps_loaded;
 
     /* Wide program state */
-    ar8030_burst_tables *tbl[3]; /* index 0: m=1, 1: m=2, 2: m=4 */
+    ar8030_burst_tables *tbl[3]; /* index 0: link 1, 1: 2, 2: 4 */
     ar8030_burst_state   bst;
     ar8030_ci16          cp_raw_rows[FPVOS_BURST_RAW_MOST][FPVOS_BURST_ANTS_MOST][AR8030_BURST_TONES];
     ar8030_ci16          cp_w[FPVOS_BURST_ANTS_MOST][AR8030_BURST_TONES];
@@ -306,11 +308,14 @@ static int read_ring_quad_ant(uint32_t a0, uint32_t ring_end, uint32_t ring_byte
 
 static void write_sym0_to_dmem(int m, uint8_t air_id)
 {
+    /* A row is the program's: the link's own tones begin FPVOS_BURST_ON() into it, the others are 0. */
     uint32_t row[2 * AR8030_BURST_TONES];
-    int n = ar8030_burst_sym0_row(m, air_id, row);
-    (void)ar8030_burst_sym0_row(m, 0u, row + n);
+    const int step = FPVOS_BURST_ROW(m), on = FPVOS_BURST_ON(m);
+    memset(row, 0, sizeof(row));
+    (void)ar8030_burst_sym0_row(m, air_id, row + on);
+    (void)ar8030_burst_sym0_row(m, 0u, row + step + on);
     (void)s2_bus_write(DSP_DMEM_BASE + FPVOS_BURST_AT_SYM0, row,
-                       (size_t)(2 * n) * sizeof(uint32_t));
+                       (size_t)(2 * step) * sizeof(uint32_t));
     g_dsp.sym0_written_m = m;
 }
 
@@ -343,25 +348,12 @@ static int detect_wide_m(void)
     if (g_dsp.wide_m_override == 1 || g_dsp.wide_m_override == 2 || g_dsp.wide_m_override == 4) {
         return g_dsp.wide_m_override;
     }
-    uint32_t cp_mrc = dmem_read_u32(FPVOS_BURST_AT_CP_MRC);
-    if (cp_mrc != 0u) {
-        uint32_t cp_m = 0u;
-        if (s2_bus_read(TG_S2DSP_CP_CTRL_GLOBAL + 0x44u, &cp_m, sizeof(cp_m)) == 0 &&
-            (cp_m == 2u || cp_m == 4u)) {
-            return (int)cp_m;
-        }
-    }
-    uint32_t rate_mode = 0u;
-    if (s2_bus_read(TG_S2DSP_L1C_DTCM_GLOBAL + 0x3cu, &rate_mode, sizeof(rate_mode)) == 0) {
-        if (rate_mode == FPVOS_L1C_RATE_11M2) return 2;
-        if (rate_mode == FPVOS_L1C_RATE_22M4 || rate_mode == FPVOS_L1C_RATE_44M8) return 4;
-    }
-    return 4;
+    return g_dsp.wide_link;
 }
 
 static uint32_t detect_wide_sym_us(int m)
 {
-    if (m == 2) return g_dsp.lat.burst_sym_10m_us;
+    if (m == 2) return g_dsp.lat.burst_sym_20m_us; /* the same rows */
     uint32_t rate_mode = 0u;
     if (s2_bus_read(TG_S2DSP_L1C_DTCM_GLOBAL + 0x3cu, &rate_mode, sizeof(rate_mode)) == 0 &&
         rate_mode == FPVOS_L1C_RATE_44M8) {
@@ -796,6 +788,7 @@ static void sync_cp_weights_and_power(const ar8030_burst_tables *t, int keep)
     const uint32_t keep_bit = (keep == 1) ? 0x80000000u : 0u;
     const uint32_t want_tag = (w_gen & 0x7fffffffu) | keep_bit;
     const uint32_t row_bytes = (uint32_t)t->tones * (uint32_t)sizeof(ar8030_ci16);
+    const int on = FPVOS_BURST_ON(t->link);
 
     if (w_addr == 0u) return;
 
@@ -804,7 +797,7 @@ static void sync_cp_weights_and_power(const ar8030_burst_tables *t, int keep)
         uint32_t pdup[AR8030_BURST_TONES];
         if (s2_bus_read(w_addr + FPVOS_CP_W_POWER_OFF, pdup, row_bytes) == 0) {
             for (int i = 0; i < t->tones; i++) {
-                g_dsp.cp_power[i] = (int16_t)(pdup[i] & 0xffffu);
+                g_dsp.cp_power[i] = (i < on || i >= t->tones - on) ? 0 : (int16_t)(pdup[i] & 0xffffu);
             }
         }
         g_dsp.cp_w_have  = 0u;
@@ -812,7 +805,7 @@ static void sync_cp_weights_and_power(const ar8030_burst_tables *t, int keep)
         return;
     }
 
-    if (g_dsp.cp_w_valid && g_dsp.cp_w_have == want_tag && g_dsp.cp_w_m == t->m) return;
+    if (g_dsp.cp_w_valid && g_dsp.cp_w_have == want_tag && g_dsp.cp_w_m == t->link) return;
 
     for (int ant = 0; ant < (int)FPVOS_BURST_ANTS_MOST; ant++) {
         (void)s2_bus_read(w_addr + (uint32_t)ant * FPVOS_CP_W_ANT_STRIDE,
@@ -822,12 +815,12 @@ static void sync_cp_weights_and_power(const ar8030_burst_tables *t, int keep)
         uint32_t pdup[AR8030_BURST_TONES];
         if (s2_bus_read(w_addr + FPVOS_CP_W_POWER_OFF, pdup, row_bytes) == 0) {
             for (int i = 0; i < t->tones; i++) {
-                g_dsp.cp_power[i] = (int16_t)(pdup[i] & 0xffffu);
+                g_dsp.cp_power[i] = (i < on || i >= t->tones - on) ? 0 : (int16_t)(pdup[i] & 0xffffu);
             }
         }
     }
     g_dsp.cp_w_have  = want_tag;
-    g_dsp.cp_w_m     = t->m;
+    g_dsp.cp_w_m     = t->link;
     g_dsp.cp_w_valid = true;
 }
 
@@ -859,6 +852,13 @@ static void read_bend_from_dmem(int m, uint32_t bend[FPVOS_BEND_WORDS], bool *ha
     }
 }
 
+/* 10 MHz are the middle tones of 20 MHz: who else is on the air beside them is not looked at */
+static void clear_beside(ar8030_ci16 *row, int tones, int on)
+{
+    memset(row, 0, (size_t)on * sizeof(*row));
+    memset(row + tones - on, 0, (size_t)on * sizeof(*row));
+}
+
 static uint32_t exec_wide_symbols_cp(ar8030_burst_tables *t, const uint32_t a[5],
                                      int k, int n, int keep, int ahead,
                                      const uint32_t turns[FPVOS_BURST_TURN_WORDS4],
@@ -867,7 +867,7 @@ static uint32_t exec_wide_symbols_cp(ar8030_burst_tables *t, const uint32_t a[5]
 {
     const uint32_t row_bytes = (uint32_t)t->tones * (uint32_t)sizeof(ar8030_ci16);
     const uint32_t yhead_base = dmem_read_u32(FPVOS_BURST_AT_CP_YHEAD);
-    const uint32_t pilot_base = dmem_read_u32(FPVOS_BURST_AT_CP_PILOT);
+    const int      on         = FPVOS_BURST_ON(t->link);
     const uint32_t excl       = dmem_read_u32(FPVOS_BURST_AT_CP_EXCL);
     const uint32_t sym_bytes  = (uint32_t)t->fft * (uint32_t)sizeof(ar8030_ci16);
     uint32_t bend[FPVOS_BEND_WORDS];
@@ -887,7 +887,6 @@ static uint32_t exec_wide_symbols_cp(ar8030_burst_tables *t, const uint32_t a[5]
     static ar8030_ci16 win[4][2048];
     static ar8030_ci16 row_ant[4][AR8030_BURST_TONES];
     static ar8030_ci16 z_row[AR8030_BURST_TONES];
-    static ar8030_ci16 pil_out[4][AR8030_BURST_PILOTS];
     uint32_t cur_a0 = a[0];
 
     for (int idx = 0; idx < n; idx++) {
@@ -912,6 +911,7 @@ static uint32_t exec_wide_symbols_cp(ar8030_burst_tables *t, const uint32_t a[5]
             for (int ant = 0; ant < 4; ant++) {
                 (void)read_ring_quad_ant(cur_a0, a[2], a[3], lanes, ant, win[ant], sym_bytes);
                 ar8030_burst_row_ant(t, turns, dc[ant], win[ant], 1, row_ant[ant]);
+                clear_beside(row_ant[ant], t->tones, on);
             }
             if (sym == 0) {
                 int seen = 0;
@@ -956,6 +956,7 @@ static uint32_t exec_wide_symbols_cp(ar8030_burst_tables *t, const uint32_t a[5]
             for (int ant = 0; ant < 4; ant++) {
                 (void)read_ring_quad_ant(cur_a0, a[2], a[3], lanes, ant, win[ant], sym_bytes);
                 ar8030_burst_row_ant(t, turns, dc[ant], win[ant], 1, row_ant[ant]);
+                clear_beside(row_ant[ant], t->tones, on);
             }
             cur_a0 += sym_bytes + (uint32_t)(t->fft / 16) * (uint32_t)sizeof(ar8030_ci16);
         }
@@ -971,20 +972,6 @@ static uint32_t exec_wide_symbols_cp(ar8030_burst_tables *t, const uint32_t a[5]
         }
 
         const int up = g_dsp.bst.num[FPVOS_BURST_UP];
-        /* Gather scattered pilots on the last symbol of the job when AT_CP_PILOT != 0 */
-        if (pilot_base != 0u && idx == n - 1) {
-            const int np = t->m * FPVOS_BURST_PILOTS;
-            for (int ant = 0; ant < 4; ant++) {
-                for (int j = 0; j < np; j++) {
-                    ar8030_ci16 p = row_ant[ant][t->pilots[d][j]];
-                    pil_out[ant][j].i = shift_up16(p.i, up);
-                    pil_out[ant][j].q = shift_up16(p.q, up);
-                }
-                (void)stage_add(pilot_base + (uint32_t)(ant * np) * (uint32_t)sizeof(ar8030_ci16),
-                                pil_out[ant], (uint32_t)np * (uint32_t)sizeof(ar8030_ci16));
-            }
-        }
-
         /* Fused shift + per-subcarrier MRC/IRC combine: Z[i] = sum_a mulc16(Y_a[i] << up, W_a[i]) */
         memset(z_row, 0, row_bytes);
         for (int ant = 0; ant < 4; ant++) {
@@ -1014,7 +1001,7 @@ static uint32_t exec_wide_symbols_cp(ar8030_burst_tables *t, const uint32_t a[5]
         g_dsp.last_half = (k + n - 1 >= 15) ? 1u : 0u;
     }
 
-    uint32_t sym_us = detect_wide_sym_us(t->m);
+    uint32_t sym_us = detect_wide_sym_us(t->link);
     if ((keep == 1 || ahead == 1 || ahead == 2) && sym_us > 6u) {
         sym_us -= 6u; /* matches ~42 us kept/raw vs ~48 us full at 40 MHz */
     }
@@ -1153,7 +1140,7 @@ static uint32_t exec_wide_symbols_wb(ar8030_burst_tables *t, const uint32_t a[5]
         g_dsp.last_half = (k + n - 1 >= 15) ? 1u : 0u;
     }
 
-    uint32_t lat_us = (uint32_t)n * detect_wide_sym_us(t->m);
+    uint32_t lat_us = (uint32_t)n * detect_wide_sym_us(t->link);
     if (hit_hdr2) lat_us += g_dsp.lat.burst_hdr_us;
 #ifdef FPVOS_BEND_SPUR0
     if (keep != 1 && have_bend &&
@@ -1189,8 +1176,8 @@ static uint32_t exec_wide_pairs(ar8030_burst_tables *t, const uint32_t a[5])
     }
 
     const int r        = rate - 1;
-    const int pairs    = (int)fpvos_burst_pairs((uint32_t)rate, (uint32_t)t->m);
-    const int hopeless = (r == 6) ? 330 : (r >= 4) ? 500 : (r % 2) ? 260 : 440;
+    const int pairs    = (int)fpvos_burst_pairs((uint32_t)rate, (uint32_t)t->link);
+    const int hopeless = (r == 6) ? 330 : (r == 1 || r == 3) ? 260 : 500;
     const int tries    = (r == 4 || r == 5) ? FPVOS_BURST_MOST_BASE : FPVOS_BURST_MOST;
     const ar8030_ldpc_rate code = (r == 6) ? AR8030_LDPC_R23
                                 : (r == 1 || r == 3) ? AR8030_LDPC_R34
@@ -1342,6 +1329,11 @@ static uint32_t exec_wide_op(uint32_t op, const uint32_t a[5])
     case OPW_REPLY:
         return exec_op_reply(a);
 
+    case OPW_LINK:
+        g_dsp.wide_link = (a[0] != 0u) ? 2 : 4;
+        write_sym0_to_dmem(detect_wide_m(), g_dsp.air_id); /* symbol 0 is among the constants it loads: the CP reads it there */
+        return 1u;
+
     default:
         return 1u;
     }
@@ -1380,7 +1372,6 @@ void sim_dsp_default_latency(sim_dsp_latency_t *out)
     out->op_bins_us       = 125u;
     out->op_gather_us     = 44u;
     out->op_reply_us      = 12u;
-    out->burst_sym_10m_us = 15u;
     out->burst_sym_20m_us = 30u;
     out->burst_sym_40m_us = 48u;
     out->burst_hdr_us     = 25u;
@@ -1400,6 +1391,7 @@ int sim_dsp_init(const sim_dsp_latency_t *lat)
 
     ar8030_slot_ddc_init(&g_dsp.ddc);
     g_dsp.air_id = FPVOS_BURST_ID_BUILT;
+    g_dsp.wide_link = 4;
 
     const char *env = getenv("S2SIM_CEVA_VERIFY");
     g_dsp.verify_env = (env && env[0] == '1');
@@ -1557,6 +1549,7 @@ void sim_dsp_step(uint64_t now_bb64)
             uint32_t magic = prog_magic(next);
             g_dsp.stats.last_prog_magic = magic;
             if (next == PROG_WIDE) {
+                g_dsp.wide_link = 4; /* as the program begins */
                 int m = detect_wide_m();
                 if (g_dsp.sym0_set_by_api && g_dsp.sym0_written_m != m) {
                     write_sym0_to_dmem(m, g_dsp.air_id);

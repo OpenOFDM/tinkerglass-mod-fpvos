@@ -6,7 +6,7 @@
  *   - Cold boot AP + CP + L1C + DSP
  *   - DSP_OP_OTHER switches 5 MHz (0x44565046) <-> Wide (0x4456504d) cleanly
  *   - Door 2 4-ant monotonic wr_cnt progression across stop / re-arm (burst_clock() contract)
- *   - Real CP REQ_HEADER (4-ant, m=4, 20 MHz) + REQ_PILOTS publishing valid W_BUF,
+ *   - Real CP REQ_HEADER (4-ant, m=4, 20 MHz) publishing valid W_BUF,
  *     out_rate, out_signs, and matching host fpvos_cp_mrc_header_ex() reference
  *   - Synthetic clean 4-ant 20 MHz MCS 6 and MCS 8 bursts through sim_dsp
  *     (OP_MEASURE + OP_SYMBOLS + OP_PAIRS) with 0 failed LDPC words & exact decoded bits
@@ -62,10 +62,8 @@
 #define BURST_OUT_BASE     ((uint32_t)TG_S2DSP_DSP_BURST_OUT_BASE)
 #define CP_CTRL_ADDR       ((uint32_t)TG_S2DSP_CP_CTRL_GLOBAL)
 #define CP_YHEAD_ADDR      ((uint32_t)TG_S2DSP_CP_MRC_YHEAD_BASE)
-#define CP_PILOT_ADDR      ((uint32_t)TG_S2DSP_CP_MRC_PILOT_BASE)
 #define CP_SAID_ADDR       ((uint32_t)TG_S2DSP_CP_MRC_SAID_BASE)
-#define CP_WBUF0_ADDR      ((uint32_t)TG_S2DSP_CP_MRC_WBUF0_BASE)
-#define CP_WBUF1_ADDR      ((uint32_t)TG_S2DSP_CP_MRC_WBUF1_BASE)
+#define CP_WBUF_ADDR       ((uint32_t)TG_S2DSP_CP_MRC_WBUF_BASE)
 
 enum {
     LDPC_N   = AR8030_LDPC_N,
@@ -412,9 +410,8 @@ static void run_burst_cp_dsp_case(int mcs)
     write_dmem_u32(FPVOS_BURST_AT_CP_MRC, 1u);
     CHECK(s2_bus_write(DSP_DMEM_BASE + FPVOS_BURST_AT_LANES, lanes, sizeof(lanes)) == 0);
     write_dmem_u32(FPVOS_BURST_AT_CP_YHEAD, CP_YHEAD_ADDR);
-    write_dmem_u32(FPVOS_BURST_AT_CP_PILOT, CP_PILOT_ADDR);
     write_dmem_u32(FPVOS_BURST_AT_CP_EXCL, 0u);
-    write_dmem_u32(FPVOS_BURST_AT_CP_W_ADDR, CP_WBUF0_ADDR);
+    write_dmem_u32(FPVOS_BURST_AT_CP_W_ADDR, CP_WBUF_ADDR);
     write_dmem_u32(FPVOS_BURST_AT_CP_W_GEN, 0u);
 
     /* 1. OP_MEASURE on quiet pre-burst window -> AT_COV4. */
@@ -449,17 +446,14 @@ static void run_burst_cp_dsp_case(int mcs)
 
     uint32_t hdr_seq = cp.req_seq + 1u;
     if (hdr_seq == 0u) hdr_seq = 1u;
-    cp.req_flags       = FPVOS_CP_REQ_HEADER | FPVOS_CP_F_IRC | FPVOS_CP_F_FOLLOW;
+    cp.req_flags       = FPVOS_CP_REQ_HEADER | FPVOS_CP_F_IRC;
     cp.req_m           = 4u;
     cp.req_ants        = 4u;
-    cp.req_sym_d       = 0u;
     cp.req_signs_hint  = 0u;
     cp.req_clip_mask   = 0u;
     cp.req_air_id      = FPVOS_BURST_ID_BUILT;
     cp.req_y_head_addr = CP_YHEAD_ADDR;
-    cp.req_pilot_addr  = CP_PILOT_ADDR;
-    cp.req_w_buf_addr[0] = CP_WBUF0_ADDR;
-    cp.req_w_buf_addr[1] = CP_WBUF1_ADDR;
+    cp.req_w_buf_addr = CP_WBUF_ADDR;
     cp.req_said_addr   = CP_SAID_ADDR;
     cp.req_rates_mask  = 0x7fu;
     cp.req_lead[0]     = turns[FPVOS_BURST_LEAD + 0];
@@ -480,7 +474,6 @@ static void run_burst_cp_dsp_case(int mcs)
     CHECK(s2_bus_read(CP_CTRL_ADDR, &cp, sizeof(cp)) == 0);
 
     CHECK(cp.w_gen >= 1u);
-    CHECK(cp.w_slot == 0u);
     CHECK(cp.out_rate == (int32_t)rate_no);
     CHECK(cp.out_signs == 0);
     CHECK(cp.out_power_sum > 0);
@@ -505,11 +498,11 @@ static void run_burst_cp_dsp_case(int mcs)
     int16_t w_row_got[AR8030_BURST_TONES * 2];
     for (uint32_t a = 0u; a < 4u; a++) {
         size_t row_bytes = (size_t)g_bt.tones * sizeof(fpvos_cp_ci16);
-        CHECK(s2_bus_read(CP_WBUF0_ADDR + a * FPVOS_CP_W_ANT_STRIDE, w_row_got, row_bytes) == 0);
+        CHECK(s2_bus_read(CP_WBUF_ADDR + a * FPVOS_CP_W_ANT_STRIDE, w_row_got, row_bytes) == 0);
         CHECK(memcmp(w_row_got, g_wbuf_ref[a], row_bytes) == 0);
     }
     uint32_t pdup_got[AR8030_BURST_TONES];
-    CHECK(s2_bus_read(CP_WBUF0_ADDR + FPVOS_CP_W_POWER_OFF, pdup_got,
+    CHECK(s2_bus_read(CP_WBUF_ADDR + FPVOS_CP_W_POWER_OFF, pdup_got,
                       (size_t)g_bt.tones * sizeof(uint32_t)) == 0);
     for (int i = 0; i < g_bt.tones; i++) {
         uint32_t v = (uint32_t)(uint16_t)g_pwr_ref[i];
@@ -528,54 +521,24 @@ static void run_burst_cp_dsp_case(int mcs)
     write_dmem_u32(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_SHIFT, (uint32_t)cp.out_shift);
     write_dmem_u32(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_DUE, (uint32_t)cp.out_due);
 
-    uint32_t cur_slot = cp.w_slot & 1u;
-    uint32_t cur_gen  = cp.w_gen;
-    write_dmem_u32(FPVOS_BURST_AT_CP_W_ADDR, cur_slot ? CP_WBUF1_ADDR : CP_WBUF0_ADDR);
-    write_dmem_u32(FPVOS_BURST_AT_CP_W_GEN, cur_gen);
+    write_dmem_u32(FPVOS_BURST_AT_CP_W_GEN, cp.w_gen);
 
-    /* 4. Feed data symbols through OP_SYMBOLS (KEEP -> REQ_PILOTS -> KEPT) + OP_PAIRS. */
-    uint32_t pilots_before = cp.pilot_cnt;
+    /* 4. Feed data symbols through OP_SYMBOLS (KEEP -> KEPT) + OP_PAIRS. */
     for (uint32_t half = 0u; half < 2u; half++) {
         const uint32_t k0 = (half == 0u) ? 3u : 15u;
         const uint32_t k1 = k0 + 12u;
 
-        /* KEEP symbols 3..14 / 15..26 into CP_STASH (writes scattered pilots for d=0 on first sym). */
+        /* KEEP symbols 3..14 / 15..26 into CP_STASH. */
         for (uint32_t k = k0; k < k1; ) {
-            uint32_t batch = (half == 0u && k == 3u) ? 1u : ((k1 - k >= 4u) ? 4u : (k1 - k));
+            uint32_t batch = (k1 - k >= 4u) ? 4u : (k1 - k);
             uint32_t off = (uint32_t)(B_LEAD + g_bt.fft / 32 + (int)k * g_bt.symbol) * 4u;
-            write_dmem_u32(FPVOS_BURST_AT_CP_PILOT, (half == 0u && k == 3u) ? CP_PILOT_ADDR : 0u);
             dsp_submit_and_wait(2u, IQ_RING_BASE + off,
                                 fpvos_burst_windows(k, batch) | FPVOS_BURST_KEEP,
                                 ring_end, DOOR2_RING_BYTES, 0u);
-
-            if (half == 0u && k == 3u) {
-                /* Exercise real CP REQ_PILOTS on data symbol d=0. */
-                uint32_t pseq = cp.req_seq + 1u;
-                if (pseq == 0u) pseq = 1u;
-                uint32_t pflags = FPVOS_CP_REQ_PILOTS | FPVOS_CP_F_FOLLOW;
-                uint32_t sym_d  = 0u;
-                CHECK(s2_bus_write(CP_CTRL_ADDR + offsetof(struct fpvos_cp_ctrl, req_flags),
-                                   &pflags, sizeof(pflags)) == 0);
-                CHECK(s2_bus_write(CP_CTRL_ADDR + offsetof(struct fpvos_cp_ctrl, req_sym_d),
-                                   &sym_d, sizeof(sym_d)) == 0);
-                CHECK(s2_bus_write(CP_CTRL_ADDR + offsetof(struct fpvos_cp_ctrl, req_seq),
-                                   &pseq, sizeof(pseq)) == 0);
-                cp_wait_ctx_t pw = { pseq };
-                CHECK(sim_sched_run_until(cp_ack_pred, &pw, 10u * S2_CLK_BB_TICKS_SF) == 0);
-                CHECK(s2_bus_read(CP_CTRL_ADDR, &cp, sizeof(cp)) == 0);
-                CHECK(cp.pilot_cnt == pilots_before + 1u);
-                if (cp.w_gen > cur_gen) {
-                    cur_gen  = cp.w_gen;
-                    cur_slot = cp.w_slot & 1u;
-                    write_dmem_u32(FPVOS_BURST_AT_CP_W_ADDR, cur_slot ? CP_WBUF1_ADDR : CP_WBUF0_ADDR);
-                    write_dmem_u32(FPVOS_BURST_AT_CP_W_GEN, cur_gen);
-                }
-            }
             k += batch;
         }
 
         /* KEPT symbols -> ar8030_burst_symbol_eq() populates soft planes. */
-        write_dmem_u32(FPVOS_BURST_AT_CP_PILOT, 0u);
         for (uint32_t k = k0; k < k1; k += 4u) {
             uint32_t batch = (k1 - k >= 4u) ? 4u : (k1 - k);
             dsp_submit_and_wait(2u, 0u, fpvos_burst_windows(k, batch) | FPVOS_BURST_KEPT,

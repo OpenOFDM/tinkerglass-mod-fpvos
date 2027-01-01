@@ -302,11 +302,13 @@ int fpvos_burst_image_load(int m) {
     char name[32];
     size_t bl = 0u, il = 0u;
     snprintf(name, sizeof name, "fpvos_burst%d.bin", m);
-    ar8030_burst_tables *t = malloc(sizeof *t);
+    ar8030_burst_tables *t = malloc(sizeof *t), *ten = m == 4 ? malloc(sizeof *ten) : NULL;
     uint8_t *b = load_asset_file("fpvos_burst_boot.bin", 0x800u, &bl), *im = load_asset_file(name, (size_t)(TG_S2DSP_DSP_BURST_CELLS_BASE - TG_S2DSP_DSP_BURST_BASE), &il);
-    const int rc = t && b && im && ar8030_burst_tables_make(t, m) == 0 ? s2_bridge_burst_image(b, bl, im, il, t->cells, t->thin) : -1;
+    const int made = t && b && im && ar8030_burst_tables_make(t, m) == 0 && (m != 4 || (ten && ar8030_burst_tables_make(ten, 2) == 0));
+    const int rc = made ? s2_bridge_burst_image(b, bl, im, il, t->cells, t->thin, ten ? ten->cells : NULL, ten ? ten->thin : NULL) : -1;
     if (rc != 0) fprintf(stderr, "fpvos_view: could not stage the DSP image's part for wide links\n");
     free(t);
+    free(ten);
     free(b);
     free(im);
     return rc;

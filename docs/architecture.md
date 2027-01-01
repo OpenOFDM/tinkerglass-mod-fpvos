@@ -164,16 +164,22 @@ The replies go with the bursts. The host works out the first one's time; the bri
 from then on sets the replies' clock itself, every 128 bursts. Until then the host compares with its own rhythm once a second and
 corrects a difference over 0.5 us; after that it leaves the clock to the bridge.
 
-**Wide links** (the setting "Max bandwidth"; `join --width=auto:MAX`, or `10`, `20`, `40` for just that one; our own L1C only). A second program in the DSP's image (`build_fpvos_burst.py`, one file per width) takes a burst
+**Wide links** (the setting "Max bandwidth"; `join --width=auto:MAX`, or `10`, `20`, `40` for just that one; our own L1C only). A second program in the DSP's image (`build_fpvos_burst.py`, one for 10, 20 and 40 MHz) takes a burst
 symbol by symbol straight out of the ring as the samples arrive, not in blocks of 1 ms: at 44.8 MS/s the ring holds 2 ms, and a burst is 1.35.
 It works at the radio's rate, with a transform of 1,024 or 2,048 points, corrects two pairs of code words a job, and `ar8030_burst.c` is the same in C.
 
 - *Two programs, one image.* Both lie in program memory from the start on: the 5 MHz one from 0x2c0, the wide one from 0x20000 (its loader runs first and
   goes on to the other's). Data memory is not enough for both. So job 9 of either fetches the other's constants from the image, which stays in SHARERAM, and starts
   it: no reset, no loading of code. If the DSP does not answer, the bridge starts it anew, which ends in the 5 MHz program.
+  What is the same in both (the decoder, the DMA waits, three stages of the transform) is there once: the wide program calls the 5 MHz one's (`borrow()`).
+- *One program for 10, 20 and 40 MHz.* 40 MHz is the signal of 20 at twice the rate. 10 MHz has the tones, symbols and bursts of 20 MHz but only the middle 864 of its 1,728
+  tones, so it is taken at 22.4 MS/s as well, and its rows are as long, with nothing beside its own tones (`FPVOS_BURST_ON()`, `FPVOS_BURST_ROW()`). What differs are
+  constants: job 7 (`FPVOS_BURST_OP_LINK`) fetches the ones or the others from the image, so a link goes to and from 10 MHz like between 20 and 40. The correction of squashed
+  peaks and of the phase within a symbol is off at 10 MHz: at this rate the samples hold what others send beside the link, too. **Never run on the goggles at 10 MHz** (2026-12-31).
 - *Memory.* The wide program's part of the image, the tables of the code words' cells and the slots for USB lie at `dsp_burst_base` to 0x73278000, which the radio does not
   use: `join` compares the image and the tables with what it wrote at the end of every run. The ring and the 5 MHz program's part and tables stay where they were.
-  Symbol 0 in the image is one air unit's (`FPVOS_BURST_ID_BUILT`): `join` writes the real one's over it ahead of its first order for a width.
+  10 MHz has its own tables, half as many, in the gaps that are left (`fpvos_burst_cells.h`).
+  Symbol 0 in the image is one air unit's (`FPVOS_BURST_ID_BUILT`), once for 10 MHz and once for 20 and 40: `join` writes the real one's over both ahead of its first order for a width.
 - *The change-over.* The bridge asks the air unit for the width and gives itself the order (`FPVOS_BURST_ORDER`, `fpvos_loop_policy()`). When two bursts in a row are
   missing, the air unit has changed: the bridge stops the replies, has the DSP go over to the other program, sets the radio's rate, and measures where the
   ring's pointer is against the radio's clock. Data flows again 0.1 s after the request.
@@ -183,12 +189,12 @@ It works at the radio's rate, with a transform of 1,024 or 2,048 points, correct
 - *The channel within a burst.* The header gives it once; at 20 MHz that is 2.4 ms before the last symbol. From there on it follows the pilots (`follow()` in
   `ar8030_burst.c`, `emit_follow()` on the DSP): each data symbol's pilots, over the sum of all, say how far the channel is off; that is smoothed over 7
   pilots and a 16th, a quarter or half of it taken over before the symbol is used, by how much the smoothing leaves (noise leaves little). A symbol with too
-  little signal changes nothing. The program for 20 and 40 MHz always does it (`fpvos_burst_follows()`), that for 10 MHz cannot. By the simulator it is about 5,100 of a data
+  little signal changes nothing. The wide program always does it, at 10 MHz too (`fpvos_burst_follows()`). By the simulator it is about 5,100 of a data
   symbol's 22,150 packets, some 120,000 a burst, which is what 7 or 8 correction passes take at 40 MHz. A symbol should take the DSP 33 to 42 us with fetching it at
   40 MHz (from the packets; not measured on the goggles), and one comes every 48.6. If it falls behind, the ring holds 2 ms.
 - *Per-subcarrier 4-antenna MRC + regularized 4x4 MMSE-IRC on CP (`cp_fpvos.c`, `fpvos_cp_mrc.h`).* When `--quad` is active on 10, 20, or 40 MHz and standalone `fpvos_cp.bin` is loaded on Sparrow2's Cortex-M7 CP (boosted at boot to stock 624 MHz via `PMU 0x40004114`, `0x70000000`, control mailbox at uncached DTCM `0x70200100`, 256 KiB Normal Non-Cacheable SHARERAM workspace at `0x73180000`, plus 192 KiB 24-symbol `CP_STASH` at `0x731c0000`), CEVA-XC runs per-antenna FFTs (`OP_SYMBOLS` with `FPVOS_BURST_AT_CP_MRC=1`) instead of wideband pre-FFT combining:
-  - Header symbols `0..2` are DDMA'd per antenna (`Y_head[3][4][tones]`) to `0x73180000`. CP computes the regularized 4x4 spatial precision matrix `Q = (R_nn + lambda*I)^-1` from the pre-burst quiet-gap covariance (falling back cleanly to diagonal inverse-noise MRC when spatial correlation is low or `FPVOS_NO_IRC=1`), estimates per-antenna channels `H_a[k]` on 108 frequency anchors (step 16 at 20/40 MHz, step 8 at 10 MHz) using ARMv7E-M SIMD (`SMUAD`/`SMLAD`/`SHADD16`) in `~439–530 us` on 416 MHz silicon, and writes Q15 per-subcarrier weights `W_a[k] = round(beta * (Q * h_k)_a)` and matched-filter effective power `power[k] = sum_a (H_a[k] * W_a^*[k]) >> 15` into double-buffered `W_BUF` (`0x731a4000` / `0x731ad000`).
-  - Data symbols `3..26` run software-pipelined 4x radix-4 FFTs + fused post-FFT SIMD accumulation `Z[k] = sum_a mulc16(Y_a[k], W_a[k])` on CEVA-XC (`~48.5 us/sym` at 40 MHz on silicon, beating the 48.57 us/sym on-air symbol rate). At 10 MHz they also dump 4x scattered pilots (`0x73198000`) for asynchronous per-antenna channel tracking on CP (`~284 us`) in parallel with CEVA-XC demapping and LDPC. On 40 MHz (where the 4-antenna `DOOR2` sample ring holds 1.0 ms), AP stashes all 24 combined symbols `Z[3..26]` into `CP_STASH` (`0x731c0000`) before running Half 0 and Half 1 `KEPT` demapping + LDPC (`burst_keeps_all()`). If CP is absent or disabled (`FPVOS_NO_CP_MRC=1`), AP falls back transparently to wideband combining.
+  - Header symbols `0..2` are DDMA'd per antenna (`Y_head[3][4][1728]`, at 10 MHz only the middle 864 used) to `0x73180000`. CP computes the regularized 4x4 spatial precision matrix `Q = (R_nn + lambda*I)^-1` from the pre-burst quiet-gap covariance (falling back cleanly to diagonal inverse-noise MRC when spatial correlation is low or `FPVOS_NO_IRC=1`), estimates per-antenna channels `H_a[k]` on 108 frequency anchors (step 16 at 20/40 MHz, step 8 at 10 MHz) using ARMv7E-M SIMD (`SMUAD`/`SMLAD`/`SHADD16`) in `~439–530 us` on 416 MHz silicon, and writes Q15 per-subcarrier weights `W_a[k] = round(beta * (Q * h_k)_a)` and matched-filter effective power `power[k] = sum_a (H_a[k] * W_a^*[k]) >> 15` into `W_BUF` (`0x731a4000`). They stay for the whole burst: the DSP follows the channel behind them.
+  - Data symbols `3..26` run software-pipelined 4x radix-4 FFTs + fused post-FFT SIMD accumulation `Z[k] = sum_a mulc16(Y_a[k], W_a[k])` on CEVA-XC (`~48.5 us/sym` at 40 MHz on silicon, beating the 48.57 us/sym on-air symbol rate). On 40 MHz (where the 4-antenna `DOOR2` sample ring holds 1.0 ms), AP stashes all 24 combined symbols `Z[3..26]` into `CP_STASH` (`0x731c0000`) before running Half 0 and Half 1 `KEPT` demapping + LDPC (`burst_keeps_all()`). If CP is absent or disabled (`FPVOS_NO_CP_MRC=1`), AP falls back transparently to wideband combining.
   - *Following the combined signal, 20 and 40 MHz* (2026-12-31, `ar8030_burst_rest()` in `ar8030_burst.c`, `emit_follow(rest=True)` on the DSP). The weights are the header's for the whole burst. What the channel has become since is one complex number a tone,
     the combined signal by what the header's `power[k]` promised, kept at every 16th tone (448 bytes, `REST`; the header's power beside it, `TOLD`). Each data symbol's pilots say how far that is off, by the rules above (smoothed over 7, a 16th, a quarter or half taken over,
     before the symbol is used); what they say is counted in the received signal, smoothed, and then divided by what was promised around there, so that weak tones do not drown the others. Then the row is turned back by it, and its size goes into the power. A symbol with less
@@ -239,8 +245,8 @@ It works at the radio's rate, with a transform of 1,024 or 2,048 points, correct
   as at the other rates. They are there once, the entry's highest bit says that the two words' values have to change places, and the DSP does that after the fetch.
 - *Which width* (`fpvos_width.h`, run by the bridge every 50 ms; the host says how wide it may get, `FPVOS_SAY_WIDTHS`, and gives it the four packets that
   ask for a width, `FPVOS_SAY_WIDTH`, and when the replies are due at each, `FPVOS_BURST_ORDER_SHIFT`. It allows more than 5 MHz once this air unit's symbol 0 is in
-  the image; the bridge reports what it wants, for the log). Up step by step, as far as the setting goes: 5 MHz, 20, 40; 10 MHz only if that is the most allowed, because it needs
-  another build of the program. The rate has its own policy, the same at every width, so a weaker signal costs rate first. The measure for both is how many passes the
+  the image; the bridge reports what it wants, for the log). Up step by step, as far as the setting goes: 5 MHz, 20, 40; 10 MHz only if that is the most allowed, for
+  20 MHz at a slower rate carry the same with no more signal. The rate has its own policy, the same at every width, so a weaker signal costs rate first. The measure for both is how many passes the
   error correction takes, which tells the reserve long before a block fails. To 20 MHz, beginning at MCS 3, after 1 s with enough reserve at MCS 6 or more.
   On the move among reflections 5 MHz loses half bursts at the faster rates however strong the signal is, mostly the second ones, and no rate stays for a second; so there the second also
   goes on over the rate's changes, by the first halves alone, with more in reserve asked of the slower rates (then beginning at MCS 0 from a rate below 5). To 40
@@ -253,7 +259,7 @@ It works at the radio's rate, with a transform of 1,024 or 2,048 points, correct
   Pairing takes 5 MHz and the host's search; once the air unit has taken us the modem searches by itself and the width goes up as in any session.
 - *Whether it is back.* The base rates come at 5 MHz whatever width the air unit is set to, so they do not tell. After a return the bridge goes on asking for
   5 MHz until 8 half bursts at MCS 3 or up have come right (`fpvos_width_owes()`). Else the first faster burst is a wide one again and nothing but the base rates works.
-- *The setting* is read once a second. A change to or from 10 MHz ends the receiver, and the session starts it again; any other is made while linked.
+- *The setting* is read once a second. A change is made while linked, also to and from 10 MHz.
 
 **Blocks finished unseen.** `ring_next()` dates a block by the subframe in which the write pointer is seen inside it. A poll
 for a reply's data takes up to 2.7 ms, so it has to count back over blocks it did not see. When it cannot tell the time it
@@ -274,7 +280,7 @@ stream buffers are `join`'s, passed to it once (`SCM_RIGHTS`); what goes over th
   within `join`, as it was before, where all of the above takes a new receiver, radio and all. The same happens if DJI's library cannot pass buffers on.
 - A buffer given back rests for 100 ms before another decoder gets it, as it may still be on the panel. Memory is kept and used again, never freed.
 
-Still a new receiver: a change to or from 10 MHz, and an air unit that does not have the video mode.
+Still a new receiver: an air unit that does not have the video mode.
 
 ### Strips and Refresh Sync
 
@@ -543,7 +549,7 @@ twice at 5 MHz, over both symbols, 4 times at 10 and 8 times at 20 and 40. `fpvo
   second half's samples had to be out of it before the first half's correction was through, and that used to begin as the header left (2,205 against 2,189 us after the burst's begin).
   (Since 2026-12-29 the ring holds 1.6 ms at 44.8 MS/s, `FPVOS_L1C_FLAG_LONG`: more than a burst. The symbols are still kept out of it as below, which is what frees the DSP for the look.)
   At 20 MHz the same ring holds 3.2 ms since 2026-12-31, against a burst of 2.6, and nothing is kept: the first half is corrected as soon as symbol 14 is through, some 1,460 us after the
-  burst's begin, and its reply's header goes out at 3,500. At 10 MHz the short ring (4 ms) has always held the whole burst.
+  burst's begin, and its reply's header goes out at 3,500. 10 MHz is taken at the same rate and has the same ring.
   Now the DSP no longer idles while the CP reads the header (some 520 us): it transforms the first ten data symbols, an antenna's row each (`FPVOS_BURST_RAW`), and joins them with
   the weights once there are any (`FPVOS_BURST_JOIN`, a third of the work of keeping a symbol from its samples). Their carrier is this burst's, not the one before's: the bridge
   has it from the header's rows as each antenna has them, before the CP has combined them (`fpvos_sway_head_raw()`; host test: as near as from the combined rows). The first half is all kept some 1,070 us after the burst's begin, not

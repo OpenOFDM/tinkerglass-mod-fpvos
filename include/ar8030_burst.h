@@ -19,7 +19,9 @@ enum { AR8030_BURST_TONES = 4 * FPVOS_BURST_TONES, AR8030_BURST_PILOTS = 4 * FPV
 
 /* What the DSP has in its memory for a width */
 typedef struct {
-    int      m, tones, fft, symbol;                                     /* 432 m; samples, at 11.2 MS/s for m = 1 and 2, else 22.4 or 44.8 */
+    int      m, tones, fft, symbol;                                     /* 432 m; samples, at 11.2 MS/s for m = 1, else 22.4 or 44.8 */
+    int      link;                                                      /* the link's own m. 10 MHz (2) has the program of 20 and 40, m = 4: its tones are the
+                                                                         * middle half of a row, FPVOS_BURST_ON(2) on, the others are 0 and so are their pilots' signs */
     uint16_t pilots[24][AR8030_BURST_PILOTS];                           /* places in a row */
     int8_t   signs[24][AR8030_BURST_PILOTS];
     uint8_t  turned[24][AR8030_BURST_TONES];                            /* 1: Q is turned over; I half that is too, but not in even symbols */
@@ -29,11 +31,11 @@ typedef struct {
     uint8_t  rates;                                                     /* those known at this width: bit r is rate r + 1 */
     uint32_t cells[FPVOS_BURST_CELLS_ALL], thin[FPVOS_BURST_THIN_ALL];  /* MCS 6, 8, 10; the others */
 } ar8030_burst_tables;
-int  ar8030_burst_tables_make(ar8030_burst_tables *t, int m); /* 0, or -1. sym0[0] is FPVOS_BURST_ID_BUILT's */
+int  ar8030_burst_tables_make(ar8030_burst_tables *t, int link); /* 1, 2 or 4. 0, or -1. sym0[0] is FPVOS_BURST_ID_BUILT's */
 /* Which soft value is bit i of a pair's earlier word (the later one's is six symbols on): plane * 12 * tones + symbol * tones + tone. `half`: at
  * MCS -1 0 or 1, for either of the two that are added */
 int  ar8030_burst_cell(const ar8030_burst_tables *t, int rate, int pair, int half, int i);
-/* Symbol 0 of the air unit `id` as the image holds it (its first row). Returns how many words. */
+/* Symbol 0 of the air unit `id` as the image holds it (its first row, the link's own tones only). Returns how many words. */
 int  ar8030_burst_sym0_row(int m, uint8_t id, uint32_t row[AR8030_BURST_TONES]);
 
 typedef struct {

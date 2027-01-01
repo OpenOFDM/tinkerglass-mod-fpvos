@@ -106,7 +106,7 @@ int s2_bridge_sched_start(uint32_t tx, uint32_t frac, uint32_t seq, s2_sched_tlm
 int s2_bridge_sched_stop(s2_sched_tlm *out, int ms) { (void)out; (void)ms; return 0; }
 int s2_bridge_sched_ready(uint32_t slot, uint32_t seq, s2_sched_tlm *out, int ms) { (void)slot; (void)seq; (void)out; (void)ms; return 0; }
 uint32_t s2_bridge_dsp_maps(const uint32_t *m, size_t n) { (void)m; (void)n; return 1u; }
-uint32_t s2_bridge_burst_sym0(const uint32_t *row, size_t n) { (void)row; (void)n; return 4u; }
+uint32_t s2_bridge_burst_sym0(int link, const uint32_t *row, size_t n) { (void)link; (void)row; (void)n; return 4u; }
 int s2_bridge_burst_check(void) { return 0; }
 void s2_dsp_image_report(void) { }
 int fpvos_dsp_image_load(void) { assert(T.on); return 0; }

@@ -22,7 +22,6 @@ struct sim_cp_state {
     bool     faulted;
     uint32_t hdr_us;
     uint32_t hdr_hop_us;
-    uint32_t pil_us;
 
     uint32_t tracked_seq;
     bool     pending;
@@ -40,7 +39,6 @@ static struct sim_cp_state g_cp = {
     .faulted     = false,
     .hdr_us      = SIM_CP_DEFAULT_HDR_US,
     .hdr_hop_us  = SIM_CP_DEFAULT_HDR_HOP_US,
-    .pil_us      = SIM_CP_DEFAULT_PIL_US,
 };
 
 static uint64_t us_to_bb_ceil(uint32_t us)
@@ -59,12 +57,13 @@ static bool header_decoded_hop(uint32_t m, uint32_t said_addr)
     if ((m != 2u && m != 4u) || said_addr == 0u) return false;
     const uint32_t base = (uint32_t)TG_S2DSP_CP_MRC_SHM_BASE;
     const uint32_t end  = base + 0x40000u;
-    const uint32_t row_bytes = m * FPVOS_BURST_TONES * (uint32_t)sizeof(fpvos_cp_ci16);
+    const uint32_t row_bytes = (uint32_t)FPVOS_BURST_ROW(m) * (uint32_t)sizeof(fpvos_cp_ci16);
     if (said_addr < base || said_addr > end || (end - said_addr) < 3u * row_bytes) {
         return false;
     }
     const volatile uint32_t *said1 =
-        (const volatile uint32_t *)s2_sim_phys_ptr(said_addr + row_bytes);
+        (const volatile uint32_t *)s2_sim_phys_ptr(said_addr + row_bytes +
+                                                  (uint32_t)FPVOS_BURST_ON(m) * (uint32_t)sizeof(fpvos_cp_ci16));
     if (!said1) return false;
     return fpvos_hop_command(5u * m, said1) == FPVOS_HOP_COMMAND;
 }
@@ -73,7 +72,6 @@ static uint32_t request_latency_us(uint32_t flags)
 {
     if (flags & FPVOS_CP_REQ_RESET)  return SIM_CP_RESET_US;
     if (flags & FPVOS_CP_REQ_HEADER) return g_cp.hdr_us;
-    if (flags & FPVOS_CP_REQ_PILOTS) return g_cp.pil_us;
     return 0u;
 }
 
@@ -81,14 +79,12 @@ int sim_cp_init(bool enabled)
 {
     uint32_t hdr_us     = g_cp.hdr_us;
     uint32_t hdr_hop_us = g_cp.hdr_hop_us;
-    uint32_t pil_us     = g_cp.pil_us;
 
     g_cp.initialized    = true;
     g_cp.enabled        = enabled;
     g_cp.faulted        = false;
     g_cp.hdr_us         = hdr_us;
     g_cp.hdr_hop_us     = hdr_hop_us;
-    g_cp.pil_us         = pil_us;
     g_cp.tracked_seq    = 0u;
     g_cp.pending        = false;
     g_cp.exec_staged    = false;
@@ -117,11 +113,10 @@ int sim_cp_init(bool enabled)
     return 0;
 }
 
-void sim_cp_set_latency(uint32_t hdr_us, uint32_t hdr_hop_us, uint32_t pil_us)
+void sim_cp_set_latency(uint32_t hdr_us, uint32_t hdr_hop_us)
 {
     g_cp.hdr_us     = hdr_us;
     g_cp.hdr_hop_us = hdr_hop_us;
-    g_cp.pil_us     = pil_us;
 }
 
 void sim_cp_step(uint64_t now_bb64)
