@@ -1401,7 +1401,10 @@ static int stream_impl(uint32_t cmd, uint32_t ant_select, uint32_t n_frames,
                 break;
             }
             if (pr == 0) continue;
-            while (inflight > 0 && (continuous || got_frames < n_frames) && !aborted) {
+            /* After each slot, what is to be sent comes first again: as long as there was more to take in, this went on for up to
+             * 12 ms, and replies missed their time (found by open-avatar). */
+            const uint32_t had_frames = got_frames;
+            while (inflight > 0 && (continuous || got_frames < n_frames) && !aborted && !(pull && got_frames != had_frames)) {
                 struct usbdevfs_urb *u = NULL;
                 if (urb_reap(fd, &u, 0) < 0) {
                     if (errno == EAGAIN || errno == EINTR) break;
