@@ -51,10 +51,18 @@ static uint32_t *slot(uint32_t addr)
     return &regs[n_regs++].val;
 }
 
+static unsigned in_stop, lane_resets, door2_early; /* Door 2 touched by rxdfe_stop() while the lanes can still bring samples */
+
 static int temps_alive; /* the AP converts: each read of a sensor's counter finds a new one */
 
 static uint32_t *mock32(uint32_t addr)
 {
+    if (in_stop && (addr == 0x500130f0u || addr == 0x500130f4u)) lane_resets++;
+    if (in_stop && (addr & 0xffffff00u) == 0x52110000u) {
+        int on = lane_resets < 2u; /* reset and released */
+        for (unsigned l = 0; l < 4u; l++) on |= *slot(0x520410a0u + 0x1000u * l) != 0u;
+        door2_early += (unsigned)on;
+    }
     if (temps_alive && addr >= 0x200001c4u && addr <= 0x200001ccu) (*slot(addr))++; /* FPVOS_L1C_TEMP_LOCAL + 4..0xc */
     /* TXDFE (0x52080000..0x5209ffff) and TXBRP_TOP (0x520b0000..0x520b0fff): receiver setup must not touch these. */
     if ((addr >= 0x52080000u && addr <= 0x5209ffffu) ||
@@ -1092,12 +1100,31 @@ static void test_rx_tx_window_mock(void)
     CHECK(tx_window_touched);
 }
 
+/* Door 2 stopped ahead of the lanes can keep its error through every start after that */
+static void test_lanes_stop_before_door2(void)
+{
+    static const uint32_t rates[] = { FPVOS_L1C_RATE_44M8, FPVOS_L1C_RATE_22M4 };
+    for (unsigned i = 0; i < 4u; i++) {
+        reset();
+        CHECK(rxdfe_start(i & 1u ? 0x0fu : 0x03u, rates[i >> 1], 0u, 0u, i & 1u) == FPVOS_L1C_OK);
+        CHECK(g_rx_door2_en == (i & 1u));
+        *slot(0x52110018u) = 0u;
+        lane_resets = door2_early = 0;
+        in_stop = 1;
+        rxdfe_stop();
+        in_stop = 0;
+        CHECK(lane_resets == 2u && door2_early == 0u);
+        CHECK(*slot(0x521100d0u) == 0u && *slot(0x521100d8u) == 1u && *slot(0x52110018u) == 0x0fu && g_rx_door2_en == 0u);
+    }
+}
+
 int main(void)
 {
     test_rx_tx_window_mock();
     test_cold_boot();
     test_spi_ports_and_registers();
     test_other_paths();
+    test_lanes_stop_before_door2();
 #ifdef S2_BOARD_N3
     test_amplifiers();
     test_bypass_trim();

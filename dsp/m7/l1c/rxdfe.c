@@ -798,21 +798,26 @@ static void rxdfe_stop(void)
     S2_REG32(MDM_SEQ0_CTRL + 0x14u) = 0u;
     S2_REG32(MDM_SEQ0_CTRL + 0x18u) = 0u;
     S2_REG32(MDM_SEQ0_CTRL + 0x1cu) = 0u;
-    S2_REG32(DUMP_DMA_BASE + 0x38u) = 1u;
-    rxdfe_door2_stop();
-    g_rx_door2_en = 0u;
+    /* The lanes first, Door 2 last: stopped while samples still come in, it can latch its error status (+0x1c = 0x08)
+     * across every re-arm after that (openofdm, fw/ant4w/hook/l1c/rxdfe.c). */
     for (unsigned lane = 0u; lane < RXDFE_NUM_LANES; lane++) {
         S2_REG32(rxdfe_lane_base(lane) + 0xa0u) = 0u;
         g_rx_submitted[lane] = 0u;
         g_rx_seq[lane] = 0u;
     }
+    S2_REG32(DUMP_DMA_BASE + 0x38u) = 1u;
     cm7_dsb();
     S2_REG32(MDM_RST_BASE + 0xf0u) = 0x1eu;
     S2_REG32(MDM_RST_BASE + 0x120u) = 3u;
     cm7_dsb();
     cm7_isb();
+    for (volatile uint32_t i = 0u; i < 256u; i++) cm7_nop();
     S2_REG32(MDM_RST_BASE + 0xf4u) = 0x1eu;
     S2_REG32(MDM_RST_BASE + 0x124u) = 3u;
     cm7_dsb();
     cm7_isb();
+    rxdfe_door2_stop();
+    S2_REG32(DOOR2_BASE + 0x18u) = 0x0fu; /* clears its status */
+    cm7_dsb();
+    g_rx_door2_en = 0u;
 }
