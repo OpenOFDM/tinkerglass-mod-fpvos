@@ -130,11 +130,27 @@ static void test_figures(void) {
     assert(fpvos_ui_osd_read(&s).rc_lq == 87);
 }
 
+static void test_power_dbm(void) {
+    fpvos_ui_air a = { .board = 4722, .power = 201, .dbm = 77 / 4.0f };
+    float d = fpvos_ui_air_dbm(&a);
+    assert(d > 12.99f && d < 13.01f);
+    a.dbm = 28.25f;
+    d = fpvos_ui_air_dbm(&a);
+    assert(d > 19.8f && d < 20.0f);
+    a.dbm = 32.0f;
+    assert(fpvos_ui_air_dbm(&a) == 22.0f);
+    a.board = 472;
+    a.power = 501;
+    a.dbm = 145 / 4.0f;
+    assert(fpvos_ui_air_dbm(&a) == 26.0f);
+}
+
 int main(void) {
     test_figures();
     test_info();
     test_fc();
     test_long_screen();
+    test_power_dbm();
     printf("fpvos_ui_air_test: ok\n");
     return 0;
 }
