@@ -710,12 +710,12 @@ static void test_rx_only_guard(void)
 
     const s2_mmio_stats_t *st = s2_mmio_stats();
     /* w3_cp_mrc_dsp_test links M7_OBJS_G3 (TG_S2DSP_TX_LIVE=1): G3 rfic_init_afe_clocks()
-     * (dsp/m7/l1c/rfic.c:324-380) cold-biases then immediately powers off AFE_TX2/3
-     * (4 DAC clock-gate writes + 2 * 32 AFE_TX writes = 68 tx_dac_hits), confirming the
+     * (dsp/m7/l1c/rfic.c:320-380) cold-biases then immediately powers off AFE_TX2/3
+     * (2 DAC clock-gate writes + 2 * 32 AFE_TX writes = 66 tx_dac_hits), confirming the
      * s2_mmio rx_only guard catches real AFE_TX touches while TXDFE/TXBRP stay untouched.
      * Zero tx_dac_hits requires M7_OBJS_N3RX (TG_S2DSP_TX_LIVE=0; Wave 4 w4_n3_rxonly_test). */
     CHECK(st->tx_forbidden_hits == 0u);
-    CHECK(st->tx_dac_hits == 68u);
+    CHECK(st->tx_dac_hits == 66u);
     CHECK(st->pmu_lock_violations == 0u);
     CHECK(st->cold_sw_violations == 0u);
 
@@ -723,7 +723,7 @@ static void test_rx_only_guard(void)
     CHECK(sim_sched_run_for_bb(5u * S2_CLK_BB_TICKS_SF) == 0);
     st = s2_mmio_stats();
     CHECK(st->tx_forbidden_hits == 0u);
-    CHECK(st->tx_dac_hits == 68u);
+    CHECK(st->tx_dac_hits == 66u);
 
     sim_usb_shutdown();
     sim_dsp_shutdown();
