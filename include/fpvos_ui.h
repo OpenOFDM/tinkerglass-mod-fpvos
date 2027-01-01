@@ -79,6 +79,8 @@ void fpvos_ui_picture(fpvos_ui *ui, const fpvos_lat_one *one, uint64_t shown_us,
 /* A picture as it came (Annex B), taken at time_us: for the camera stream recorder, and the camera IMU's message in it moves
  * the Dynamic HUD. 1: the recorder waits for a keyframe to begin with. */
 int fpvos_ui_au(fpvos_ui *ui, const uint8_t *annexb, size_t len, int keyframe, uint64_t time_us);
+/* The last strip of a stripped picture (Annex B): keeps Dynamic HUD alive and parses any trailing camera IMU SEI without feeding the whole-picture recorder. */
+void fpvos_ui_strip(fpvos_ui *ui, const uint8_t *annexb, size_t len);
 /* Before the video output is opened: Picture Size and the Stats screen's box, if this UI is going to be used */
 void fpvos_ui_video_prepare(const char *data_dir);
 /* 1: the menu has this tone (FPVOS_TONE_*) switched off */

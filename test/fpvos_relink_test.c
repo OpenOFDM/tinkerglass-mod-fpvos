@@ -251,6 +251,7 @@ static int join(int channel, int pair) {
 
 /* the fpvOS UI: off */
 int fpvos_ui_au(fpvos_ui *ui, const uint8_t *annexb, size_t len, int keyframe, uint64_t time_us) { (void)ui; (void)annexb; (void)len; (void)keyframe; (void)time_us; return 0; }
+void fpvos_ui_strip(fpvos_ui *ui, const uint8_t *annexb, size_t len) { (void)ui; (void)annexb; (void)len; }
 void fpvos_ui_video_prepare(const char *data_dir) { (void)data_dir; }
 fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) { (void)cfg; return NULL; }
 void fpvos_ui_stop(fpvos_ui *ui) { (void)ui; }
