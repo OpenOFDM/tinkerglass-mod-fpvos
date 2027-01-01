@@ -1194,6 +1194,50 @@ static uint32_t burst_taken(void);
 static uint32_t burst_ants_cur(void);
 static uint32_t burst_missed_cur(void);
 
+static uint32_t ant_lanes(void) { return g_burst_mhz ? burst_ants_cur() : (g_comb_on == 2u ? 4u : 2u); }
+static void ant_sel_in(struct fpvos_ant_sel_in *in, uint64_t now_us, uint32_t n_ant, const uint32_t pwr[4], int therm_throt, uint32_t missed_streak) {
+    in->now_us        = now_us;
+    in->linked        = (int)fpvos_loop_linked(&g_loop);
+    in->n_ant         = n_ant;
+    in->therm_throt   = therm_throt;
+    in->missed_streak = missed_streak;
+    in->hurt          = 0u;
+    for (uint32_t a = 0u; a < 4u; a++) {
+        in->lane_valid[a] = (a < n_ant && (g_rxg_tlm[a] & 0x80000000u) && !g_rxg[a].wait) ? 1u : 0u;
+        in->lane_atten[a] = (uint8_t)((g_rxg_tlm[a] >> 24) & 0x7fu);
+        in->lane_pwr[a]   = pwr[a];
+    }
+}
+#if !defined(S2_BOARD_N3)
+/* Another antenna on a lane: its gain, and the switch when the radio has time */
+static void ant_rx_change(const struct fpvos_ant_sel_out *out, uint8_t seen_b2) {
+    const uint32_t ln = out->rx_changed_lane;
+    if (!out->rx_change || ln < 2u || ln >= 4u) return;
+    if (g_rxg_fix == RXGAIN_AUTO && g_rxg_on) {
+        uint32_t nb = g_rxg_base[ln], nd = g_rxg[ln].down;
+        fpvos_ant_gain_swap(&g_ant_sel, ln, seen_b2, out->new_rx_b2, g_rxg_base[ln], g_rxg[ln].down, &nb, &nd);
+        g_rxg_base[ln] = nb;
+        g_rxg[ln].down = nd;
+        g_rxg[ln].wait = 1u;
+    }
+    g_ant_rx_b2   = out->new_rx_b2;
+    g_ant_rx_lane = (uint8_t)ln;
+    g_ant_rx_due  = 1u;
+}
+/* A probe does not wait for the tick to end. The tried antenna's levels since it was switched to are in g_tpc_pwr_peak (rxgain_lite_done()). */
+static void ant_probe_step(uint64_t now_us, uint32_t hurt) {
+    if (!g_ant_inited || !g_ant_sel.probing || g_ant_rx_due) return;
+    const uint8_t seen_b2 = g_ant_sel.rx_b2;
+    struct fpvos_ant_sel_in ain;
+    struct fpvos_ant_sel_out aout;
+    ant_sel_in(&ain, now_us, ant_lanes(), g_tpc_pwr_peak, 0, g_burst_mhz ? burst_missed_cur() : g_track.missed);
+    ain.hurt = hurt;
+    fpvos_ant_probe_step(&g_ant_sel, &ain, &aout);
+    if (!g_ant_sel.probing) g_tpc_pwr_peak[2u + g_ant_sel.probe_ch] = 0u; /* the next level of this lane is another antenna's, or of this one from now on */
+    ant_rx_change(&aout, seen_b2);
+}
+#endif
+
 static void reply_tpc(uint64_t now_us) {
     if (g_loop.ant_mode_new) {
         uint32_t cfg = g_loop.ant_mode_cfg;
@@ -1215,12 +1259,15 @@ static void reply_tpc(uint64_t now_us) {
         g_ant_inited = 1u;
         g_loop.tpc_ant = fpvos_ant_primary_tx(&g_ant_sel);
     }
+#if !defined(S2_BOARD_N3)
+    ant_probe_step(now_us, 0u);
+#endif
     const int need_tick = g_loop.tpc.enabled || g_ant_inited;
     if (!need_tick) return;
     if (g_tpc_tick_at && now_us - g_tpc_tick_at < FPVOS_TPC_TICK_US) return;
     g_tpc_tick_at = now_us;
 
-    const uint32_t n_ant = g_burst_mhz ? burst_ants_cur() : (g_comb_on == 2u ? 4u : 2u);
+    const uint32_t n_ant = ant_lanes();
     uint32_t pwr_snap[4];
     uint32_t levels = 0u;
     for (uint32_t a = 0u; a < 4u; a++) {
@@ -1246,32 +1293,10 @@ static void reply_tpc(uint64_t now_us) {
     if (g_ant_inited) {
         struct fpvos_ant_sel_in ain;
         struct fpvos_ant_sel_out aout;
-        ain.now_us        = now_us;
-        ain.linked        = (int)fpvos_loop_linked(&g_loop);
-        ain.n_ant         = n_ant;
-        ain.therm_throt   = therm_throt;
-        ain.missed_streak = missed_streak;
-        for (uint32_t a = 0u; a < 4u; a++) {
-            ain.lane_valid[a] = (a < n_ant && (g_rxg_tlm[a] & 0x80000000u) && !g_rxg[a].wait) ? 1u : 0u;
-            ain.lane_atten[a] = (uint8_t)((g_rxg_tlm[a] >> 24) & 0x7fu);
-            ain.lane_pwr[a]   = pwr_snap[a];
-        }
+        ant_sel_in(&ain, now_us, n_ant, pwr_snap, therm_throt, missed_streak);
         fpvos_ant_sel_tick(&g_ant_sel, &ain, &aout);
 #if !defined(S2_BOARD_N3)
-        if (aout.rx_change && aout.rx_changed_lane >= 2u && aout.rx_changed_lane < 4u) {
-            uint32_t ln = aout.rx_changed_lane;
-            if (g_rxg_fix == RXGAIN_AUTO && g_rxg_on) {
-                uint32_t nb = g_rxg_base[ln], nd = g_rxg[ln].down;
-                fpvos_ant_gain_swap(&g_ant_sel, ln, seen_b2, aout.new_rx_b2,
-                                    g_rxg_base[ln], g_rxg[ln].down, &nb, &nd);
-                g_rxg_base[ln] = nb;
-                g_rxg[ln].down = nd;
-                g_rxg[ln].wait = 1u;
-            }
-            g_ant_rx_b2   = aout.new_rx_b2;
-            g_ant_rx_lane = (uint8_t)ln;
-            g_ant_rx_due  = 1u;
-        }
+        ant_rx_change(&aout, seen_b2);
 #endif
         if (aout.tx_change && g_ant_tx_route_en) {
             g_loop.tpc_ant = fpvos_ant_primary_tx(&g_ant_sel);
@@ -2911,6 +2936,9 @@ static void burst_again(void) {
 static void burst_unread(uint32_t half) {
     const fpvos_wide_track *t = &g_b.t;
     if (!(g_bench & FPVOS_RXGAIN_NO_AGAIN)) fpvos_again_bad(&g_b.again, half, t->at, fpvos_wide_add(&t->s, t->at, (int32_t)t->period));
+#if !defined(S2_BOARD_N3)
+    ant_probe_step(1000u * (uint64_t)ap_now_ms(), 1u);
+#endif
 }
 
 /* The burst is done or given up: when the next one comes, when its reply is due. `looked`: 1: it was read; 0: its header was not the air unit's;

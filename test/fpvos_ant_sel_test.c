@@ -11,6 +11,7 @@
 #include "ar8030_tx.h"
 #include "fpvos_ant_sel.h"
 #include "fpvos_l1c_lite.h"
+#include "fpvos_rx_gain.h"
 
 /* Helper: synthesize (atten_step, rx_power) that yields a given calibrated RSSI in dBm. */
 static void make_rssi(int dbm, uint8_t *out_atten, uint32_t *out_pwr) {
@@ -65,6 +66,68 @@ static void test_phys_map_and_gain_memory(void) {
     /* Switch ANT2 (b2=3) -> ANT0 (b2=2) again: ANT0 recalls (18, 4)! */
     fpvos_ant_gain_swap(&s, 2u, 3u, 2u, 11u, 5u, &nb, &nd);
     assert(nb == 18u && nd == 4u);
+}
+
+/* The air unit comes from far to close by between two probes: the probed antenna must not be overdriven, and the one that comes back has its own gain */
+static void test_probe_after_an_approach(void) {
+    static const int far = -70, near = -36;
+    struct fpvos_ant_sel s;
+    struct fpvos_ant_sel_in in;
+    struct fpvos_ant_sel_out out;
+    fpvos_rx_gain g[4];
+    uint32_t peak[4] = { 0u, 0u, 0u, 0u }, over = 0u, probes = 0u, probed_near = 0u;
+    memset(g, 0, sizeof g);
+    for (uint32_t a = 0u; a < 4u; a++) g[a].down = 8u;
+    fpvos_ant_sel_init(&s, FPVOS_ANT_RX_AUTO, FPVOS_ANT_TX_FIXED, 3u, 1u, 3u);
+    for (uint32_t ms = 0u; ms < 40000u; ms++) {
+        /* 34 dB louder within 3 s, from 9 s on */
+        const int dbm = ms < 9000u ? far : ms < 12000u ? far + (near - far) * (int)(ms - 9000u) / 3000 : near;
+        for (uint32_t a = 0u; a < 4u; a++) {
+            const int probe = s.probing && a == 2u + s.probe_ch;
+            int db = 52 + dbm + 85 - 2 * (int)g[a].down; /* fpvos_ant_rssi_q4()'s */
+            uint32_t p = 158000u;
+            if (probe && db > 66) over++;
+            if (db > 68) db = 68;
+            for (; db > 52; db--) p = p / 4u * 5u;
+            for (; db < 52; db++) p = p / 5u * 4u;
+            if (g[a].wait) {
+                fpvos_rx_gain_written(&g[a]);
+                peak[a] = 0u;
+                continue;
+            }
+            if (p > peak[a]) peak[a] = p;
+            (void)fpvos_rx_gain_ms(&g[a], p);
+        }
+        if (ms % 200u != 199u) continue;
+        memset(&in, 0, sizeof in);
+        in.now_us = 1000000u + ms * 1000u;
+        in.linked = 1;
+        in.n_ant  = 4u;
+        for (uint32_t a = 0u; a < 4u; a++) {
+            in.lane_valid[a] = !g[a].wait;
+            in.lane_atten[a] = (uint8_t)g[a].down;
+            in.lane_pwr[a]   = peak[a];
+            peak[a] = 0u;
+        }
+        const uint8_t was = s.rx_b2;
+        fpvos_ant_sel_tick(&s, &in, &out);
+        if (!out.rx_change) continue;
+        const uint32_t lane = out.rx_changed_lane, before = g[lane].down;
+        uint32_t base = 0u, down = before;
+        const uint8_t kept = s.gain_down[fpvos_ant_phys(lane, out.new_rx_b2)];
+        fpvos_ant_gain_swap(&s, lane, was, out.new_rx_b2, 0u, before, &base, &down);
+        assert(base == 0u);
+        if (s.probing) {
+            assert(down >= before && down >= kept); /* the lower gain of the two */
+            probes++, probed_near += ms > 12000u;
+        } else {
+            assert(down == kept);
+        }
+        g[lane].down = down;
+        g[lane].wait = 1u;
+    }
+    printf("fpvos_ant_sel_test: %u probes, %u of them close by, %u ms overdriven\n", probes, probed_near, over);
+    assert(probes >= 6u && probed_near >= 3u && over == 0u);
 }
 
 static void test_6r_single_spdt_probe_and_mixed_state(void) {
@@ -207,7 +270,78 @@ static void test_better_standby_is_taken_at_once(void) {
         if (better && !(s.active_rx_b2 & 1u)) break;
     }
     assert(!(s.active_rx_b2 & 1u));
-    assert(t - better <= FPVOS_ANT_PROBE_FAR_US + 2u * FPVOS_ANT_PROBE_DWELL_US);
+    assert(t - better <= FPVOS_ANT_PROBE_FAR_US + 2u * FPVOS_ANT_PROBE_MOST_US);
+}
+
+/* Far away: how much of the time an antenna is away on a try, with the bridge's 50 ms step; that tries in vain become rarer; and that a real drop has one tried at once */
+static void test_probes_are_short_and_rare(void) {
+    struct fpvos_ant_sel s;
+    struct fpvos_ant_sel_in in;
+    struct fpvos_ant_sel_out out;
+    fpvos_ant_sel_init(&s, FPVOS_ANT_RX_AUTO, FPVOS_ANT_TX_AUTO, 3u, 1u, 3u);
+    int ant_dbm[6] = { -79, -79, -76, -76, -76, -76 }; /* (make_rssi() ends at -85) */
+    uint64_t t = 1000000u, away = 0u, begun = 0u, longest = 0u;
+    const uint64_t second = 1000000u;
+    int back = 0;
+    for (; t < 41u * second; t += 50000u) {
+        const int was = s.probing;
+        fill_in(&in, t, s.rx_b2, ant_dbm, 0, 0u);
+        if ((t / 50000u) % 4u) fpvos_ant_probe_step(&s, &in, &out);
+        else fpvos_ant_sel_tick(&s, &in, &out);
+        if (!was && s.probing) begun = t;
+        if (was && !s.probing) {
+            assert(out.rx_change && out.new_rx_b2 == 3u && s.rx_b2 == 3u && !out.tx_change);
+            if (t - begun > longest) longest = t - begun;
+            away += t - begun, back++;
+        }
+    }
+    printf("fpvos_ant_sel_test: weak, 40 s: %u tries, one at most %u ms, %u.%u %% of the time\n", s.probes, (unsigned)(longest / 1000u), (unsigned)(away / 400000u), (unsigned)(away / 40000u % 10u));
+    assert(back >= 12 && longest == 50000u && away <= 40u * second / 20u);
+    assert(s.rssi_q4[0] == -79 * 16 && s.active_rx_b2 == 3u);
+    /* The antenna in use loses 9 dB, right after a try: the other one is in use soon, not after 4.8 s */
+    while (!s.vain[0] || t - s.last_probe_us[0] > 300000u || s.probing) {
+        fill_in(&in, t, s.rx_b2, ant_dbm, 0, 0u);
+        if ((t / 50000u) % 4u) fpvos_ant_probe_step(&s, &in, &out);
+        else fpvos_ant_sel_tick(&s, &in, &out);
+        t += 50000u;
+    }
+    const uint64_t drop = t;
+    ant_dbm[2] = -85;
+    for (; s.active_rx_b2 & 1u; t += 50000u) {
+        fill_in(&in, t, s.rx_b2, ant_dbm, 0, 0u);
+        if ((t / 50000u) % 4u) fpvos_ant_probe_step(&s, &in, &out);
+        else fpvos_ant_sel_tick(&s, &in, &out);
+        assert(t - drop < 1700000u);
+    }
+    printf("fpvos_ant_sel_test: 9 dB down, the other antenna in use after %u ms\n", (unsigned)((t - drop) / 1000u));
+    assert(s.vain[0] == 0u);
+    /* A burst fails during a try: it is over with the first level, and not before there is one */
+    for (int better = 0; better < 2; better++) {
+        int dbm[6] = { better ? -70 : -79, -79, -76, -76, -76, -76 };
+        fpvos_ant_sel_init(&s, FPVOS_ANT_RX_AUTO, FPVOS_ANT_TX_FIXED, 3u, 1u, 3u);
+        for (t = 1000000u; !s.probing; t += 200000u) fill_in(&in, t, s.rx_b2, dbm, 0, 0u), fpvos_ant_sel_tick(&s, &in, &out);
+        assert(s.probe_ch == 0u);
+        fill_in(&in, t = s.probe_start_us + 6000u, s.rx_b2, dbm, 0, 0u);
+        fpvos_ant_probe_step(&s, &in, &out);
+        assert(s.probing);
+        in.hurt = 1u, in.lane_valid[2] = 0u;
+        fpvos_ant_probe_step(&s, &in, &out);
+        assert(s.probing && !out.rx_change);
+        in.lane_valid[2] = 1u;
+        fpvos_ant_probe_step(&s, &in, &out);
+        assert(!s.probing && s.rx_b2 == (better ? 2u : 3u) && s.active_rx_b2 == s.rx_b2 && out.rx_change == !better);
+    }
+    /* Without a level it goes on until the tick */
+    fpvos_ant_sel_init(&s, FPVOS_ANT_RX_AUTO, FPVOS_ANT_TX_FIXED, 3u, 1u, 3u);
+    for (t = 1000000u; !s.probing; t += 200000u) fill_in(&in, t, s.rx_b2, ant_dbm, 0, 0u), fpvos_ant_sel_tick(&s, &in, &out);
+    t = s.probe_start_us + 50000u;
+    fill_in(&in, t, s.rx_b2, ant_dbm, 0, 0u);
+    in.lane_valid[2u + s.probe_ch] = 0u;
+    fpvos_ant_probe_step(&s, &in, &out);
+    assert(s.probing && !out.rx_change);
+    in.now_us = s.probe_start_us + 200000u;
+    fpvos_ant_sel_tick(&s, &in, &out);
+    assert(!s.probing && out.rx_change);
 }
 
 /* Both switched antennas weak: probes follow each other without a pause, and power control has to go on all the same, by the
@@ -246,7 +380,7 @@ static void test_power_control_runs_while_probing(void) {
         if (!settled) settled = tpc.cur_hdb;
         if (tpc.cur_hdb != settled) moved++;
     }
-    assert(probes > 100);
+    assert(probes >= 20);
     assert(settled >= FPVOS_TPC_MIN_HDB + 20 && settled < 60); /* up, and not at the end: a jump would show */
     assert(!moved);                            /* and steady: no jump with the probes */
 
@@ -319,10 +453,12 @@ static void test_rfc_select_tx_route_matrix(void) {
 
 int main(void) {
     test_phys_map_and_gain_memory();
+    test_probe_after_an_approach();
     test_6r_single_spdt_probe_and_mixed_state();
     test_hysteresis_and_shadow_1t_and_thermal();
     test_probe_abort_on_missed_bursts();
     test_better_standby_is_taken_at_once();
+    test_probes_are_short_and_rare();
     test_power_control_runs_while_probing();
     test_rfc_select_tx_route_matrix();
     printf("fpvos_ant_sel_test: ALL PASS\n");
