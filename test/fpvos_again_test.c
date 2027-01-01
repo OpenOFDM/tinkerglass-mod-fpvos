@@ -84,6 +84,12 @@ int main(void) {
         fpvos_again_bad(&a, 0u, n, n + 1u);
         assert(fpvos_again_due(&a, 0u, 3000, 1u) == (n < FPVOS_AGAIN_MOST));
     }
+    a.most = FPVOS_AGAIN_LESS; /* a lower rate is on its way: longer */
+    for (uint32_t n = 20u; n < 40u; n++) {
+        fpvos_again_bad(&a, 0u, n, n + 1u);
+        assert(fpvos_again_due(&a, 0u, 3000, 1u) == (n < 20u + FPVOS_AGAIN_LESS - FPVOS_AGAIN_MOST));
+    }
+    a.most = 0u;
     fpvos_again_good(&a);
     fpvos_again_bad(&a, 0u, 0u, 1u);
     assert(fpvos_again_due(&a, 0u, FPVOS_AGAIN_FROM, 1u));

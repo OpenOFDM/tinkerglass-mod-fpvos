@@ -245,6 +245,17 @@ static inline int fpvos_rate_fell(fpvos_rate *r, int from, uint64_t now_us) {
     return 1;
 }
 
+/* What comes at rate `came` is so far from right that the next lower one would not hold either (fpvos_loop_heard_wide()): on to the one below that, also if the
+ * next one has been asked for already. Each step takes 60 ms to come, 11 to 14 bursts. Returns nonzero if that is a new target. */
+static inline int fpvos_rate_gone(fpvos_rate *r, int came, uint64_t now_us) {
+    const int next = came > 0 ? fpvos_rate_lower(r, came) : 0, then = next > 0 ? fpvos_rate_lower(r, next) : 0;
+    if (!r->on || !r->automatic || r->target > came || r->target <= then) return 0;
+    fpvos_rate_block(r, r->target, now_us);
+    if (r->target != next) fpvos_rate_block(r, next, now_us);
+    fpvos_rate_go(r, then, now_us);
+    return 1;
+}
+
 /* The new blocks since the last call, in dn and db; notes at which rate they came */
 static inline void fpvos_rate_count(fpvos_rate *r, uint64_t now_us, const uint64_t blocks[FPVOS_RATE_STATS], const uint64_t bad[FPVOS_RATE_STATS],
                                     uint64_t dn[FPVOS_RATES], uint64_t db[FPVOS_RATES]) {

@@ -522,7 +522,7 @@ twice at 5 MHz, over both symbols, 4 times at 10 and 8 times at 20 and 40. `fpvo
   every 50 ms (`fpvos_loop_policy()`). From MCS 3 to 10 it is quicker than that, half burst by half burst (`fpvos_loop_half()`):
   the AP averages the correction passes of about 8 of them. At 3 a pair (2.5 at MCS 10), or
   after two or three failed half bursts in a row, it asks for the next lower rate in the next three replies and counts it in its telemetry. What still fails
-  at the rate it has just left does not count against the lower one. It
+  at the rate it has just left does not count against the lower one. On a wide link two half bursts in a row in which more than 3 of 4 checks per pair fail at MCS 8 or 10, near what noise gives, skip a rate (`fpvos_rate_gone()`): the next lower one would fail as well. It
   then leaves the higher one alone for 1 s, twice as long each time it fails again, up to 32; not so when the passes show plenty in reserve, because then it was a gap in the signal and not the rate. Unless it failed within 0.8 s of the step up: then it waits 1, 2, 4, at most 8 s whatever the passes say, because short disturbances break blocks at the higher rate and hardly show in the passes of the lower one. **On a wide link** it is more careful, because every lost half burst there is a broken picture: MCS 5 is left out both ways; three single failures, each within 1.5 s of the one before, count as well; two among 64 half bursts are still no reason, as single bursts get lost whole whatever the rate (not at MCS 10); the first wait is 4 s; a rate has to hold for 12 s before that is forgotten; and "plenty" is a quarter of the passes, not half. A half burst at a base rate never counts for the quick step, failed or not: the air unit is down already.
 - **Two phases:** a login (report state 1, slot 8), then connected replies (state 2, slot 0). An idle air unit ignores
   connected replies, and a state-1 reply on a live link makes it drop the link. So we log in only while it broadcasts that it
@@ -543,6 +543,8 @@ twice at 5 MHz, over both symbols, 4 times at 10 and 8 times at 20 and 40. `fpvo
   the reply to its own burst is spoilt, for a second half the reply to the next burst. The reply is spoilt 2,600 to 3,500 us after the burst's begin, just before its
   header goes out; at 40 MHz, where the reply follows the burst 1,311 us sooner, so much sooner too. Until 2026-12-25 it was not, and at 40 MHz nothing ever came again.
   A first half that cannot be read takes long to fail, so the bridge asks at the first pair of code words that is wrong (`burst_judge()`), not after the last.
+  A spoilt reply takes its requests with it, and those for a lower rate are most urgent just when bursts fail. So a spoilt reply gives its requests back (`fpvos_loop_unsaid()`), and the first reply that asks for a lower
+  rate is not spoilt once a second burst in a row has failed. Once it is out the bridge holds up to 16 bursts in a row instead of 8, for the lower rate to carry them.
   **Only the header counts.** Blanking the reply's data once its header was out (7 or more of its 12 symbols, flown 2026-12-29) brought back 0 of 11 first halves at 40 MHz,
   also where two replies in a row were treated so: a reply with a good header is a reply received, whatever its data is. That was taken out again.
   **So at 40 MHz the first half is looked at before its reply goes out** (`burst_early()`, `fpvos_early.h`). With four antennas the sample ring held 1.0 ms, less than a burst, so the
