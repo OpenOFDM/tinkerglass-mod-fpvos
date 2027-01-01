@@ -7,6 +7,7 @@
 #ifndef FPVOS_FALL_H
 #define FPVOS_FALL_H
 
+#include "fpvos_ant_sel.h"
 #include "fpvos_burst.h"
 #include "fpvos_ease.h"
 #include "fpvos_wide.h"
@@ -28,6 +29,7 @@
 typedef struct {
     uint8_t  mhz, mcs, half, failed, passes, over, missed; /* mcs: + 2, 0: not decoded; failed: pairs; over, missed: since the one before */
     uint8_t  gain[4];               /* steps down */
+    uint8_t  other;                 /* since the one before the bridge has ordered: 1 another antenna, for a try; 2 the one before again */
     uint32_t power[2];
     /* The DSP's: symbol 0 along its values (%), 1/16 samples behind the place, the carrier the symbols were turned back by, the antennas'
      * weights (%), and of each data symbol the pilots' sum: its size (8: as the channel says) and its angle (1/16 turn) */
@@ -38,7 +40,7 @@ typedef struct {
 typedef struct {
     fpvos_fall_half e[FPVOS_FALL_KEPT];
     uint32_t n, last_bad, end;      /* half bursts so far; 1 + the last one that failed; 1 + where the report ends, 0: none is due */
-    uint32_t over, missed;
+    uint32_t over, missed, ant;
     uint32_t rest, reports;         /* no report before n is there; so many so far */
 } fpvos_falls;
 
@@ -65,9 +67,9 @@ static inline void fpvos_fall_look(fpvos_fall_half *e, const uint32_t *slot, con
     }
 }
 
-/* A slot from a wide link, with its head, the gain words of the four antennas and how much of each was in the sum. Nonzero: there is a report, and nothing more is to be
+/* A slot from a wide link, with its head, the gain words of the four antennas, how much of each was in the sum, and fpvos_ant_sel_pack_status(). Nonzero: there is a report, and nothing more is to be
  * put in until fpvos_fall_done() */
-static inline int fpvos_fall_put(fpvos_falls *f, const uint32_t *slot, const uint32_t gain[4], const uint32_t comb[2]) {
+static inline int fpvos_fall_put(fpvos_falls *f, const uint32_t *slot, const uint32_t gain[4], const uint32_t comb[2], uint32_t ant) {
     static const uint8_t mcs[FPVOS_BURST_RATES + 1] = { 0, 8, 10, 5, 7, 2, 1, 12 };  /* MCS 6, 8, 3, 5, 0, -1, 10 */
     const uint32_t *h = slot + 16 + FPVOS_BURST_HEAD, rate = h[FPVOS_BURST_H_RATE], pairs = h[FPVOS_BURST_H_PAIRS];
     const uint32_t over = slot[14] & 0xffffffu, missed = slot[9] & 0xffffu;
@@ -86,7 +88,9 @@ static inline int fpvos_fall_put(fpvos_falls *f, const uint32_t *slot, const uin
         const uint32_t o = (over - f->over) & 0xffffffu;
         e->over = (uint8_t)(o < 9u ? o : 9u);
         e->missed = missed > f->missed;
+        e->other = (ant ^ f->ant) >> 24 ? 1u : (ant ^ f->ant) & 3u ? 2u : 0u; /* tries so far; the switches */
     }
+    f->ant = ant;
     f->over = over;
     f->missed = missed;
     for (int i = 0; i < 4; i++) e->gain[i] = (uint8_t)(gain[i] >> 24 & 0x7fu);
@@ -100,7 +104,7 @@ static inline int fpvos_fall_put(fpvos_falls *f, const uint32_t *slot, const uin
     return f->end && f->n >= f->end;
 }
 
-/* The report: each half burst's passes; "M8" where the rate is another, "x3" three pairs failed, "o" we were too slow, "-" no burst */
+/* The report: each half burst's passes; "~" another antenna is tried from about here on, "^" back to the one before; "M8" where the rate is another, "x3" three pairs failed, "o" we were too slow, "-" no burst */
 static inline void fpvos_fall_say(const fpvos_falls *f, char *to, size_t size) {
     const uint32_t from = f->n > FPVOS_FALL_KEPT ? f->n - FPVOS_FALL_KEPT : 0u;
     int mcs = -1;
@@ -109,7 +113,7 @@ static inline void fpvos_fall_say(const fpvos_falls *f, char *to, size_t size) {
     FALL_ADD("%u MHz:", f->e[from % FPVOS_FALL_KEPT].mhz);
     for (uint32_t i = from; i < f->n; i++) {
         const fpvos_fall_half *e = &f->e[i % FPVOS_FALL_KEPT];
-        FALL_ADD(" ");
+        FALL_ADD(e->other == 1u ? " ~" : e->other ? " ^" : " ");
         if (e->over) FALL_ADD("o");
         if (e->missed || !e->mcs) {
             FALL_ADD("-");

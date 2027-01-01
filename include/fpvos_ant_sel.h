@@ -61,9 +61,11 @@
 #define FPVOS_ANT_WARMUP_US         400000u   /* 400 ms after link-up before first probe */
 #define FPVOS_ANT_PROBE_INT_US      5000000u  /* 5.0 s between probes when healthy & standby close */
 #define FPVOS_ANT_PROBE_FAR_US      8000000u  /* 8.0 s when healthy & standby is > 8 dB weaker */
-#define FPVOS_ANT_PROBE_FAST_US     600000u   /* 0.6 s when undiscovered, weak, or fading */
+#define FPVOS_ANT_PROBE_FAST_US     600000u   /* 0.6 s when undiscovered, weak, or fading; twice that after each probe in vain, */
+#define FPVOS_ANT_PROBE_VAIN        3u        /* so many times (4.8 s), until the antenna in use has lost FPVOS_ANT_FADE_DROP_Q4 since */
 #define FPVOS_ANT_PROBE_COOLDOWN_US 2000000u  /* 2.0 s global gap between healthy probes on Ch0/Ch1 */
-#define FPVOS_ANT_PROBE_DWELL_US    200000u   /* 200 ms probe dwell (1 full measurement tick) */
+#define FPVOS_ANT_PROBE_DWELL_US    40000u    /* 40 ms probe dwell: 7 to 9 bursts, or two steps of the gain control. fpvos_ant_probe_step() ends it, */
+#define FPVOS_ANT_PROBE_MOST_US     200000u   /* and if there was no level by then, the tick at the latest */
 #define FPVOS_ANT_RX_DWELL_US       600000u   /* 600 ms minimum stay before switching RX again */
 #define FPVOS_ANT_TX_DWELL_US       600000u   /* 600 ms minimum stay before switching TX again */
 
@@ -101,6 +103,7 @@ struct fpvos_ant_sel_in {
     uint32_t lane_pwr[4];      /* peak I^2+Q^2 since last tick (0 = no valid burst) */
     int      therm_throt;      /* 1 if L1C PA thermal throttle is active */
     uint32_t missed_streak;    /* consecutive missed bursts */
+    uint32_t hurt;             /* a burst could not be read just now: a probe is over with the first level it gave */
 };
 
 struct fpvos_ant_sel_out {
@@ -131,6 +134,8 @@ struct fpvos_ant_sel {
     uint64_t last_probe_us[2];
     uint64_t last_rx_sw_us[2];
     uint64_t last_tx_sw_us;
+    uint8_t  vain[2];          /* probes one after the other that found a weaker antenna, for Lane 2 / 3, */
+    int32_t  vain_q4[2];       /* and the level of the antenna in use at the last of them */
 
     /* Per-physical-antenna (ANT0..5) calibrated RSSI (Q4 dBm) and gain memory */
     int32_t  rssi_q4[FPVOS_ANT_PHYS_COUNT];
@@ -166,6 +171,8 @@ static inline void fpvos_ant_sel_init(struct fpvos_ant_sel *s,
     s->last_probe_us[0]  = s->last_probe_us[1] = 0u;
     s->last_rx_sw_us[0] = s->last_rx_sw_us[1] = 0u;
     s->last_tx_sw_us  = 0u;
+    s->vain[0] = s->vain[1] = 0u;
+    s->vain_q4[0] = s->vain_q4[1] = 0;
     s->rssi_known     = 0u;
     s->lane_peak_q4[0] = s->lane_peak_q4[1] = 0;
     s->gain_known     = 0u;
@@ -181,7 +188,10 @@ static inline void fpvos_ant_sel_init(struct fpvos_ant_sel *s,
 
 /* Save outgoing physical antenna's gain (base, down) for `lane` at `old_b2`, and return
  * incoming physical antenna's gain (base, down) for `lane` at `new_b2` (seeding from
- * outgoing gain if incoming has never been seen so AGC never slams to max gain). */
+ * outgoing gain if incoming has never been seen so AGC never slams to max gain).
+ * A probe begins with the lower gain of the two: what the standby antenna had is up to 8 s old, and if the air unit has come
+ * close since, it overdrives the converter until the gain control has seen that, 18 ms for each 12 dB: 4 to 8 bursts lost
+ * whole (flight of 2026-12-31). Back from a probe the gain is 0.2 s old and taken as it is. */
 static inline void fpvos_ant_gain_swap(struct fpvos_ant_sel *s, uint32_t lane,
                                        uint8_t old_b2, uint8_t new_b2,
                                        uint32_t cur_base, uint32_t cur_down,
@@ -192,11 +202,12 @@ static inline void fpvos_ant_gain_swap(struct fpvos_ant_sel *s, uint32_t lane,
     s->gain_base[old_pa] = (uint8_t)cur_base;
     s->gain_down[old_pa] = (uint8_t)cur_down;
     s->gain_known |= (uint8_t)(1u << old_pa);
-    if (s->gain_known & (1u << new_pa)) {
+    const int old_and_high = s->probing && (uint32_t)s->gain_base[new_pa] + s->gain_down[new_pa] < cur_base + cur_down;
+    if ((s->gain_known & (1u << new_pa)) && !old_and_high) {
         if (out_base) *out_base = s->gain_base[new_pa];
         if (out_down) *out_down = s->gain_down[new_pa];
     } else {
-        /* First time visiting standby antenna: start from current lane's gain. */
+        /* First time visiting standby antenna, or a probe with less gain now: start from current lane's gain. */
         s->gain_base[new_pa] = (uint8_t)cur_base;
         s->gain_down[new_pa] = (uint8_t)cur_down;
         if (out_base) *out_base = cur_base;
@@ -246,6 +257,55 @@ static inline uint8_t fpvos_ant_pick_chain(const struct fpvos_ant_sel *s, uint32
     uint8_t alt = (cur == a_hi) ? a_lo : a_hi;
     if (s->rssi_q4[alt] >= s->rssi_q4[cur] + FPVOS_ANT_TX_HYST_Q4) return alt;
     return cur;
+}
+
+/* A probe is over if it has a level or lasts too long: the antenna is taken or the one before comes back */
+static inline void fpvos_ant_probe_end(struct fpvos_ant_sel *s, const struct fpvos_ant_sel_in *in, struct fpvos_ant_sel_out *out) {
+    const uint64_t now = in->now_us, lasted = now - s->probe_start_us;
+    const int abort_probe = in->missed_streak >= 3u;
+    if (!abort_probe && !(in->hurt && s->probe_got) && lasted < (s->probe_got ? FPVOS_ANT_PROBE_DWELL_US : FPVOS_ANT_PROBE_MOST_US)) return;
+    const uint32_t ch = s->probe_ch, cand_pa = fpvos_ant_phys(2u + ch, s->rx_b2), orig_pa = fpvos_ant_phys(2u + ch, s->active_rx_b2);
+    const int dwell_ok = s->last_rx_sw_us[ch] == 0u || now - s->last_rx_sw_us[ch] >= FPVOS_ANT_RX_DWELL_US;
+    if (!abort_probe && s->probe_got && dwell_ok && (s->rssi_known & (1u << orig_pa)) &&
+        s->rssi_q4[cand_pa] >= s->rssi_q4[orig_pa] + FPVOS_ANT_RX_HYST_Q4) {
+        s->active_rx_b2      = s->rx_b2;
+        s->rx_switches++;
+        s->last_rx_sw_us[ch] = now;
+        s->lane_peak_q4[ch]  = s->rssi_q4[cand_pa];
+        s->vain[ch]          = 0u;
+    } else {
+        s->rx_b2             = s->active_rx_b2;
+        out->rx_change       = 1;
+        out->new_rx_b2       = s->rx_b2;
+        out->rx_changed_lane = (uint8_t)(2u + ch);
+        if (!abort_probe && s->probe_got && s->rssi_q4[cand_pa] >= s->rssi_q4[orig_pa]) s->vain[ch] = 0u; /* better, not by enough yet: soon again */
+        else if (s->vain[ch] < FPVOS_ANT_PROBE_VAIN) s->vain[ch]++;
+        s->vain_q4[ch]       = s->rssi_q4[orig_pa];
+    }
+    s->probing           = 0u;
+    s->last_probe_any_us = now;
+    s->last_probe_us[ch] = now;
+    s->next_probe_ch     = (uint8_t)(ch ^ 1u);
+}
+
+/* Between the ticks, as often as you like: ends a probe as soon as it has lasted long enough. `in`: the levels since it began. An antenna that is away for a whole tick of
+ * 200 ms is missing in the sum all that time; far away that was half of all the time (flight of 2026-12-31: 53 probes in 21 s, 2 of them taken).
+ * With `hurt` it does not wait: where the signal only just does with four antennas, one probe lost 7 bursts in a row (simulated). */
+static inline void fpvos_ant_probe_step(struct fpvos_ant_sel *s, const struct fpvos_ant_sel_in *in, struct fpvos_ant_sel_out *out) {
+    out->rx_change       = out->tx_change = 0;
+    out->rx_changed_lane = 0u;
+    out->new_rx_b2       = s->rx_b2;
+    out->new_tx_cm       = s->tx_cm;
+    out->new_tx_b2       = s->tx_b2;
+    if (!s->probing || !in->linked) return; /* (the tick ends it) */
+    const uint32_t lane = 2u + s->probe_ch, pa = fpvos_ant_phys(lane, s->rx_b2);
+    if (in->now_us - s->probe_start_us < FPVOS_ANT_PROBE_DWELL_US && in->missed_streak < 3u && !in->hurt) return;
+    if (in->lane_valid[lane] && in->lane_pwr[lane]) {
+        s->rssi_q4[pa] = fpvos_ant_rssi_q4(in->lane_atten[lane], in->lane_pwr[lane]);
+        s->rssi_known |= (uint8_t)(1u << pa);
+        s->probe_got   = 1u;
+    }
+    fpvos_ant_probe_end(s, in, out);
 }
 
 /* Periodic 200 ms diversity evaluation tick (called alongside reply_tpc on AP). */
@@ -309,32 +369,7 @@ static inline void fpvos_ant_sel_tick(struct fpvos_ant_sel *s,
     /* 2. Autonomous 6R single-SPDT probing & independent Ch0/Ch1 RX selection (quad mode only). */
     if (FPVOS_ANT_SPDT && s->rx_mode == FPVOS_ANT_RX_AUTO && n_ant == 4u) {
         if (s->probing) {
-            int abort_probe = (in->missed_streak >= 3u);
-            if (abort_probe || (now - s->probe_start_us >= FPVOS_ANT_PROBE_DWELL_US)) {
-                uint32_t ch = s->probe_ch;
-                uint32_t cand_pa = fpvos_ant_phys(2u + ch, s->rx_b2);
-                uint32_t orig_pa = fpvos_ant_phys(2u + ch, s->active_rx_b2);
-                int dwell_ok = (s->last_rx_sw_us[ch] == 0u) ||
-                               (now - s->last_rx_sw_us[ch] >= FPVOS_ANT_RX_DWELL_US);
-                int keep = (!abort_probe && s->probe_got && dwell_ok &&
-                            (s->rssi_known & (1u << orig_pa)) &&
-                            (s->rssi_q4[cand_pa] >= s->rssi_q4[orig_pa] + FPVOS_ANT_RX_HYST_Q4));
-                if (keep) {
-                    s->active_rx_b2      = s->rx_b2;
-                    s->rx_switches++;
-                    s->last_rx_sw_us[ch] = now;
-                    s->lane_peak_q4[ch]  = s->rssi_q4[cand_pa];
-                } else {
-                    s->rx_b2             = s->active_rx_b2;
-                    out->rx_change       = 1;
-                    out->new_rx_b2       = s->rx_b2;
-                    out->rx_changed_lane = (uint8_t)(2u + ch);
-                }
-                s->probing           = 0u;
-                s->last_probe_any_us = now;
-                s->last_probe_us[ch] = now;
-                s->next_probe_ch     = (uint8_t)(ch ^ 1u);
-            }
+            fpvos_ant_probe_end(s, in, out);
         } else if (now - s->link_up_us >= FPVOS_ANT_WARMUP_US && in->missed_streak == 0u) {
             /* Check next_probe_ch first, then the other lane if it urgently needs a probe. */
             for (uint32_t k = 0u; k < 2u; k++) {
@@ -352,8 +387,9 @@ static inline void fpvos_ant_sel_tick(struct fpvos_ant_sel *s,
                 }
                 int far_weaker = !urgent && (s->rssi_known & (1u << act_pa)) && (s->rssi_known & (1u << stb_pa)) &&
                                  (s->rssi_q4[stb_pa] + FPVOS_ANT_FAR_GAP_Q4 < s->rssi_q4[act_pa]);
+                if (s->vain[ch] && (s->rssi_known & (1u << act_pa)) && s->rssi_q4[act_pa] + FPVOS_ANT_FADE_DROP_Q4 < s->vain_q4[ch]) s->vain[ch] = 0u;
                 uint64_t interval = urgent
-                                  ? (uint64_t)FPVOS_ANT_PROBE_FAST_US
+                                  ? (uint64_t)FPVOS_ANT_PROBE_FAST_US << (undiscovered ? 0u : s->vain[ch])
                                   : (far_weaker ? (uint64_t)FPVOS_ANT_PROBE_FAR_US
                                                 : (uint64_t)FPVOS_ANT_PROBE_INT_US);
                 int due = (s->last_probe_us[ch] == 0u)

@@ -1444,13 +1444,14 @@ static double wide_hz(const fpvos_wide_shape *s, int32_t step) { return step / 4
 
 /* USB thread */
 static void join_fall_slot(join_ctx *c, const uint8_t *slot) {
-    uint32_t gain[4], comb[2];
+    uint32_t gain[4], comb[2], ant;
     if (__atomic_load_n(&c->falls_due, __ATOMIC_ACQUIRE)) return; /* it is not in the log yet */
     memcpy(gain, slot + S2_FIQ_RXGAIN_OFF, 8u);
     memcpy(gain + 2, slot + S2_FIQ_RXGAIN2_OFF, 8u);
     memcpy(comb, slot + S2_FIQ_COMB_OFF, 4u);
     memcpy(comb + 1, slot + S2_FIQ_COMB2_OFF, 4u);
-    if (fpvos_fall_put(&c->falls_kept, (const uint32_t *)(const void *)slot, gain, comb)) __atomic_store_n(&c->falls_due, 1, __ATOMIC_RELEASE);
+    memcpy(&ant, slot + S2_FIQ_ANT_DIV_OFF, 4u);
+    if (fpvos_fall_put(&c->falls_kept, (const uint32_t *)(const void *)slot, gain, comb, ant)) __atomic_store_n(&c->falls_due, 1, __ATOMIC_RELEASE);
 }
 static void join_fall_report(join_ctx *c) {
     if (!__atomic_load_n(&c->falls_due, __ATOMIC_ACQUIRE)) return;

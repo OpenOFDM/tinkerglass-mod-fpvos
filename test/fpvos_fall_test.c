@@ -13,6 +13,7 @@ static uint32_t slot[FPVOS_BURST_SLOT / 4];
 static const uint32_t gain[4] = { 0x80000000u | 30u << 24, 0x80000000u | 31u << 24, 32u << 24, 33u << 24 };
 static const uint32_t comb[2] = { 16384u | 32768u << 16, 0u };
 static fpvos_falls f;
+static uint32_t ant = 0x07000200u; /* fpvos_ant_sel_pack_status(): 7 tries */
 
 static int half(uint32_t rate, uint32_t passes, uint32_t failed) {
     uint32_t *h = slot + 16 + FPVOS_BURST_HEAD;
@@ -23,7 +24,7 @@ static int half(uint32_t rate, uint32_t passes, uint32_t failed) {
     for (uint32_t p = 0u; p < 16u; p++) {
         h[FPVOS_BURST_H_FAILS + p] = (uint32_t)(p < passes) << 12 | (p < failed ? 0x10001u : 0u);
     }
-    return fpvos_fall_put(&f, slot, gain, comb);
+    return fpvos_fall_put(&f, slot, gain, comb, ant);
 }
 
 int main(void) {
@@ -43,14 +44,17 @@ int main(void) {
     for (int i = 0; i < 1000; i++) assert(!half(2u, 5u, i % 40 == 0));
     /* Two close together, one after an overrun, a burst that is not there, the rate falls: a report 24 later, with the 32 up to them */
     slot[14] = 6u;
-    assert(!half(2u, 9u, 3u) && !half(2u, 7u, 0u) && !half(2u, 16u, 16u));
+    ant = 0x08000202u; /* another antenna is tried, and it goes back to the one before */
+    assert(!half(2u, 9u, 3u) && !half(2u, 7u, 0u));
+    ant = 0x08000200u;
+    assert(!half(2u, 16u, 16u));
     slot[9] = 1u;
     assert(!half(0u, 0u, 0u));
     slot[9] = 0u;
     for (int i = 0; i < 22; i++) assert(!half(1u, 2u, 0u));
     assert(half(1u, 2u, 0u));
     fpvos_fall_say(&f, text, sizeof text);
-    assert(!strncmp(text, "40 MHz: M8:5 5 5 ", 17) && strstr(text, " 5 o9x3 7 16x16 - M6:2 2 2 ") && strstr(text, " | power, steps down: 0/0,30/31/32/33 "));
+    assert(!strncmp(text, "40 MHz: M8:5 5 5 ", 17) && strstr(text, " 5 ~o9x3 7 ^16x16 - M6:2 2 2 ") && strstr(text, " | power, steps down: 0/0,30/31/32/33 "));
     /* in detail: those that failed and two on either side, the second half with its own symbols; not the burst that is not there */
     const char *close = strstr(text, " | close:");
     assert(close && strstr(close, ";50/100/0/0;888888888888,0123456789ab") && strstr(close, ",-4000;50/100/0/0;884f88888888,cdef01234567"));
@@ -83,7 +87,7 @@ int main(void) {
     memset(&f, 0, sizeof f);
     slot[16 + FPVOS_BURST_HEAD + FPVOS_BURST_H_PAIRS] = 0xffffu;
     slot[16 + FPVOS_BURST_HEAD + FPVOS_BURST_H_RATE] = 2u;
-    assert(!fpvos_fall_put(&f, slot, gain, comb) && !f.e[0].mcs);
+    assert(!fpvos_fall_put(&f, slot, gain, comb, ant) && !f.e[0].mcs);
     puts("fpvos_fall_test: ok");
     return 0;
 }
