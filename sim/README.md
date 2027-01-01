@@ -99,7 +99,8 @@ wsl sh -c "S2SIM_CEVA_VERIFY=1 make -C /mnt/d/tinkerglass-mod-fpvos-s2sim/sim te
   to test stuck sensors or SPI bus failures.
 - **Capture replay**: feed complex `int16` sample streams (e.g., extracted from
   bench recordings) into `sim_chan_replay_iq()` (or `sim_chan_push_dl_samples()`
-  for synthesized air-unit bursts) and advance `sim_sched`.
+  for synthesized air-unit bursts) and advance `sim_sched`. For a link that the
+  bridge itself receives, set `cfo_hz = SIM_RX_LO_CFO_HZ` (`tests/w4_stream_test.c`).
 
 ## Spinning `sim/` Out Into Its Own Repository
 

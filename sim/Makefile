@@ -80,13 +80,19 @@ W4_TEST_BINS := $(BUILD)/tests/w4_e2e_link_test_g3 \
                 $(BUILD)/tests/w4_e2e_link_test_n3 \
                 $(BUILD)/tests/w4_hop_width_fade_test_g3 \
                 $(BUILD)/tests/w4_hop_width_fade_test_n3 \
-                $(BUILD)/tests/w4_n3_rxonly_test
+                $(BUILD)/tests/w4_n3_rxonly_test \
+                $(BUILD)/tests/w4_stream_test_g3 \
+                $(BUILD)/tests/w4_stream_test_n3
+
+# The bridge with what w4_stream_test.c needs inside it (tests/w4_stream_ap.c) in place of ap_fpvos_sim.o
+W4_STREAM_DEPS_G3 := $(filter-out %/ap_fpvos_sim.o,$(W4_DEPS_G3)) $(BUILD)/m7/g3/w4_stream_ap.o
+W4_STREAM_DEPS_N3 := $(filter-out %/ap_fpvos_sim.o,$(W4_DEPS_N3)) $(BUILD)/m7/n3/w4_stream_ap.o
 
 .PHONY: all hal m7-objs cores usb air test-w2 test-w3 test-w4 test clean \
         w3_boot_ipc_test w3_usb_loader_test w3_cp_mrc_dsp_test \
         w4_e2e_link_test_g3 w4_e2e_link_test_n3 \
         w4_hop_width_fade_test_g3 w4_hop_width_fade_test_n3 \
-        w4_n3_rxonly_test
+        w4_n3_rxonly_test w4_stream_test_g3 w4_stream_test_n3
 
 all: hal m7-objs
 
@@ -226,11 +232,29 @@ $(BUILD)/tests/w4_n3_rxonly_test: tests/w4_n3_rxonly_test.c $(W4_DEPS_N3RX)
 	@mkdir -p $(dir $@)
 	$(CC) $(W4_CFLAGS_N3RX) $(LDFLAGS) -o $@ tests/w4_n3_rxonly_test.c $(W4_DEPS_N3RX) $(W3_LDLIBS)
 
+$(BUILD)/m7/g3/w4_stream_ap.o: tests/w4_stream_ap.c tests/w4_stream_ap.h ../dsp/m7/ap_fpvos.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_G3) -c -o $@ $<
+
+$(BUILD)/m7/n3/w4_stream_ap.o: tests/w4_stream_ap.c tests/w4_stream_ap.h ../dsp/m7/ap_fpvos.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_N3) -c -o $@ $<
+
+$(BUILD)/tests/w4_stream_test_g3: tests/w4_stream_test.c tests/w4_stream_ap.h $(W4_STREAM_DEPS_G3)
+	@mkdir -p $(dir $@)
+	$(CC) $(W4_CFLAGS) $(LDFLAGS) -o $@ tests/w4_stream_test.c $(W4_STREAM_DEPS_G3) $(W3_LDLIBS)
+
+$(BUILD)/tests/w4_stream_test_n3: tests/w4_stream_test.c tests/w4_stream_ap.h $(W4_STREAM_DEPS_N3)
+	@mkdir -p $(dir $@)
+	$(CC) $(W4_CFLAGS_N3) $(LDFLAGS) -o $@ tests/w4_stream_test.c $(W4_STREAM_DEPS_N3) $(W3_LDLIBS)
+
 w4_e2e_link_test_g3: $(BUILD)/tests/w4_e2e_link_test_g3
 w4_e2e_link_test_n3: $(BUILD)/tests/w4_e2e_link_test_n3
 w4_hop_width_fade_test_g3: $(BUILD)/tests/w4_hop_width_fade_test_g3
 w4_hop_width_fade_test_n3: $(BUILD)/tests/w4_hop_width_fade_test_n3
 w4_n3_rxonly_test: $(BUILD)/tests/w4_n3_rxonly_test
+w4_stream_test_g3: $(BUILD)/tests/w4_stream_test_g3
+w4_stream_test_n3: $(BUILD)/tests/w4_stream_test_n3
 
 test-w4: hal m7-objs cores usb air $(SVC_OBJS) $(SVC_OBJS_N3) $(SVC_OBJS_N3RX) $(W4_TEST_BINS)
 	$(BUILD)/tests/w4_e2e_link_test_g3
@@ -238,6 +262,8 @@ test-w4: hal m7-objs cores usb air $(SVC_OBJS) $(SVC_OBJS_N3) $(SVC_OBJS_N3RX) $
 	$(BUILD)/tests/w4_hop_width_fade_test_g3
 	$(BUILD)/tests/w4_hop_width_fade_test_n3
 	$(BUILD)/tests/w4_n3_rxonly_test
+	$(BUILD)/tests/w4_stream_test_g3
+	$(BUILD)/tests/w4_stream_test_n3
 
 test: test-w2 test-w3 test-w4
 

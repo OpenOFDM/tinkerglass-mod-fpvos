@@ -47,6 +47,7 @@ sim/
     ├── w3_usb_loader_test.c        # [Wave 3] Real service/s2_loader.c over sim_usb (RDSHM/WRSHM/TUNE/DUPLEX/faults)
     ├── w3_cp_mrc_dsp_test.c        # [Wave 3] CP 4x4 MMSE-IRC + DSP op_bins/op_burst + Door2 + TX loopback PA-OFF gate
     ├── w4_e2e_link_test.c          # [Wave 4] Full closed-loop AP+CP+L1C+DSP+sim_usb+sim_air (5/10/20/40 MHz, G3 & N3)
+    ├── w4_stream_test.c            # [Wave 4] The bridge receives sim_air by itself, 20/40 MHz and changes (w4_stream_ap.c: how it begins)
     ├── w4_hop_width_fade_test.c    # [Wave 4] Dynamic width switch, CH hop, Rayleigh fade, +12 dB IRC interferer, thermal cutoff
     └── w4_n3_rxonly_test.c         # [Wave 4] N3 rx-only (tx_live=0) verifies zero TX/TXDFE/TXBRP/AFE_TX touches
 ```
@@ -766,6 +767,7 @@ All host builds/tests execute in **WSL2** (`gcc` AND `clang`, `-std=c11 -Wall -W
 | **3** | `w3_cp_mrc_dsp_test` | `gcc`, `clang`, ASan+UBSan | Real AP→CP `REQ_HEADER` (4-ant) + `REQ_PILOTS`, `cp_mrc` vs host reference, `DSP_OP_OTHER` switch 5↔wide, Door 2 4-ant `burst_clock()`, `TX_LOOPBACK` PA-OFF invariant (`RF_GPIO_BANK1 == 0`) | Bit-exact `W_BUF` / `out_signs` / `out_rate` match; `cold_sw_violations == 0`; `loopback_pa_off == true` |
 | **4** | `w4_e2e_link_test` (G3 & N3) | `gcc`, `clang`, ASan+UBSan | Full closed-loop link: AP+CP+L1C+DSP+`sim_usb`+`sim_air`+`sim_channel` across **5, 10, 20, 40 MHz**, MCS `-1, 0, 3, 5, 6, 8, 10`, pairing CH 15, UL replies scheduled & decoded | `0` missed bursts post-lock, `0` failed LDPC words at clean SNR, `tx_burst <= 2.0 ms`, `duty <= 50%`, `cold_sw_violations == 0`, identical trace hash across 2 runs with same `--seed` |
 | **4** | `w4_hop_width_fade_test` (G3 & N3) | `gcc`, `clang`, ASan+UBSan | Dynamic width step 5→10→20→40→5 MHz, CH hop (incl. `hop_rest()` at 40 MHz), 100 ns multipath @ 20 m/s, **+12 dB co-channel interferer** (CP-MRC vs 4x4 MMSE-IRC), PA `80/85 °C` thermal throttle/cutoff/recovery, forced 1 s air-unit silence → relink | Hop followed with `0` late bursts, MMSE-IRC recovers `0` failed words where pure MRC fails, `-6 dB` throttle @ `80 °C`, hard PA-off @ `85 °C`, auto-resume `< 80 °C`, clean shutdown `< 10 s` wall |
+| **4** | `w4_stream_test` (G3 & N3) | `gcc`, ASan+UBSan | The bridge's own receive loop: `s2_bridge_stream_duplex()` (`RING`, `DDC`, `QUAD`) while `ap_fpvos.c` finds, follows and decodes `sim_air`'s bursts; 20 and 40 MHz at MCS 6, 8, 10; 24 changes 20 <-> 40 MHz. Not in it: 5 and 10 MHz, the login, replies that reach the air unit, fading | No half burst wrong; none missing but the first and the last; hardly a pass of the error correction; no search after the one at the start |
 | **4** | `w4_n3_rxonly_test` | `gcc`, `clang`, ASan+UBSan | `zv300` with `FPVOS_SIM_RX_ONLY=1` (`TG_S2DSP_TX_LIVE=0`) runs boot + CH 15 tune + RX capture + rejects live TX `SCHED_CTL` | `tx_forbidden_hits == 0`, `tx_dac_hits == 0`, live TX schedule rejected with error status |
 
 ---
