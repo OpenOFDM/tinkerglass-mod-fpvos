@@ -24,8 +24,12 @@
 _Static_assert((uint32_t)TG_S2DSP_CP_MRC_MAGIC == FPVOS_CP_MRC_MAGIC, "cp_mrc_magic mismatch");
 _Static_assert((uint32_t)TG_S2DSP_CP_CTRL_GLOBAL == FPVOS_CP_CTRL_GLOBAL, "cp_ctrl_global mismatch");
 
+#ifdef FPVOS_HOST_SIM
+#define g_ctrl (*S2_PHYS_PTR(volatile struct fpvos_cp_ctrl, TG_S2DSP_CP_CTRL_GLOBAL))
+#else
 __attribute__((section(".cp_ctrl")))
 static volatile struct fpvos_cp_ctrl g_ctrl;
+#endif
 
 static struct fpvos_cp_mrc_state g_mrc;
 static int16_t g_pwr16[FPVOS_CP_MRC_MAX_TONES];
@@ -34,6 +38,12 @@ static int16_t g_pwr16[FPVOS_CP_MRC_MAX_TONES];
 __attribute__((noinline))
 static void cp_copy32(void *dst_p, const void *src_p, uint32_t nbytes)
 {
+#ifdef FPVOS_HOST_SIM
+    volatile uint32_t *d32 = (volatile uint32_t *)dst_p;
+    const volatile uint32_t *s32 = (const volatile uint32_t *)src_p;
+    uint32_t nwords = nbytes >> 2;
+    for (uint32_t i = 0u; i < nwords; i++) d32[i] = s32[i];
+#else
     uint32_t dst = (uint32_t)(uintptr_t)dst_p;
     uint32_t src = (uint32_t)(uintptr_t)src_p;
     uint32_t bulk = nbytes & ~31u;
@@ -54,11 +64,12 @@ static void cp_copy32(void *dst_p, const void *src_p, uint32_t nbytes)
     uint32_t *d32 = (uint32_t *)(uintptr_t)dst;
     const uint32_t *s32 = (const uint32_t *)(uintptr_t)src;
     while (rem--) *d32++ = *s32++;
+#endif
 }
 
 static void pack_power_dup(uint32_t base, const int16_t *pwr16, uint32_t tones)
 {
-    uint32_t *dst = (uint32_t *)(uintptr_t)(base + FPVOS_CP_W_POWER_OFF);
+    uint32_t *dst = S2_PHYS_PTR(uint32_t, base + FPVOS_CP_W_POWER_OFF);
     uint32_t k = 0u;
     for (; k + 7u < tones; k += 8u) {
         uint32_t w0 = (uint32_t)(uint16_t)pwr16[k + 0u]; w0 |= w0 << 16;
@@ -82,16 +93,26 @@ static void publish_wbuf(uint32_t w_base, uint32_t ants, uint32_t tones)
 {
     const uint32_t row_bytes = tones * (uint32_t)sizeof(fpvos_cp_ci16);
     for (uint32_t a = 0u; a < ants; a++) {
-        cp_copy32((void *)(uintptr_t)(w_base + a * FPVOS_CP_W_ANT_STRIDE), g_mrc.w_local[a], row_bytes);
+        cp_copy32(S2_PHYS_PTR(void, w_base + a * FPVOS_CP_W_ANT_STRIDE), g_mrc.w_local[a], row_bytes);
     }
     for (uint32_t a = ants; a < FPVOS_CP_MRC_MAX_ANTS; a++) {
-        uint32_t *dst = (uint32_t *)(uintptr_t)(w_base + a * FPVOS_CP_W_ANT_STRIDE);
+        uint32_t *dst = S2_PHYS_PTR(uint32_t, w_base + a * FPVOS_CP_W_ANT_STRIDE);
         for (uint32_t k = 0u; k < tones; k++) dst[k] = 0u;
     }
     pack_power_dup(w_base, g_pwr16, tones);
     cm7_dsb();
 }
 
+#ifdef FPVOS_HOST_SIM
+void s2_cp_hardfault(void)
+{
+    g_ctrl.fault_cfsr = S2_REG32(CM7_SCB_CFSR);
+    g_ctrl.fault_hfsr = S2_REG32(CM7_SCB_HFSR);
+    g_ctrl.ready      = 0u;
+    cm7_dsb();
+    s2_sim_report_fault(S2_CORE_CP);
+}
+#else
 __attribute__((noreturn))
 void HardFault_Handler(void)
 {
@@ -103,6 +124,7 @@ void HardFault_Handler(void)
         cm7_nop();
     }
 }
+#endif
 
 static int shm_range_ok(uint32_t addr, uint32_t len)
 {
@@ -114,7 +136,7 @@ static int shm_range_ok(uint32_t addr, uint32_t len)
 static void cp_load_sym0_from_dmem(struct fpvos_cp_mrc_state *st)
 {
     const volatile uint32_t *dmem_sym0 =
-        (const volatile uint32_t *)(uintptr_t)((uint32_t)TG_S2DSP_DSP_DMEM_AXI + FPVOS_BURST_AT_SYM0);
+        S2_PHYS_PTR(const volatile uint32_t, (uint32_t)TG_S2DSP_DSP_DMEM_AXI + FPVOS_BURST_AT_SYM0);
     const uint32_t tones = st->tones;
     for (uint32_t w = 0u; w < 2u; w++) {
         for (uint32_t i = 0u; i < tones; i++) {
@@ -158,10 +180,10 @@ static void hop_rest(uint32_t seq)
     const uint32_t row_bytes = g_mrc.tones * (uint32_t)sizeof(fpvos_cp_ci16);
     const fpvos_cp_ci16 *y1[4], *w[4];
     for (uint32_t a = 0u; a < 4u; a++) {
-        y1[a] = (const fpvos_cp_ci16 *)(uintptr_t)(g_hop_rest.y1 + a * row_bytes);
+        y1[a] = S2_PHYS_PTR(const fpvos_cp_ci16, g_hop_rest.y1 + a * row_bytes);
         w[a]  = g_mrc.w_local[a];
     }
-    fpvos_cp_said_hop(g_mrc.m, y1, w, g_hop_rest.lead1, (uint32_t *)(uintptr_t)g_hop_rest.said1, 0u, FPVOS_HOP_BITS);
+    fpvos_cp_said_hop(g_mrc.m, y1, w, g_hop_rest.lead1, S2_PHYS_PTR(uint32_t, g_hop_rest.said1), 0u, FPVOS_HOP_BITS);
     cm7_dsb();
     g_ctrl.said_seq = seq;
 }
@@ -223,7 +245,7 @@ static void handle_header(uint32_t flags)
     for (uint32_t s = 0u; s < 3u; s++) {
         for (uint32_t a = 0u; a < ants; a++) {
             uint32_t off = (s * ants + a) * row_bytes;
-            y_head[s][a] = (const fpvos_cp_ci16 *)(uintptr_t)(y_addr + off);
+            y_head[s][a] = S2_PHYS_PTR(const fpvos_cp_ci16, y_addr + off);
         }
         for (uint32_t a = ants; a < FPVOS_CP_MRC_MAX_ANTS; a++) {
             y_head[s][a] = y_head[s][0];
@@ -248,7 +270,7 @@ static void handle_header(uint32_t flags)
     fpvos_cp_ci16 *said_dst[3];
     for (uint32_t s = 0u; s < 3u; s++) {
         said_dst[s] = write_said
-                    ? (fpvos_cp_ci16 *)(uintptr_t)(said_addr + s * row_bytes)
+                    ? S2_PHYS_PTR(fpvos_cp_ci16, said_addr + s * row_bytes)
                     : g_mrc.scratch_said[s];
     }
 
@@ -318,7 +340,7 @@ static void handle_pilots(uint32_t flags)
     const fpvos_cp_ci16 *y_pil[FPVOS_CP_MRC_MAX_ANTS];
     const uint32_t pil_row = np * (uint32_t)sizeof(fpvos_cp_ci16);
     for (uint32_t a = 0u; a < ants; a++) {
-        cp_copy32(y_pil_local[a], (const void *)(uintptr_t)(p_addr + a * pil_row), pil_row);
+        cp_copy32(y_pil_local[a], S2_PHYS_PTR(const void, p_addr + a * pil_row), pil_row);
         y_pil[a] = y_pil_local[a];
     }
     for (uint32_t a = ants; a < FPVOS_CP_MRC_MAX_ANTS; a++) y_pil[a] = y_pil_local[0];
@@ -353,6 +375,51 @@ static void cp_clk_init_624(void)
     cm7_isb();
 }
 
+#ifdef FPVOS_HOST_SIM
+static uint32_t g_cp_sim_seen_seq;
+static uint32_t g_cp_sim_spin;
+
+void s2_cp_sim_init(void)
+{
+    s2_cp_mpu_init_fpvos((uint32_t)TG_S2DSP_CP_MRC_SHM_BASE);
+    cp_clk_init_624();
+    cm7_dwt_init();
+
+    volatile uint8_t *p = (volatile uint8_t *)&g_ctrl;
+    for (size_t i = 0u; i < sizeof(g_ctrl); i++) p[i] = 0u;
+    g_hop_rest.due = 0u;
+    g_cp_sim_seen_seq = 0u;
+    g_cp_sim_spin = 0u;
+
+    /* Pre-initialize 20/40 MHz tables so first burst has zero table-build latency. */
+    fpvos_cp_mrc_init_wide(&g_mrc, 4u, 0u);
+
+    g_ctrl.version = FPVOS_CP_MRC_VERSION;
+    g_ctrl.ready   = 1u;
+    cm7_dsb();
+    g_ctrl.magic   = FPVOS_CP_MRC_MAGIC;
+    cm7_dsb();
+}
+
+void s2_cp_sim_step(void)
+{
+    const uint32_t req = g_ctrl.req_seq;
+    if (req != g_cp_sim_seen_seq) {
+        const uint32_t flags = g_ctrl.req_flags;
+        if (flags & FPVOS_CP_REQ_RESET)       handle_reset();
+        else if (flags & FPVOS_CP_REQ_HEADER) handle_header(flags);
+        else if (flags & FPVOS_CP_REQ_PILOTS) handle_pilots(flags);
+        g_cp_sim_seen_seq = req;
+        cm7_dsb();
+        g_ctrl.ack_seq = g_cp_sim_seen_seq;
+        cm7_dsb();
+        hop_rest(g_cp_sim_seen_seq);
+    }
+    if ((++g_cp_sim_spin & 0x3fffu) == 0u) {
+        g_ctrl.heartbeat = g_ctrl.heartbeat + 1u;
+    }
+}
+#else
 int main(void)
 {
     s2_cp_mpu_init_fpvos((uint32_t)TG_S2DSP_CP_MRC_SHM_BASE);
@@ -391,3 +458,4 @@ int main(void)
         }
     }
 }
+#endif

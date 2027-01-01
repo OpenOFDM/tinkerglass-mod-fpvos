@@ -108,7 +108,11 @@ static int  rxdfe_measure_dc(uint32_t ant_mask, int32_t mean_i[4], int32_t mean_
 
 static void rfic_delay_us(uint32_t us)
 {
+#ifdef FPVOS_HOST_SIM
+    s2_sim_advance_us(us);
+#else
     for (volatile uint32_t i = 0u; i < us * 100u; i++) cm7_nop();
+#endif
 }
 
 /* The N3's image holds no transmit code until the contract's tx_live says so. */

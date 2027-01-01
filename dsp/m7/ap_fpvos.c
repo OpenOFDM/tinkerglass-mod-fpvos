@@ -40,7 +40,9 @@
 #include "../../include/fpvos_tx_sched.h"
 #include "../../include/fpvos_wide.h"
 
+#ifndef REG32
 #define REG32(addr) (*(volatile uint32_t *)(uintptr_t)(addr))
+#endif
 
 #define AP_CYC_PER_MS       416000u /* Standalone Sparrow2 AP Cortex-M7 clock (~416 MHz) */
 
@@ -74,7 +76,7 @@
 /* Sparrow2 SARADC (PA0/PA1 NTC thermistors + CHIP0..4 TSEN) -> L1C DTCM thermal mailbox */
 #define SYSREG_BASE         ((uint32_t)TG_S2DSP_SYSREG_BASE)
 #define SARADC_BASE         ((uint32_t)TG_S2DSP_SARADC_BASE)
-#define L1C_TEMP            ((volatile struct fpvos_l1c_temp *)(uintptr_t)FPVOS_L1C_TEMP_GLOBAL)
+#define L1C_TEMP            S2_PHYS_PTR(volatile struct fpvos_l1c_temp, FPVOS_L1C_TEMP_GLOBAL)
 #define SARADC_PCLK_HZ      104000000u
 #define SARADC_POLL_MS      50u
 #define SARADC_EOC_EXT      (1u << 24)  /* +0x50 bit 24: external scan conversion done */
@@ -243,7 +245,7 @@ static void ap_thermal_init(void) {
     g_thermal_ok = 0u;
     g_thermal_pa0_seq = g_thermal_pa1_seq = g_thermal_die_seq = 0u;
     /* Clear L1C thermal mailbox first so any SARADC init fault fails closed in L1C. */
-    volatile uint32_t *tw = (volatile uint32_t *)(uintptr_t)FPVOS_L1C_TEMP_GLOBAL;
+    volatile uint32_t *tw = S2_PHYS_PTR(volatile uint32_t, FPVOS_L1C_TEMP_GLOBAL);
     for (uint32_t i = 0u; i < sizeof(struct fpvos_l1c_temp) / 4u; i++) tw[i] = 0u;
     cm7_dsb();
 
@@ -263,6 +265,10 @@ static void ap_thermal_init(void) {
     uint32_t t0 = cm7_cycles();
     while ((REG32(SARADC_BASE + 0xd4u) & 0x10u) != 0u) {
         if ((uint32_t)(cm7_cycles() - t0) >= 50u * cpm) return;
+#ifdef FPVOS_HOST_SIM
+        if (s2_sim_should_stop()) return;
+        s2_sim_yield();
+#endif
     }
     REG32(SARADC_BASE + 0xd4u) = 0u;
 
@@ -289,6 +295,10 @@ static void ap_thermal_init(void) {
     t0 = cm7_cycles();
     while ((REG32(SARADC_BASE + 0x50u) & SARADC_EOC_EXT) == 0u) {
         if ((uint32_t)(cm7_cycles() - t0) >= 20u * cpm) return;
+#ifdef FPVOS_HOST_SIM
+        if (s2_sim_should_stop()) return;
+        s2_sim_yield();
+#endif
     }
     REG32(SARADC_BASE + 0x54u) = SARADC_EOC_EXT;
     REG32(SARADC_BASE + 0xdcu) |= 0x02u;
@@ -306,7 +316,12 @@ static void ap_thermal_init(void) {
     t0 = cm7_cycles();
     while ((uint32_t)(cm7_cycles() - t0) < 30u * cpm) {
         if ((REG32(SARADC_BASE + 0x50u) & want) == want) break;
+#ifdef FPVOS_HOST_SIM
+        if (s2_sim_should_stop()) return;
+        s2_sim_yield();
+#else
         cm7_nop();
+#endif
     }
     ap_thermal_publish();
     REG32(SARADC_BASE + 0xdcu) |= 0x05u;
@@ -328,7 +343,7 @@ static void ap_thermal_poll(void) {
 
 /* It takes a command when no reply of ours is on its way, so up to 2.6 ms later: who cannot wait looks for rsp_seq afterwards */
 static uint32_t l1c_lite_post(uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2) {
-    volatile struct fpvos_l1c_mbox *mb = (volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
+    volatile struct fpvos_l1c_mbox *mb = S2_PHYS_PTR(volatile struct fpvos_l1c_mbox, TG_S2DSP_L1C_DTCM_GLOBAL);
     uint32_t seq = mb->req_seq + 1u;
     if (seq == 0u) seq = 1u;
     mb->req_op      = op;
@@ -341,11 +356,15 @@ static uint32_t l1c_lite_post(uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2
     return seq;
 }
 static uint32_t l1c_lite_wait(uint32_t seq) {
-    volatile struct fpvos_l1c_mbox *mb = (volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
+    volatile struct fpvos_l1c_mbox *mb = S2_PHYS_PTR(volatile struct fpvos_l1c_mbox, TG_S2DSP_L1C_DTCM_GLOBAL);
     const uint32_t t0 = ap_now_ms();
     while (mb->rsp_seq != seq) {
         (void)s2_dwc3_poll(&g_usb);
         if ((uint32_t)(ap_now_ms() - t0) >= 500u) return 0xe00000feu;
+#ifdef FPVOS_HOST_SIM
+        if (s2_sim_should_stop()) return 0xe00000feu;
+        s2_sim_yield();
+#endif
     }
     cm7_dmb();
     return mb->rsp_status;
@@ -365,7 +384,12 @@ static void ap_calibrate_clock(void) {
     uint32_t bb0 = bb_now();
     uint32_t c0  = cm7_cycles();
     while (bb_since(bb0) < 122880u && (uint32_t)(cm7_cycles() - c0) < 1000000u) {
+#ifdef FPVOS_HOST_SIM
+        if (s2_sim_should_stop()) return;
+        s2_sim_yield();
+#else
         cm7_nop();
+#endif
     }
     uint32_t dc = (uint32_t)(cm7_cycles() - c0);
     if (bb_since(bb0) >= 122880u && dc >= 100000u && dc <= 1000000u) {
@@ -398,6 +422,10 @@ static void ap_delay_ms(uint32_t ms) {
         uint32_t c0  = cm7_cycles();
         while (bb_since(bb0) < 122880u && (uint32_t)(cm7_cycles() - c0) < fallback) {
             (void)s2_dwc3_poll(&g_usb);
+#ifdef FPVOS_HOST_SIM
+            if (s2_sim_should_stop()) return;
+            s2_sim_yield();
+#endif
         }
     }
     (void)ap_now_ms();
@@ -411,6 +439,10 @@ static int usb_tx_wait(uint32_t timeout_ms) {
             s2_dwc3_bulk_tx_abort(&g_usb);
             return -1;
         }
+#ifdef FPVOS_HOST_SIM
+        if (s2_sim_should_stop()) return -1;
+        s2_sim_yield();
+#endif
     }
     return g_usb.configured ? 0 : -1;
 }
@@ -432,7 +464,7 @@ static int usb_send_buf(const void *src, uint32_t len) {
         volatile uint8_t *dst = g_usb.dma->bulk_tx_buf;
         for (uint32_t i = 0u; i < chunk; i++) dst[i] = p[sent + i];
         cm7_dsb();
-        if (s2_dwc3_bulk_tx_start(&g_usb, (uint32_t)(uintptr_t)dst, chunk) != 0) return -1;
+        if (s2_dwc3_bulk_tx_start(&g_usb, S2_HOST_TO_PHYS(dst), chunk) != 0) return -1;
         if (usb_tx_wait(3000u) != 0) return -1;
         sent += chunk;
     }
@@ -443,8 +475,12 @@ static void send_rsp(uint32_t cmd, uint32_t status, const void *payload, uint32_
     struct fpvs_rsp hdr = { FPVS_MAGIC, cmd, status, len };
     if (usb_send_buf(&hdr, (uint32_t)sizeof(hdr)) != 0) return;
     if (len > 0u && payload) {
-        uint32_t addr = (uint32_t)(uintptr_t)payload;
+        uint32_t addr = S2_HOST_TO_PHYS(payload);
+#ifdef FPVOS_HOST_SIM
+        if (s2_sim_is_dma_addr(addr)) {
+#else
         if (addr >= 0x61000000u) {
+#endif
             (void)usb_send_axi(addr, len, 4000u);
         } else {
             (void)usb_send_buf(payload, len);
@@ -465,6 +501,10 @@ static int usb_recv_all(uint8_t *dst, uint32_t len) {
         while (!g_usb.ep1_out_done) {
             (void)s2_dwc3_poll(&g_usb);
             if (!g_usb.configured || (uint32_t)(ap_now_ms() - t0) >= 3000u) return -1;
+#ifdef FPVOS_HOST_SIM
+            if (s2_sim_should_stop()) return -1;
+            s2_sim_yield();
+#endif
         }
         g_usb.ep1_out_done = 0u;
         uint32_t n = g_usb.ep1_out_len;
@@ -490,14 +530,14 @@ static int is_valid_nf(uint32_t nf) {
 }
 
 /* ---- Another channel on a running link: the L1C goes there at a given time ---- */
-#define HOP ((volatile struct fpvos_l1c_hop *)(uintptr_t)FPVOS_L1C_HOP_GLOBAL)
+#define HOP S2_PHYS_PTR(volatile struct fpvos_l1c_hop, FPVOS_L1C_HOP_GLOBAL)
 #define HOP_AHEAD   43008u      /* 350 us before the reply: the last burst is over, and the reply does not go out. New in 1.4 ms, 1 ms before the next */
 static uint32_t         g_hop_on, g_hop_done, g_hop_was, g_hops; /* the order; the last one seen done; the channel before; how many */
 static fpvos_hop_told   g_hop_told;
 static fpvos_hop_search g_hop_look;
 
 static uint32_t hop_mhz(void) {
-    const volatile struct fpvos_l1c_mbox *mb = (const volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
+    const volatile struct fpvos_l1c_mbox *mb = S2_PHYS_PTR(const volatile struct fpvos_l1c_mbox, TG_S2DSP_L1C_DTCM_GLOBAL);
     return (mb->cur_nf & 0xffffu) + 3186u;
 }
 /* Where the link is: not where a lost one is being looked for */
@@ -548,13 +588,13 @@ static uint32_t tune_5g(uint32_t nf, uint32_t bw_arg, uint32_t *out_ms) {
         (void)ap_now_ms();
     }
     if (out_ms) *out_ms = (uint32_t)(ap_now_ms() - t0);
-    volatile struct fpvos_l1c_mbox *mb = (volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
+    volatile struct fpvos_l1c_mbox *mb = S2_PHYS_PTR(volatile struct fpvos_l1c_mbox, TG_S2DSP_L1C_DTCM_GLOBAL);
     return (st == FPVOS_L1C_OK) ? (mb->cur_nf & 0xffffu) : 0u;
 }
 
 static void fill_rx_stats(uint32_t out[11], uint32_t second_word) {
     const volatile struct fpvos_l1c_mbox *mb =
-        (const volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
+        S2_PHYS_PTR(const volatile struct fpvos_l1c_mbox, TG_S2DSP_L1C_DTCM_GLOBAL);
     out[0]  = mb->cur_nf;
     out[1]  = second_word;
     for (uint32_t i = 0u; i < 4u; i++) {
@@ -575,7 +615,7 @@ static uint32_t g_duplex_writes;
 static volatile uint32_t g_duplex_end;
 static uint32_t g_duplex_rejects;
 
-#define SCHED ((struct fpvos_sched *)(uintptr_t)FPVOS_SCHED_BASE)
+#define SCHED S2_PHYS_PTR(struct fpvos_sched, FPVOS_SCHED_BASE)
 
 static void sched_stop(void) {
     SCHED->enable = 0u;
@@ -648,7 +688,7 @@ static uint32_t sched_config(const uint32_t *p, uint32_t nwords) {
 #endif
 
     sched_stop();
-    volatile uint32_t *rcmd = (volatile uint32_t *)(uintptr_t)L1C_RFC_CMD_BASE;
+    volatile uint32_t *rcmd = S2_PHYS_PTR(volatile uint32_t, L1C_RFC_CMD_BASE);
     for (uint32_t w = 0u; w < 10u && rcmd[6] >= 2u; w++) ap_delay_ms(1u);
     rcmd[0] = 0u;
     if (rcmd[6] < 2u) rcmd[6] = 0u;
@@ -656,7 +696,7 @@ static uint32_t sched_config(const uint32_t *p, uint32_t nwords) {
     rcmd[3] = dcnt;
     for (uint32_t i = 0u; i < scnt; i++) rcmd[8u + i] = spi[i];
     for (uint32_t i = 0u; i < dcnt; i++) rcmd[72u + i] = desc[i];
-    volatile uint32_t *z = (volatile uint32_t *)(uintptr_t)FPVOS_SCHED_BASE;
+    volatile uint32_t *z = S2_PHYS_PTR(volatile uint32_t, FPVOS_SCHED_BASE);
     for (uint32_t i = 0u; i < FPVOS_SCHED_SIZE / 4u; i++) z[i] = 0u;
     sc->flags = flags;
     sc->period_q8 = period;
@@ -681,7 +721,7 @@ static void sched_anchor(uint32_t tx, uint32_t frac) {
 }
 
 static void sched_tlm(volatile uint32_t *out) {
-    const volatile uint32_t *t = (const volatile uint32_t *)(uintptr_t)(FPVOS_SCHED_BASE + FPVOS_SCHED_TLM_OFF);
+    const volatile uint32_t *t = S2_PHYS_PTR(const volatile uint32_t, FPVOS_SCHED_BASE + FPVOS_SCHED_TLM_OFF);
     for (uint32_t i = 0u; i < FPVOS_SCHED_TLM_WORDS; i++) out[i] = t[i];
     out[14] = SCHED->enable;
     out[15] = SCHED->slot[0].state | (SCHED->slot[1].state << 4) |
@@ -758,7 +798,7 @@ static fpvos_rx_gain g_rxg[4];
 
 static void txpwr_keep(void) {
     const volatile struct fpvos_l1c_mbox *mb =
-        (const volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
+        S2_PHYS_PTR(const volatile struct fpvos_l1c_mbox, TG_S2DSP_L1C_DTCM_GLOBAL);
     if (g_txpwr_seq) {
         if (mb->rsp_seq != g_txpwr_seq) return;
         g_txpwr_seq = 0u;
@@ -782,7 +822,7 @@ static void txpwr_keep(void) {
 
 /* The gains due; and once the L1C has set them (`bad`: not) */
 static uint32_t rxgain_lite_steps(uint32_t n_ant) {
-    volatile struct fpvos_l1c_mbox *mb = (volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
+    volatile struct fpvos_l1c_mbox *mb = S2_PHYS_PTR(volatile struct fpvos_l1c_mbox, TG_S2DSP_L1C_DTCM_GLOBAL);
     for (uint32_t a = 0u; a < n_ant; a++) {
         if (!g_rxg_on) {
             uint32_t idx = mb->gain_idx[a];
@@ -815,7 +855,7 @@ static uint32_t rxgain_lite_steps(uint32_t n_ant) {
     return packed;
 }
 static void rxgain_lite_done(uint32_t n_ant, uint32_t bad) {
-    volatile struct fpvos_l1c_mbox *mb = (volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
+    volatile struct fpvos_l1c_mbox *mb = S2_PHYS_PTR(volatile struct fpvos_l1c_mbox, TG_S2DSP_L1C_DTCM_GLOBAL);
     for (uint32_t a = 0u; a < n_ant; a++) {
         uint32_t k = mb->gain_idx[a], byte = mb->gain_byte[a];
         g_rxg_tlm[a] = 0x80000000u | ((k & 0x7fu) << 24) | ((g_rxg_err & 0xffu) << 16) | (k << 8) | byte;
@@ -1048,6 +1088,10 @@ static void dsp_wr(uint32_t addr, uint32_t val, uint32_t wait) {
         uint32_t t0 = bb_now(), c0 = cm7_cycles();
         while (bb_since(t0) < 500u && (uint32_t)(cm7_cycles() - c0) < 40000u) {
             (void)s2_dwc3_poll(&g_usb);
+#ifdef FPVOS_HOST_SIM
+            if (s2_sim_should_stop()) return;
+            s2_sim_yield();
+#endif
         }
     }
 }
@@ -1061,6 +1105,10 @@ static void dsp_clk_init(void) {
     while ((REG32(PMU_DSP_PLL_CTRL) & 0x80000000u) == 0u &&
            bb_since(t0) < 245760u && (uint32_t)(cm7_cycles() - c0) < 1200000u) {
         (void)s2_dwc3_poll(&g_usb);
+#ifdef FPVOS_HOST_SIM
+        if (s2_sim_should_stop()) return;
+        s2_sim_yield();
+#endif
     }
     dsp_wr(PMU_DSP_CLK_DIV, 0xf0001000u, 0u); /* stock /2 divider (1638 / 2 = 819 MHz) */
     dsp_wr(PMU_DSP_CLK_SEL, 0x00c00080u, 0u); /* select DSP_PLL */
@@ -1092,6 +1140,10 @@ static void dsp_boot(void) {
            bb_since(tk) < DSP_BOOT_TIMEOUT &&
            (uint32_t)(cm7_cycles() - c0) < 2500000u) {
         (void)s2_dwc3_poll(&g_usb);
+#ifdef FPVOS_HOST_SIM
+        if (s2_sim_should_stop()) break;
+        s2_sim_yield();
+#endif
     }
     cm7_dsb();
     g_dsp_boot_ticks = bb_since(tk);
@@ -1107,7 +1159,13 @@ static void dsp_other(uint32_t magic) {
     const uint32_t c0 = cm7_cycles();
     DSP_DMEM(DSP_MB + 4u) = DSP_OP_OTHER;
     cm7_dsb();
-    while (DSP_DMEM(DSP_MB) != magic && (uint32_t)(cm7_cycles() - c0) < 2500000u) (void)s2_dwc3_poll(&g_usb);
+    while (DSP_DMEM(DSP_MB) != magic && (uint32_t)(cm7_cycles() - c0) < 2500000u) {
+        (void)s2_dwc3_poll(&g_usb);
+#ifdef FPVOS_HOST_SIM
+        if (s2_sim_should_stop()) break;
+        s2_sim_yield();
+#endif
+    }
     const uint32_t took = (uint32_t)(cm7_cycles() - c0);
     if (took > g_dsp_other_cyc) g_dsp_other_cyc = took;
     if (DSP_DMEM(DSP_MB) != magic) g_dsp_state = DSP_FAILED;
@@ -1145,7 +1203,7 @@ static void reply_tpc(uint64_t now_us) {
         const uint8_t rx_mode = FPVOS_ANT_RX_FIXED, tx_b2 = 0u, rx_b2 = 0u; /* no antenna switches */
 #else
         const volatile struct fpvos_l1c_mbox *mb =
-            (const volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
+            S2_PHYS_PTR(const volatile struct fpvos_l1c_mbox, TG_S2DSP_L1C_DTCM_GLOBAL);
         uint8_t rx_mode = (uint8_t)(cfg & 1u);
         uint8_t tx_b2   = (uint8_t)((cfg >> 5) & 3u);
         uint8_t rx_b2   = (uint8_t)((mb->fem_lna_mask >> 16) & 3u);
@@ -1174,7 +1232,7 @@ static void reply_tpc(uint64_t now_us) {
 
     const uint32_t missed_streak = g_burst_mhz ? burst_missed_cur() : g_track.missed;
     const volatile struct fpvos_l1c_tx_tlm *tt =
-        (const volatile struct fpvos_l1c_tx_tlm *)(uintptr_t)FPVOS_L1C_TX_TLM_GLOBAL;
+        S2_PHYS_PTR(const volatile struct fpvos_l1c_tx_tlm, FPVOS_L1C_TX_TLM_GLOBAL);
     int32_t reg_cap = 0;
     int therm_throt = 0;
     if (tt->magic == FPVOS_L1C_TX_TLM_MAGIC) {
@@ -1292,7 +1350,7 @@ static uint32_t reply_begin(void) {
         if (state == FPVOS_SLOT_PLAYING) return 0u;
         if (state == FPVOS_SLOT_READY && sc->slot[k].seq == n) continue;
         sc->slot[k].state = FPVOS_SLOT_FREE;
-        fpvos_loop_next(&g_loop, (volatile uint32_t *)(uintptr_t)(sc->slot[k].addr + FPVOS_SLOT_MSG_AT));
+        fpvos_loop_next(&g_loop, S2_PHYS_PTR(volatile uint32_t, sc->slot[k].addr + FPVOS_SLOT_MSG_AT));
         g_make_seq = n;
         g_make_sym = 0u;
         g_make = 1u;
@@ -1339,9 +1397,13 @@ static uint32_t comb_block(uint32_t src) {
     while (DSP_DMEM(DSP_MB + 4u) != 0u) {
         (void)s2_dwc3_poll(&g_usb);
         if (bb_since(t0_bb) >= DSP_JOB_MAX_BB / 2u || (uint32_t)(cm7_cycles() - t0_cyc) >= DSP_JOB_MAX_CYC / 2u) return 0u;
+#ifdef FPVOS_HOST_SIM
+        if (s2_sim_should_stop()) return 0u;
+        s2_sim_yield();
+#endif
     }
     fpvos_comb_cov r[FPVOS_COMB_PARTS];
-    const volatile int32_t *raw = (const volatile int32_t *)(uintptr_t)((uint32_t)TG_S2DSP_DSP_DMEM_AXI + DSP_COV);
+    const volatile int32_t *raw = S2_PHYS_PTR(const volatile int32_t, (uint32_t)TG_S2DSP_DSP_DMEM_AXI + DSP_COV);
     int32_t w[FPVOS_COMB_PARTS][FPVOS_COMB_MAX][2], less[FPVOS_COMB_PARTS][2], from = 1, to = 0;
     uint32_t deaf = 0u;
     for (uint32_t k = 0u; k < FPVOS_COMB_PARTS; k++) {
@@ -1418,6 +1480,10 @@ static uint32_t dsp_done(uint32_t src, uint32_t dst0, uint32_t ddc, uint32_t len
     uint32_t dt_bb;
     do {
         (void)s2_dwc3_poll(&g_usb);
+#ifdef FPVOS_HOST_SIM
+        if (s2_sim_should_stop()) { g_dsp_late++; return 0u; }
+        s2_sim_yield();
+#endif
         dt_bb = bb_since(g_dsp_t0_bb);
     } while (DSP_DMEM(DSP_MB + 4u) != 0u && dt_bb < DSP_JOB_MAX_BB &&
              (uint32_t)(cm7_cycles() - g_dsp_t0_cyc) < DSP_JOB_MAX_CYC);
@@ -1440,6 +1506,12 @@ static uint32_t dsp_done(uint32_t src, uint32_t dst0, uint32_t ddc, uint32_t len
 
 __attribute__((noinline))
 static void ring_copy(uint32_t dst, uint32_t src, uint32_t n) {
+#ifdef FPVOS_HOST_SIM
+    volatile uint32_t *d = S2_PHYS_PTR(volatile uint32_t, dst);
+    const volatile uint32_t *s = S2_PHYS_PTR(const volatile uint32_t, src);
+    uint32_t words = n >> 2;
+    for (uint32_t i = 0u; i < words; i++) d[i] = s[i << 1];
+#else
     uint32_t end = dst + n;
     __asm__ volatile(
         "1:\n\t"
@@ -1457,10 +1529,17 @@ static void ring_copy(uint32_t dst, uint32_t src, uint32_t n) {
         : "r"(end)
         : "r2", "r3", "r4", "r5", "r6", "r8", "r9", "r12", "cc", "memory"
     );
+#endif
 }
 
 __attribute__((noinline))
 static void fast_copy32(uint32_t dst_addr, uint32_t src_addr, uint32_t nbytes_mult128) {
+#ifdef FPVOS_HOST_SIM
+    volatile uint32_t *d = S2_PHYS_PTR(volatile uint32_t, dst_addr);
+    const volatile uint32_t *s = S2_PHYS_PTR(const volatile uint32_t, src_addr);
+    uint32_t words = nbytes_mult128 >> 2;
+    for (uint32_t i = 0u; i < words; i++) d[i] = s[i];
+#else
     uint32_t end = src_addr + nbytes_mult128;
     __asm__ volatile(
         "1:\n\t"
@@ -1478,6 +1557,7 @@ static void fast_copy32(uint32_t dst_addr, uint32_t src_addr, uint32_t nbytes_mu
         : "r"(end)
         : "r2", "r3", "r4", "r5", "r6", "r8", "r9", "r12", "cc", "memory"
     );
+#endif
 }
 
 static void dsp_table(void) {
@@ -1507,7 +1587,7 @@ static int track_again(int32_t by) {
 /* Symbol 0 tells of a change of width in time for the reply: without one the air unit sends the burst again */
 static void track_head(void) {
     const int32_t *h = g_track.b.head;
-    const volatile uint32_t *said = (const volatile uint32_t *)(uintptr_t)((uint32_t)TG_S2DSP_DSP_DMEM_AXI + FPVOS_AT_SAID + FPVOS_ROW); /* header symbol 1 */
+    const volatile uint32_t *said = S2_PHYS_PTR(const volatile uint32_t, (uint32_t)TG_S2DSP_DSP_DMEM_AXI + FPVOS_AT_SAID + FPVOS_ROW); /* header symbol 1 */
     const int fits = FPVOS_SYM0_FITS(h[FPVOS_NUM_ALONG - FPVOS_NUM_HEAD], h[FPVOS_NUM_ALL - FPVOS_NUM_HEAD]);
     uint32_t hop_frac;
     const int hops = fits && g_seek_on && g_seek.state == FPVOS_SEEK_HAS && g_ul_known && !g_muted && g_carry != CARRY_REPLY &&
@@ -1549,15 +1629,15 @@ static void track_head(void) {
 
 static void track_block(uint32_t num) {
     if (g_bins_step.count == 0u) return;
-    fpvos_burst_add(&g_track.b, (const volatile uint32_t *)(uintptr_t)num, g_bins_step.k, g_bins_step.count, g_bins_step.place);
+    fpvos_burst_add(&g_track.b, S2_PHYS_PTR(const volatile uint32_t, num), g_bins_step.k, g_bins_step.count, g_bins_step.place);
     if (g_bins_step.k <= 2u && g_bins_step.k + g_bins_step.count > 2u && (g_track.b.got & 7u) == 7u) track_head();
-    fpvos_loop_heard(&g_loop, (const volatile uint32_t *)(uintptr_t)(num + FPVOS_WORDS_AT), g_bins_step.k, g_bins_step.count);
+    fpvos_loop_heard(&g_loop, S2_PHYS_PTR(const volatile uint32_t, num + FPVOS_WORDS_AT), g_bins_step.k, g_bins_step.count);
     if (g_bins_step.k + g_bins_step.count != FPVOS_BINS_SYMS) return;
     if (g_carry == CARRY_LAST) g_carry = CARRY_SEEN;
     fpvos_track_burst(&g_track, &g_bins);
     if (g_track.missed > 0u) fpvos_loop_missed(&g_loop);
     if (g_seek_on) {
-        const int right = fpvos_words_right((const volatile uint32_t *)(uintptr_t)(num + FPVOS_WORDS_AT));
+        const int right = fpvos_words_right(S2_PHYS_PTR(const volatile uint32_t, num + FPVOS_WORDS_AT));
         if (fpvos_seek_burst(&g_seek, g_rr_seq, &g_bins, &g_track, right) && SCHED->enable == FPVOS_SCHED_MAGIC) {
             if (!g_ul_known) {
                 const uint32_t cg = SCHED->cur_gen;
@@ -1592,7 +1672,7 @@ static void track_block(uint32_t num) {
 static void iq_ring_stop(uint32_t base);
 
 static uint32_t ring_fill_slot(uint32_t b0, uint32_t b1, uint32_t src, uint32_t ant, uint32_t end_bb28, uint32_t ddc) {
-    volatile uint32_t *h = (volatile uint32_t *)(uintptr_t)b0;
+    volatile uint32_t *h = S2_PHYS_PTR(volatile uint32_t, b0);
     uint32_t len = 0u;
     if (g_make) {
         const uint32_t t0 = bb_now();
@@ -1600,6 +1680,10 @@ static uint32_t ring_fill_slot(uint32_t b0, uint32_t b1, uint32_t src, uint32_t 
         while (DSP_DMEM(DSP_MB + 4u) != 0u && bb_since(t0) < DSP_JOB_MAX_BB / 9u &&
                (uint32_t)(cm7_cycles() - c0) < DSP_JOB_MAX_CYC / 9u) {
             (void)s2_dwc3_poll(&g_usb);
+#ifdef FPVOS_HOST_SIM
+            if (s2_sim_should_stop()) break;
+            s2_sim_yield();
+#endif
         }
     }
     if (ddc) {
@@ -1633,7 +1717,7 @@ static uint32_t ring_fill_slot(uint32_t b0, uint32_t b1, uint32_t src, uint32_t 
     h[6] = ant;
     h[7] = RING_BLOCK / 2u;
     const volatile struct fpvos_l1c_mbox *mb =
-        (const volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
+        S2_PHYS_PTR(const volatile struct fpvos_l1c_mbox, TG_S2DSP_L1C_DTCM_GLOBAL);
     if (!g_comb_on) {
         if (block_has_reply(0u, 122880u)) {
             g_lite_pwr[0] = g_lite_pwr[1] = 0u;
@@ -1641,7 +1725,7 @@ static uint32_t ring_fill_slot(uint32_t b0, uint32_t b1, uint32_t src, uint32_t 
             uint64_t s0 = 0u, s1 = 0u;
             uint32_t st = (RING_BLOCK / 32u) & ~7u;
             for (uint32_t k = 0u; k < 32u; k++) {
-                const volatile int16_t *p = (const volatile int16_t *)(uintptr_t)(src + k * st);
+                const volatile int16_t *p = S2_PHYS_PTR(const volatile int16_t, src + k * st);
                 s0 += fpvos_l1c_iq16_pwr_sample(p[0], p[1]);
                 s1 += fpvos_l1c_iq16_pwr_sample(p[2], p[3]);
             }
@@ -1666,13 +1750,13 @@ static uint32_t ring_fill_slot(uint32_t b0, uint32_t b1, uint32_t src, uint32_t 
             if (ddc == DSP_OP_SEEK) {
                 h[7] = 4u * FPVOS_SEEK_WORDS;
                 wire = WIRE_WORDS;
-                if (fpvos_seek_block(&g_seek, g_rr_seq, (const volatile uint32_t *)(uintptr_t)(b0 + 64u))) {
+                if (fpvos_seek_block(&g_seek, g_rr_seq, S2_PHYS_PTR(const volatile uint32_t, b0 + 64u))) {
                     fpvos_seek_try(&g_seek, g_rr_seq, &g_bins, &g_track);
                 }
             }
             if (ddc == DSP_OP_BINS) {
                 h[7] = g_bins_words ? FPVOS_WORDS_END : BINS_BYTES;
-                volatile uint32_t *w = (volatile uint32_t *)(uintptr_t)(b0 + 64u + h[7]);
+                volatile uint32_t *w = S2_PHYS_PTR(volatile uint32_t, b0 + 64u + h[7]);
                 w[0] = (uint32_t)g_bins_step.pos;
                 w[1] = g_bins_step.k | (g_bins_step.count << 8) | (g_bins_step.burst << 16);
                 w[2] = (uint32_t)g_track.table;
@@ -1715,7 +1799,7 @@ static uint32_t wide_parts(void) { return g_wide_four ? WIDE_PARTS4 : WIDE_PARTS
 
 static uint32_t wide_next(uint32_t base, uint32_t *end_bb28) {
     const volatile struct fpvos_l1c_mbox *mb =
-        (const volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
+        S2_PHYS_PTR(const volatile struct fpvos_l1c_mbox, TG_S2DSP_L1C_DTCM_GLOBAL);
     const uint32_t parts = wide_parts();
     if (g_wide_part == parts) {
         const uint32_t rate = g_wide == 2u ? FPVOS_L1C_RATE_44M8 : FPVOS_L1C_RATE_22M4;
@@ -1739,8 +1823,8 @@ static uint32_t wide_next(uint32_t base, uint32_t *end_bb28) {
         g_wide_at[1] = REG32(DOOR2_WR_CNT) - mb->door2_wr0;
         /* the rings lie DOOR2_LANE_STRIDE apart, with room for the link's long ones: one after the other, as the parts are sent */
         for (uint32_t a = 1u; a < 4u; a++) {
-            const volatile uint32_t *from = (const volatile uint32_t *)(uintptr_t)(IQ_RING_BASE + a * DOOR2_LANE_STRIDE);
-            volatile uint32_t *to = (volatile uint32_t *)(uintptr_t)(IQ_RING_BASE + a * 4u * DOOR2_RING_WORDS);
+            const volatile uint32_t *from = S2_PHYS_PTR(const volatile uint32_t, IQ_RING_BASE + a * DOOR2_LANE_STRIDE);
+            volatile uint32_t *to = S2_PHYS_PTR(volatile uint32_t, IQ_RING_BASE + a * 4u * DOOR2_RING_WORDS);
             for (uint32_t i = 0u; i < DOOR2_RING_WORDS; i++) to[i] = from[i];
         }
         g_wide_part = 0u;
@@ -1750,6 +1834,10 @@ static uint32_t wide_next(uint32_t base, uint32_t *end_bb28) {
         /* it goes on at its start, over the oldest samples: stop it at once */
         while ((REG32(base + 0x5cu) - IQ_RING_BASE) / (WIDE_RING / 4u) == 3u) {
             if ((uint32_t)(cm7_cycles() - c0) > 2u * DSP_JOB_MAX_CYC) return 0u;
+#ifdef FPVOS_HOST_SIM
+            if (s2_sim_should_stop()) return 0u;
+            s2_sim_yield();
+#endif
         }
         g_wide_bb = REG32(BB_TIMER_0);
         iq_ring_stop(base);
@@ -1765,7 +1853,7 @@ static uint32_t wide_next(uint32_t base, uint32_t *end_bb28) {
 }
 
 static uint32_t wide_fill(uint32_t b0, uint32_t b1, uint32_t src, uint32_t ant, uint32_t end_bb28) {
-    volatile uint32_t *h = (volatile uint32_t *)(uintptr_t)b0;
+    volatile uint32_t *h = S2_PHYS_PTR(volatile uint32_t, b0);
     const uint32_t n0 = FIQ_CHUNK_BYTES - 64u, len = g_wide_part + 1u < wide_parts() ? 61440u : g_wide_four ? 40960u : 51200u;
     for (uint32_t i = 0u; i < 16u; i++) h[i] = 0u;
     h[0] = h[2] = g_rr_seq;
@@ -1777,7 +1865,7 @@ static uint32_t wide_fill(uint32_t b0, uint32_t b1, uint32_t src, uint32_t ant, 
     h[9] = SCHED->next_tx;
     h[10] = g_wide == 2u ? 44800u : 22400u;
     const volatile struct fpvos_l1c_mbox *mb =
-        (const volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
+        S2_PHYS_PTR(const volatile struct fpvos_l1c_mbox, TG_S2DSP_L1C_DTCM_GLOBAL);
     h[11] = mb->lpf_check[0];
     h[12] = mb->lpf_check[1];
     h[13] = mb->gain_idx[0] | (uint32_t)mb->gain_idx[1] << 8 | (uint32_t)mb->gain_idx[2] << 16 | (uint32_t)mb->gain_idx[3] << 24;
@@ -1797,7 +1885,7 @@ static uint32_t wide_fill(uint32_t b0, uint32_t b1, uint32_t src, uint32_t ant, 
 }
 
 static void stream_tlm(uint32_t at) {
-    volatile uint32_t *tw = (volatile uint32_t *)(uintptr_t)at;
+    volatile uint32_t *tw = S2_PHYS_PTR(volatile uint32_t, at);
     sched_tlm(tw);
     tw[16] = FPVOS_RATE_REPORT(g_loop.rate.target, g_loop.rate.received, g_loop.rate.requests, g_loop.policy);
     tw[17] = !g_loop.width.steps ? 0u : FPVOS_WIDTH_REPORT(g_loop.width.at[g_loop.width.step], g_loop.width.at[g_loop.width.from],
@@ -1817,7 +1905,7 @@ static void stream_tlm(uint32_t at) {
     tw[30] = g_comb_tlm2;
     tw[31] = g_comb.excl | hop_link_mhz() << 8 | (g_hops & 0xffu) << 24;
     const volatile struct fpvos_l1c_tx_tlm *tt =
-        (const volatile struct fpvos_l1c_tx_tlm *)(uintptr_t)FPVOS_L1C_TX_TLM_GLOBAL;
+        S2_PHYS_PTR(const volatile struct fpvos_l1c_tx_tlm, FPVOS_L1C_TX_TLM_GLOBAL);
     if (tt->magic == FPVOS_L1C_TX_TLM_MAGIC) {
         tw[32] = tt->solved_word0;
         tw[33] = tt->solved_word1;
@@ -1889,7 +1977,7 @@ static uint32_t duplex_poll(uint32_t max_pkts) {
             if (ok == 2) break;
             if (g_dx_hold_inline) {
                 if (ok == 1) {
-                    copy_u32_vol((volatile uint32_t *)(uintptr_t)g_dx_hold_addr,
+                    copy_u32_vol(S2_PHYS_PTR(volatile uint32_t, g_dx_hold_addr),
                                  (const volatile uint32_t *)(uintptr_t)(g_usb.dma->bulk_rx_buf + 16u),
                                  g_dx_hold_len);
                     cm7_dsb();
@@ -1926,13 +2014,19 @@ static uint32_t duplex_poll(uint32_t max_pkts) {
             if (n > g_dx_left) n = g_dx_left;
             if (n > 0u) {
                 if (g_dx_sink == 0u) {
-                    copy_u32_vol((volatile uint32_t *)(uintptr_t)g_dx_addr,
+                    copy_u32_vol(S2_PHYS_PTR(volatile uint32_t, g_dx_addr),
                                  (const volatile uint32_t *)(uintptr_t)g_usb.dma->bulk_rx_buf, n);
                     cm7_dsb();
                     g_dx_addr += n;
                 } else if (g_dx_sink == 3u) {
+#ifdef FPVOS_HOST_SIM
+                    uint32_t off = (uint32_t)sizeof(g_loop.in) - g_dx_left;
+                    copy_u32_vol((volatile uint32_t *)(void *)((uint8_t *)(void *)g_loop.in + off),
+                                 (const volatile uint32_t *)(uintptr_t)g_usb.dma->bulk_rx_buf, n);
+#else
                     copy_u32_vol((volatile uint32_t *)(uintptr_t)g_dx_addr,
                                  (const volatile uint32_t *)(uintptr_t)g_usb.dma->bulk_rx_buf, n);
+#endif
                     g_dx_addr += n;
                     if (g_dx_left == n) (void)fpvos_loop_order(&g_loop, g_say);
                 } else if (g_dx_sink == 2u) {
@@ -1999,7 +2093,7 @@ static uint32_t duplex_poll(uint32_t max_pkts) {
                     break;
                 }
                 if (ok == 1) {
-                    copy_u32_vol((volatile uint32_t *)(uintptr_t)h.a0, inline_w, h.a1);
+                    copy_u32_vol(S2_PHYS_PTR(volatile uint32_t, h.a0), inline_w, h.a1);
                     cm7_dsb();
                     g_duplex_writes++;
                     moved = 1u;
@@ -2035,7 +2129,7 @@ static uint32_t duplex_poll(uint32_t max_pkts) {
                     moved = 1u;
                     (void)s2_dwc3_bulk_rx_arm(&g_usb, DUPLEX_RX_ARM);
                 } else {
-                    g_dx_addr = (uint32_t)(uintptr_t)g_loop.in;
+                    g_dx_addr = S2_HOST_TO_PHYS(g_loop.in);
                     g_dx_left = h.a1;
                     g_dx_sink = 3u;
                     (void)s2_dwc3_bulk_rx_arm(&g_usb, h.a1);
@@ -2101,6 +2195,10 @@ static int usb_tx_wait_duplex(uint32_t timeout_ms, uint32_t duplex) {
             s2_dwc3_bulk_tx_abort(&g_usb);
             return -1;
         }
+#ifdef FPVOS_HOST_SIM
+        if (s2_sim_should_stop()) return -1;
+        s2_sim_yield();
+#endif
     }
     return g_usb.configured ? 0 : -1;
 }
@@ -2125,7 +2223,7 @@ static void ring_begin(uint32_t ant) {
     if (g_rate_seq) (void)l1c_lite_wait(g_rate_seq); /* burst_off() has told it already */
     else (void)l1c_lite_rpc(FPVOS_L1C_CMD_SET_RATE, want_rate, want_mask | want_flags, 0u);
     g_rate_seq = 0u;
-    volatile struct fpvos_l1c_mbox *mb = (volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
+    volatile struct fpvos_l1c_mbox *mb = S2_PHYS_PTR(volatile struct fpvos_l1c_mbox, TG_S2DSP_L1C_DTCM_GLOBAL);
     g_d2_on = mb->door2_en ? 1u : 0u;
     g_d2_have_lin = 0u;
     if (g_d2_on) {
@@ -2214,7 +2312,7 @@ static struct {
     uint32_t cp_mrc, cp_seq, cp_pil_busy, cp_w_gen, cp_w_slot, hop_due, hop_seq, half_due; /* CP M7 per-subcarrier 4-ant MRC/IRC state */
 } g_b;
 
-#define CP_CTRL ((volatile struct fpvos_cp_ctrl *)(uintptr_t)TG_S2DSP_CP_CTRL_GLOBAL)
+#define CP_CTRL S2_PHYS_PTR(volatile struct fpvos_cp_ctrl, TG_S2DSP_CP_CTRL_GLOBAL)
 #define CP_MRC_TIMEOUT_BB 245760u /* 2.0 ms @ 122.88 MHz safety timeout for CP ack */
 
 static uint32_t cp_mrc_alive(void) {
@@ -2230,6 +2328,10 @@ static int cp_wait_ack(uint32_t seq, uint32_t max_bb) {
     while (CP_CTRL->ack_seq != seq) {
         (void)s2_dwc3_poll(&g_usb);
         if (bb_since(t0) > max_bb) return 0;
+#ifdef FPVOS_HOST_SIM
+        if (s2_sim_should_stop()) return 0;
+        s2_sim_yield();
+#endif
     }
     cm7_dmb();
     return 1;
@@ -2332,6 +2434,10 @@ static int cp_run_header(void) {
             ok = 0;
             break;
         }
+#ifdef FPVOS_HOST_SIM
+        if (s2_sim_should_stop()) { ok = 0; break; }
+        s2_sim_yield();
+#endif
     }
     cm7_dmb();
     burst_ahead_done();
@@ -2359,12 +2465,12 @@ static int cp_run_header(void) {
 }
 
 static const volatile uint32_t *burst_said_ptr(void) {
-    return g_b.cp_mrc ? (const volatile uint32_t *)(uintptr_t)TG_S2DSP_CP_MRC_SAID_BASE
+    return g_b.cp_mrc ? S2_PHYS_PTR(const volatile uint32_t, TG_S2DSP_CP_MRC_SAID_BASE)
                       : &BURST_DSP(FPVOS_BURST_AT_SAID);
 }
 
 static const volatile uint32_t *burst_yhead0_ptr(void) {
-    return g_b.cp_mrc ? (const volatile uint32_t *)(uintptr_t)TG_S2DSP_CP_MRC_YHEAD_BASE
+    return g_b.cp_mrc ? S2_PHYS_PTR(const volatile uint32_t, TG_S2DSP_CP_MRC_YHEAD_BASE)
                       : &BURST_DSP(FPVOS_BURST_PLANES);
 }
 
@@ -2433,7 +2539,13 @@ static void burst_ahead(void) {
 /* The header is read: the job that is still at work */
 static void burst_ahead_done(void) {
     if (g_b.job != BURST_AHEAD) return;
-    for (const uint32_t t0 = bb_now(); BURST_DSP(DSP_MB + 4u) != 0u && bb_since(t0) < BURST_JOB_MAX_BB;) (void)s2_dwc3_poll(&g_usb);
+    for (const uint32_t t0 = bb_now(); BURST_DSP(DSP_MB + 4u) != 0u && bb_since(t0) < BURST_JOB_MAX_BB;) {
+        (void)s2_dwc3_poll(&g_usb);
+#ifdef FPVOS_HOST_SIM
+        if (s2_sim_should_stop()) break;
+        s2_sim_yield();
+#endif
+    }
     if (BURST_DSP(DSP_MB + 4u) != 0u) return; /* the DSP is gone: burst_step() sees that */
     g_b.raw += g_b.count;
     g_b.job = BURST_NOTHING;
@@ -2444,11 +2556,21 @@ static void burst_ahead_done(void) {
 static int burst_clock(uint32_t base) {
     uint32_t first = 0u;
     int32_t least = 0, most = 0;
-    for (const uint32_t t0 = bb_now(); bb_since(t0) < BURST_FILLS_BB;) (void)s2_dwc3_poll(&g_usb);
+    for (const uint32_t t0 = bb_now(); bb_since(t0) < BURST_FILLS_BB;) {
+        (void)s2_dwc3_poll(&g_usb);
+#ifdef FPVOS_HOST_SIM
+        if (s2_sim_should_stop()) return -1;
+        s2_sim_yield();
+#endif
+    }
     const uint32_t looks = bb_now();
-    const volatile struct fpvos_l1c_mbox *mb = (const volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
+    const volatile struct fpvos_l1c_mbox *mb = S2_PHYS_PTR(const volatile struct fpvos_l1c_mbox, TG_S2DSP_L1C_DTCM_GLOBAL);
     const uint32_t four = g_b.ants == 4u, ring = g_b.ring, wr0 = mb->door2_wr0;
     for (uint32_t n = 0u; n < 64u || bb_since(looks) < BURST_LOOKS_BB; n++) {
+#ifdef FPVOS_HOST_SIM
+        if (s2_sim_should_stop()) return -1;
+        s2_sim_yield();
+#endif
         /* (four: the capture counts its samples since it began, 16 at a time, and writes from its rings' starts on) */
         const uint32_t c0 = four ? REG32(DOOR2_WR_CNT) - wr0 : REG32(base + 0x5cu), now = burst_now(), off = four ? c0 % ring : (c0 - IQ_RING_BASE) / 8u;
         if (off >= ring) return -1;
@@ -2558,11 +2680,21 @@ static void burst_off(uint32_t base, uint32_t ant) {
     g_make = 0u;
     /* It has to be done with its job to take the next. And if it must be reset after all: with its DMA under way it takes the bus with it,
      * and us (tried: 400 resets while it is idle do no harm) */
-    while (BURST_DSP(DSP_MB + 4u) != 0u && bb_since(g_b.job_bb) <= BURST_JOB_MAX_BB) (void)s2_dwc3_poll(&g_usb);
+    while (BURST_DSP(DSP_MB + 4u) != 0u && bb_since(g_b.job_bb) <= BURST_JOB_MAX_BB) {
+        (void)s2_dwc3_poll(&g_usb);
+#ifdef FPVOS_HOST_SIM
+        if (s2_sim_should_stop()) break;
+        s2_sim_yield();
+#endif
+    }
     /* What is left of the last burst goes out by the way: nobody asks for it afterwards */
     for (const uint32_t t0 = bb_now(); g_usb.configured && g_b.sent != g_b.made && bb_since(t0) < FPVOS_SCHED_TICKS_SF;) {
         if (!g_usb.ep1_in_busy && burst_send() != 0) break;
         (void)s2_dwc3_poll(&g_usb);
+#ifdef FPVOS_HOST_SIM
+        if (s2_sim_should_stop()) break;
+        s2_sim_yield();
+#endif
     }
     iq_ring_stop(base);
     if (g_comb_want != 2u && g_rr_fast) g_rate_seq = l1c_lite_post(FPVOS_L1C_CMD_SET_RATE, FPVOS_L1C_RATE_11M2, 0x03u, 0u); /* at the same time as: */
@@ -2613,7 +2745,7 @@ static void burst_lanes(void) {
     for (uint32_t a = 0u; a < FPVOS_BURST_ANTS_MOST; a++) BURST_DSP(FPVOS_BURST_AT_LANES + 4u * a) = 0u;
 }
 static uint32_t burst_captures(void) {
-    const volatile struct fpvos_l1c_mbox *mb = (const volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
+    const volatile struct fpvos_l1c_mbox *mb = S2_PHYS_PTR(const volatile struct fpvos_l1c_mbox, TG_S2DSP_L1C_DTCM_GLOBAL);
     if (g_b.ants == 4u && mb->door2_en && mb->door2_ring_words) g_b.ring = mb->door2_ring_words;
     return (g_b.ants == 4u) == (mb->door2_en != 0u);
 }
@@ -2788,7 +2920,7 @@ static void burst_again(void) {
     if (!due) return;
     fpvos_loop_spoilt(&g_loop);
     g_early.spoilt++;
-    volatile uint32_t *head = (volatile uint32_t *)(uintptr_t)(sc->slot[k].addr + FPVOS_SLOT_SYM_AT);
+    volatile uint32_t *head = S2_PHYS_PTR(volatile uint32_t, sc->slot[k].addr + FPVOS_SLOT_SYM_AT);
     for (uint32_t i = 0u; i < 2u * FPVOS_SLOT_SYM_SAMPLES; i++) head[i] = 0u;
     cm7_dsb();
 }
@@ -3009,18 +3141,18 @@ static void burst_measured(void) {
 static void burst_peek(uint32_t rate) {
     const uint32_t seq = g_rr_seq + 1u ? g_rr_seq + 1u : 1u; /* burst_tell()'s */
     if (!g_b.half && g_b.jumped && fpvos_jump_at(rate)) {
-        fpvos_jump_put((volatile uint32_t *)(uintptr_t)(BURST_OUT(g_b.made) + 64u), rate, seq, g_jump, BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_EASED),
+        fpvos_jump_put(S2_PHYS_PTR(volatile uint32_t, BURST_OUT(g_b.made) + 64u), rate, seq, g_jump, BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_EASED),
                        (const int32_t (*)[2])g_comb.w, g_b.cov.p, g_b.loud, g_b.turned);
     }
     if (g_b.cp_mrc || !g_b.half || g_b.keep != 2u || rate != FPVOS_PEEK_RATE || g_b.t.taken % FPVOS_PEEK_EVERY) return;
     if (burst_us_to(fpvos_wide_add(&g_b.t.s, g_b.t.at, (int32_t)g_b.t.period)) < 400) return;
-    fpvos_peek_put((volatile uint32_t *)(uintptr_t)(BURST_OUT(g_b.made) + 64u), seq, fpvos_peek_where(g_b.t.taken / FPVOS_PEEK_EVERY),
-                   (const volatile uint32_t *)(uintptr_t)TG_S2DSP_DSP_BURST_STASH_BASE, &BURST_DSP(FPVOS_BURST_AT_BEND), (const int32_t (*)[2])g_comb.w, g_b.cov.p, g_b.times, g_b.turned);
+    fpvos_peek_put(S2_PHYS_PTR(volatile uint32_t, BURST_OUT(g_b.made) + 64u), seq, fpvos_peek_where(g_b.t.taken / FPVOS_PEEK_EVERY),
+                   S2_PHYS_PTR(const volatile uint32_t, TG_S2DSP_DSP_BURST_STASH_BASE), &BURST_DSP(FPVOS_BURST_AT_BEND), (const int32_t (*)[2])g_comb.w, g_b.cov.p, g_b.times, g_b.turned);
 }
 /* A half burst, or that there is nothing: to the host */
 static void burst_tell(uint32_t whole) {
     const uint32_t b0 = BURST_OUT(g_b.made);
-    volatile uint32_t *h = (volatile uint32_t *)(uintptr_t)b0;
+    volatile uint32_t *h = S2_PHYS_PTR(volatile uint32_t, b0);
     if (!whole) h[16u + FPVOS_BURST_HEAD + FPVOS_BURST_H_RATE] = 0u;
     if (++g_rr_seq == 0u) g_rr_seq = 1u;
     h[0] = h[2] = g_rr_seq;
@@ -3048,7 +3180,7 @@ static void burst_tell(uint32_t whole) {
  * first pair, and tells whether it is wanted at all. */
 static void burst_ask(void) {
     uint8_t seq = 0u;
-    const uint32_t kind = fpvos_lost_number((const volatile uint16_t *)(uintptr_t)(BURST_OUT(g_b.made) + 64u + FPVOS_BURST_BITS),
+    const uint32_t kind = fpvos_lost_number(S2_PHYS_PTR(const volatile uint16_t, BURST_OUT(g_b.made) + 64u + FPVOS_BURST_BITS),
                                             FPVOS_BURST_VECS(BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_RATE)), &seq);
     g_b.asked = 1u;
     g_early.asked++;
@@ -3147,7 +3279,7 @@ static void burst_gain_gone(void) {
 /* Between bursts on the air, however far the DSP is with the last one: a signal too strong for the gain takes so many passes that it is
  * never done early, and the gain would stay as it is. The L1C sets it once our reply is out, 0.2 ms before the next burst. */
 static void burst_gain_set(void) {
-    const volatile struct fpvos_l1c_mbox *mb = (const volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
+    const volatile struct fpvos_l1c_mbox *mb = S2_PHYS_PTR(const volatile struct fpvos_l1c_mbox, TG_S2DSP_L1C_DTCM_GLOBAL);
     const fpvos_wide_track *t = &g_b.t;
     if (g_b.gain_seq) {
         if (mb->rsp_seq != g_b.gain_seq) return;
@@ -3393,7 +3525,7 @@ static uint32_t burst_step(void) {
             /* Its packet's number tells whether it is still wanted: one that has come whole is not asked for again */
             uint8_t seq = 0u;
             const uint32_t rate = BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_RATE);
-            uint32_t kind = !pairs ? 0u : fpvos_lost_number((const volatile uint16_t *)(uintptr_t)(BURST_OUT(g_b.made) + 64u + FPVOS_BURST_BITS),
+            uint32_t kind = !pairs ? 0u : fpvos_lost_number(S2_PHYS_PTR(const volatile uint16_t, BURST_OUT(g_b.made) + 64u + FPVOS_BURST_BITS),
                                                             FPVOS_BURST_VECS(rate), &seq);
             if (!g_b.half) g_hurt.bursts++;
             for (uint32_t i = 0u; i < 2u; i++) { /* bench: has one that was made unreadable come again? */
@@ -3405,7 +3537,7 @@ static uint32_t burst_step(void) {
                 g_hurt.left[i] = 0u;
             }
             if (!wrong && kind == 1u && (g_bench & (g_b.half ? FPVOS_RXGAIN_HURT1 : FPVOS_RXGAIN_HURT0)) && g_hurt.bursts % FPVOS_RXGAIN_HURT_EVERY == 0u) {
-                volatile uint32_t *o = (volatile uint32_t *)(uintptr_t)(BURST_OUT(g_b.made) + 64u);
+                volatile uint32_t *o = S2_PHYS_PTR(volatile uint32_t, BURST_OUT(g_b.made) + 64u);
                 o[FPVOS_BURST_HEAD + FPVOS_BURST_H_FAILS] = 1u;                    /* the host is not to use it */
                 for (uint32_t i = 0u; i < 16u; i++) o[FPVOS_BURST_BITS / 4u + i] = 0u; /* nor know what it was */
                 g_hurt.seq[g_b.half] = seq;
@@ -3575,7 +3707,7 @@ static void handle_fpvs_cmd(const struct fpvs_req *req) {
             send_rsp(CMD_READ_SHM, 0xe0000001u, NULL, 0u);
             break;
         }
-        const volatile uint32_t *src = (const volatile uint32_t *)(uintptr_t)addr;
+        const volatile uint32_t *src = S2_PHYS_PTR(const volatile uint32_t, addr);
         uint32_t *dst = (uint32_t *)(void *)g_scratch;
         for (uint32_t i = 0u; i < len / 4u; i++) dst[i] = src[i];
         send_rsp(CMD_READ_SHM, 0u, g_scratch, len);
@@ -3616,7 +3748,7 @@ static void handle_fpvs_cmd(const struct fpvs_req *req) {
             send_rsp(CMD_WRITE_SHM, 0xe000000au, NULL, 0u);
             break;
         }
-        volatile uint32_t *dst = (volatile uint32_t *)(uintptr_t)addr;
+        volatile uint32_t *dst = S2_PHYS_PTR(volatile uint32_t, addr);
         const uint32_t *src = (const uint32_t *)(const void *)g_scratch;
         for (uint32_t i = 0u; i < len / 4u; i++) dst[i] = src[i];
         cm7_dsb();
@@ -3654,7 +3786,7 @@ static void handle_fpvs_cmd(const struct fpvs_req *req) {
             send_rsp(CMD_TX_STAGE, 0xe000000au, NULL, 0u);
             break;
         }
-        volatile uint32_t *dst = (volatile uint32_t *)(uintptr_t)(TX_BUF_BASE + off);
+        volatile uint32_t *dst = S2_PHYS_PTR(volatile uint32_t, TX_BUF_BASE + off);
         const uint32_t *src = (const uint32_t *)(const void *)g_scratch;
         for (uint32_t i = 0u; i < len / 4u; i++) dst[i] = src[i];
         cm7_dsb();
@@ -3666,7 +3798,7 @@ static void handle_fpvs_cmd(const struct fpvs_req *req) {
     }
 
     case CMD_L1C_STAT: {
-        const volatile uint32_t *l1c = (const volatile uint32_t *)(uintptr_t)L1C_CTRL_BASE;
+        const volatile uint32_t *l1c = S2_PHYS_PTR(const volatile uint32_t, L1C_CTRL_BASE);
         uint32_t out[32];
         for (uint32_t i = 0u; i < 30u; i++) out[i] = l1c[4u + i];
         out[30] = g_stream_tx_ok;
@@ -3690,7 +3822,7 @@ static void handle_fpvs_cmd(const struct fpvs_req *req) {
             send_rsp(CMD_RFC_SPLICE, 0xe0000016u, NULL, 0u);
             break;
         }
-        volatile uint32_t *rcmd = (volatile uint32_t *)(uintptr_t)L1C_RFC_CMD_BASE;
+        volatile uint32_t *rcmd = S2_PHYS_PTR(volatile uint32_t, L1C_RFC_CMD_BASE);
         const uint32_t *pw = (const uint32_t *)(const void *)g_scratch;
         rcmd[0] = 0u;
         cm7_dsb();
@@ -3705,7 +3837,7 @@ static void handle_fpvs_cmd(const struct fpvs_req *req) {
         for (uint32_t i = 0u; i < sc; i++) rcmd[8u + i] = pw[i];
         for (uint32_t i = 0u; i < dc; i++) rcmd[72u + i] = pw[sc + i];
         if (has_txdfe) {
-            volatile uint32_t *td = (volatile uint32_t *)(uintptr_t)L1C_TXDFE_DESC_SHM;
+            volatile uint32_t *td = S2_PHYS_PTR(volatile uint32_t, L1C_TXDFE_DESC_SHM);
             for (uint32_t i = 0u; i < 36u; i++) td[i] = pw[sc + dc + i];
         }
         cm7_dsb();
@@ -3725,7 +3857,7 @@ static void handle_fpvs_cmd(const struct fpvs_req *req) {
             rcmd[0] = 0u;
             cm7_dsb();
         }
-        const volatile uint32_t *l1c = (const volatile uint32_t *)(uintptr_t)L1C_CTRL_BASE;
+        const volatile uint32_t *l1c = S2_PHYS_PTR(const volatile uint32_t, L1C_CTRL_BASE);
         uint32_t out[6];
         out[0] = done ? rcmd[4] : 0xe0000017u;
         out[1] = rcmd[5];
@@ -3743,7 +3875,7 @@ static void handle_fpvs_cmd(const struct fpvs_req *req) {
             send_rsp(CMD_TX_STAGE_AT, 0xe0000030u, NULL, 0u);
             break;
         }
-        if (usb_recv_all((uint8_t *)(uintptr_t)addr, len) < 0) {
+        if (usb_recv_all(S2_PHYS_PTR(uint8_t, addr), len) < 0) {
             send_rsp(CMD_TX_STAGE_AT, 0xe000000au, NULL, 0u);
             break;
         }
@@ -3809,7 +3941,7 @@ static void handle_fpvs_cmd(const struct fpvs_req *req) {
         sched_tlm(out);
         out[16] = g_duplex_writes;
         out[17] = g_duplex_rejects;
-        out[18] = ((volatile uint32_t *)(uintptr_t)L1C_RFC_CMD_BASE)[6];
+        out[18] = S2_PHYS_PTR(volatile uint32_t, L1C_RFC_CMD_BASE)[6];
         out[19] = SCHED->heartbeat;
         send_rsp(CMD_SCHED_CTL, st, out, (uint32_t)sizeof(out));
         break;
@@ -3826,7 +3958,7 @@ static void handle_fpvs_cmd(const struct fpvs_req *req) {
             break;
         }
 
-        volatile uint32_t *l1c = (volatile uint32_t *)(uintptr_t)L1C_CTRL_BASE;
+        volatile uint32_t *l1c = S2_PHYS_PTR(volatile uint32_t, L1C_CTRL_BASE);
         uint32_t ring = req->a0 & STREAM_F_RING;
         uint32_t ddc  = req->a0 & STREAM_F_DDC;
         g_comb_want = !ddc ? 0u : (req->a0 & STREAM_F_QUAD) ? 2u : (ant_sel < 2u && (req->a0 & STREAM_F_BOTH)) ? 1u : 0u;
@@ -3875,7 +4007,13 @@ static void handle_fpvs_cmd(const struct fpvs_req *req) {
 
         while ((continuous || sent < n_frames) && !g_duplex_end && !g_dx_next_cmd &&
                g_usb.configured && idle_ms < 500u &&
+#ifdef FPVOS_HOST_SIM
+               !s2_sim_should_stop() &&
+#endif
                (continuous || (uint32_t)(ap_now_ms() - t_start) < max_ms)) {
+#ifdef FPVOS_HOST_SIM
+            s2_sim_yield();
+#endif
             (void)s2_dwc3_poll(&g_usb);
             if (duplex) (void)duplex_poll(8u);
             if (g_duplex_end || g_dx_next_cmd || !g_usb.configured) break;
@@ -3925,7 +4063,7 @@ static void handle_fpvs_cmd(const struct fpvs_req *req) {
             }
             for (uint32_t s = 0u; !ring && s < FIQ_RING_SLOTS; s++) {
                 uint32_t base = FIQ_RING_BASE + s * FIQ_SLOT_BYTES;
-                const volatile uint32_t *p = (const volatile uint32_t *)(uintptr_t)base;
+                const volatile uint32_t *p = S2_PHYS_PTR(const volatile uint32_t, base);
                 uint32_t sh = p[0];
                 if (sh == 0u || (int32_t)(sh - last_seq) <= 0) continue;
                 if (p[1] != FIQ_MAGIC || p[2] != sh || REG32(base + FIQ_SEQ_TAIL_OFF) != sh) continue;
@@ -3980,7 +4118,7 @@ static void handle_fpvs_cmd(const struct fpvs_req *req) {
                 fast_copy32(b1, best_base + FIQ_CHUNK_BYTES, 28800u);
                 REG32(b1 + (FIQ_CHUNK_BYTES - 4u)) = REG32(best_base + FIQ_SEQ_TAIL_OFF);
                 cm7_dmb();
-                const volatile uint32_t *bh = (const volatile uint32_t *)(uintptr_t)b0;
+                const volatile uint32_t *bh = S2_PHYS_PTR(const volatile uint32_t, b0);
                 uint32_t btail = REG32(b1 + (FIQ_CHUNK_BYTES - 4u));
                 if (bh[0] != best_seq || bh[1] != FIQ_MAGIC || bh[2] != best_seq ||
                     btail != best_seq || REG32(best_base) != best_seq) {
@@ -3991,11 +4129,19 @@ static void handle_fpvs_cmd(const struct fpvs_req *req) {
             }
 
             if (duplex) {
+#ifdef FPVOS_HOST_SIM
+                uint32_t tw_addr =
+                    wire == WIRE_WORDS ? b0 + WIRE_WORDS_TLM : (wire == FIQ_CHUNK_BYTES ? b0 : b1) + (FIQ_TLM_OFF - FIQ_CHUNK_BYTES);
+                if (!g_wide) rxgain_keep();
+                txpwr_keep();
+                stream_tlm(tw_addr);
+#else
                 volatile uint32_t *tw = (volatile uint32_t *)(uintptr_t)(
                     wire == WIRE_WORDS ? b0 + WIRE_WORDS_TLM : (wire == FIQ_CHUNK_BYTES ? b0 : b1) + (FIQ_TLM_OFF - FIQ_CHUNK_BYTES));
                 if (!g_wide) rxgain_keep();
                 txpwr_keep();
                 stream_tlm((uint32_t)(uintptr_t)tw);
+#endif
             }
 
             /* Wait for prior ping-pong USB3 IN transfer (usually already done in <170 us!) */
@@ -4068,7 +4214,7 @@ static void handle_fpvs_cmd(const struct fpvs_req *req) {
             break;
         }
         uint32_t tlm_out[sizeof(struct fpvos_l1c_tx_tlm) / 4u];
-        const volatile uint32_t *src = (const volatile uint32_t *)(uintptr_t)FPVOS_L1C_TX_TLM_GLOBAL;
+        const volatile uint32_t *src = S2_PHYS_PTR(const volatile uint32_t, FPVOS_L1C_TX_TLM_GLOBAL);
         for (uint32_t i = 0u; i < sizeof(tlm_out) / 4u; i++) tlm_out[i] = src[i];
         send_rsp(CMD_TX_PWR, st, tlm_out, (uint32_t)sizeof(tlm_out));
         break;
@@ -4080,7 +4226,11 @@ static void handle_fpvs_cmd(const struct fpvs_req *req) {
     }
 }
 
+#ifdef FPVOS_HOST_SIM
+int s2_ap_sim_entry(void) {
+#else
 int main(void) {
+#endif
     s2_ap_mpu_init_fpvos();
     cm7_dwt_init();
     ap_calibrate_clock();
@@ -4089,7 +4239,12 @@ int main(void) {
 
     (void)s2_dwc3_init(&g_usb, S2_DWC3_DMA_POOL_BASE);
 
+#ifdef FPVOS_HOST_SIM
+    while (!s2_sim_should_stop()) {
+        s2_sim_yield();
+#else
     for (;;) {
+#endif
         (void)s2_dwc3_poll(&g_usb);
         ap_thermal_poll();
 
@@ -4117,4 +4272,7 @@ int main(void) {
             }
         }
     }
+#ifdef FPVOS_HOST_SIM
+    return 0;
+#endif
 }

@@ -7,6 +7,9 @@
 #define S2_CM7_H
 
 #include <stdint.h>
+#ifdef FPVOS_HOST_SIM
+#include <stdatomic.h>
+#endif
 
 #ifndef S2_REG32
 #define S2_REG32(addr) (*(volatile uint32_t *)(uintptr_t)(addr))
@@ -16,6 +19,15 @@
 #endif
 #ifndef S2_REG8
 #define S2_REG8(addr)  (*(volatile uint8_t  *)(uintptr_t)(addr))
+#endif
+#ifndef S2_PHYS_PTR
+#define S2_PHYS_PTR(T, addr)        ((T *)(uintptr_t)(addr))
+#endif
+#ifndef S2_HOST_TO_PHYS
+#define S2_HOST_TO_PHYS(ptr)        ((uint32_t)(uintptr_t)(ptr))
+#endif
+#ifndef S2_L1C_LOCAL_TO_GLOBAL
+#define S2_L1C_LOCAL_TO_GLOBAL(ptr) ((uint32_t)(uintptr_t)(ptr) + 0x51200000u)
 #endif
 
 /* System Control Block (SCB) */
@@ -68,6 +80,41 @@
 #define CM7_RASR_ATTR_DEV_RW_XN   0x13010001u  /* Device RW, XN */
 #define CM7_RASR_ATTR_PPB_RW_XN   0x13000001u  /* Strongly-ordered RW, XN */
 
+#ifdef FPVOS_HOST_SIM
+static inline void cm7_dsb(void) { atomic_thread_fence(memory_order_seq_cst); s2_bus_flush_mmio(); }
+static inline void cm7_isb(void) { atomic_thread_fence(memory_order_seq_cst); s2_bus_flush_mmio(); }
+static inline void cm7_dmb(void) { atomic_thread_fence(memory_order_seq_cst); s2_bus_flush_mmio(); }
+static inline void cm7_nop(void) { s2_sim_on_nop(); }
+static inline void cm7_wfi(void) { s2_sim_yield(); }
+static inline void cm7_irq_disable(void) { }
+static inline void cm7_irq_enable(void)  { }
+static inline void cm7_dcache_invalidate_range(uint32_t addr, uint32_t len) { (void)addr; (void)len; }
+static inline void cm7_dcache_enable(void) { }
+static inline void cm7_dcache_clean_range(uint32_t addr, uint32_t len) { (void)addr; (void)len; }
+static inline void cm7_dwt_init(void) { }
+static inline uint32_t cm7_cycles(void) { return s2_sim_cycles(); }
+static inline void cm7_delay_cycles(uint32_t cycles) { s2_sim_advance_cycles(cycles); }
+static inline void cm7_mpu_set_region(uint32_t idx, uint32_t base,
+                                      uint32_t size_enc, uint32_t attr)
+{
+    (void)idx; (void)base; (void)size_enc; (void)attr;
+}
+static inline void s2_ap_mpu_init_fpvos(void)
+{
+    _Static_assert(CM7_RASR_SIZE_4M == (21u << 1) && CM7_RASR_ATTR_RAM_RW_XN == 0x13080001u,
+                   "SHARERAM 4 MiB non-cacheable invariant");
+    cm7_dsb();
+    cm7_isb();
+}
+static inline void s2_cp_mpu_init_fpvos(uint32_t mrc_shm_base)
+{
+    (void)mrc_shm_base;
+    _Static_assert(CM7_RASR_SIZE_4M == (21u << 1) && CM7_RASR_ATTR_RAM_RW_XN == 0x13080001u,
+                   "SHARERAM 4 MiB non-cacheable invariant");
+    cm7_dsb();
+    cm7_isb();
+}
+#else
 static inline void cm7_dsb(void) { __asm__ volatile("dsb sy" ::: "memory"); }
 static inline void cm7_isb(void) { __asm__ volatile("isb sy" ::: "memory"); }
 static inline void cm7_dmb(void) { __asm__ volatile("dmb sy" ::: "memory"); }
@@ -232,5 +279,6 @@ static inline void s2_cp_mpu_init_fpvos(uint32_t mrc_shm_base)
     cm7_dsb();
     cm7_isb();
 }
+#endif /* FPVOS_HOST_SIM */
 
 #endif /* S2_CM7_H */
