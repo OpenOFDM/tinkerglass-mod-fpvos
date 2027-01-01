@@ -66,6 +66,7 @@
 #define FPVOS_CP_F_NEED_HALF      (1u << 18) /* populate said[1] half-symbol check tones (first burst after width switch) */
 #define FPVOS_CP_F_NEED_SAYS      (1u << 19) /* populate said[1] width-change says tones (width switch pending) */
 #define FPVOS_CP_F_SKIP_SWAY      (1u << 20) /* skip said[0..2] 96-tone sway bins (sway disabled) */
+#define FPVOS_CP_F_KEEP_POWER     (1u << 22) /* leave this set's power in its row too: fpvos_kept.h */
 #define FPVOS_CP_F_HOP_LATER      (1u << 21) /* of a hop's message only the command, the rest once the header is acknowledged: `said_seq` */
 
 /* Bitmask of optional `said_out` tone sets computed by fpvos_cp_mrc_header_ex(). */
@@ -143,6 +144,7 @@ struct fpvos_cp_ctrl {
     uint32_t out_share_q8[4];           /* per-antenna average combining share (sum ~256) */
     uint32_t out_irc_active;            /* 1 if 4x4 MMSE-IRC off-diag whitening was active */
     volatile uint32_t said_seq;         /* FPVOS_CP_F_HOP_LATER: the header whose hop message is in said[1] in full */
+    volatile uint32_t power_gen;        /* FPVOS_CP_F_KEEP_POWER: the last w_gen whose row is written */
 };
 
 /*

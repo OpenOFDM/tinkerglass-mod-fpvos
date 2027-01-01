@@ -20,6 +20,7 @@
 #include "s2/s2_vfp_aeabi.h"
 #include "../../gen/tg_fpvos_contract.h"
 #include "../../include/fpvos_cp_mrc.h"
+#include "../../include/fpvos_kept.h"
 
 _Static_assert((uint32_t)TG_S2DSP_CP_MRC_MAGIC == FPVOS_CP_MRC_MAGIC, "cp_mrc_magic mismatch");
 _Static_assert((uint32_t)TG_S2DSP_CP_CTRL_GLOBAL == FPVOS_CP_CTRL_GLOBAL, "cp_ctrl_global mismatch");
@@ -67,9 +68,9 @@ static void cp_copy32(void *dst_p, const void *src_p, uint32_t nbytes)
 #endif
 }
 
-static void pack_power_dup(uint32_t base, const int16_t *pwr16, uint32_t tones)
+static void pack_power_dup(uint32_t to, const int16_t *pwr16, uint32_t tones)
 {
-    uint32_t *dst = S2_PHYS_PTR(uint32_t, base + FPVOS_CP_W_POWER_OFF);
+    uint32_t *dst = S2_PHYS_PTR(uint32_t, to);
     uint32_t k = 0u;
     for (; k + 7u < tones; k += 8u) {
         uint32_t w0 = (uint32_t)(uint16_t)pwr16[k + 0u]; w0 |= w0 << 16;
@@ -99,7 +100,7 @@ static void publish_wbuf(uint32_t w_base, uint32_t ants, uint32_t tones)
         uint32_t *dst = S2_PHYS_PTR(uint32_t, w_base + a * FPVOS_CP_W_ANT_STRIDE);
         for (uint32_t k = 0u; k < tones; k++) dst[k] = 0u;
     }
-    pack_power_dup(w_base, g_pwr16, tones);
+    pack_power_dup(w_base + FPVOS_CP_W_POWER_OFF, g_pwr16, tones);
     cm7_dsb();
 }
 
@@ -167,6 +168,7 @@ static void handle_reset(void)
     g_mrc.sure     = 0u;
     g_ctrl.w_slot  = 0u;
     g_ctrl.w_gen   = 0u;
+    g_ctrl.power_gen = 0u; /* (the first set is 1: no row yet) */
 }
 
 /* A hop's message in full is 208 tones, 0.09 ms: at 40 MHz more than there is to spare before the data's symbols have to be taken. So there the header says
@@ -363,6 +365,17 @@ static void handle_pilots(uint32_t flags)
     g_ctrl.last_pilot_cyc = cyc;
 }
 
+/* This set's power to its row (fpvos_kept.h). Once the AP has the weights: they do not wait for it, and it is read a symbol later at the earliest */
+_Static_assert(FPVOS_CP_MRC_MAX_TONES * 4u <= FPVOS_KEPT_STEP, "a row");
+static void keep_power(uint32_t flags, uint32_t was)
+{
+    const uint32_t gen = g_ctrl.w_gen;
+    if (!(flags & FPVOS_CP_F_KEEP_POWER) || gen == was || g_mrc.tones > FPVOS_CP_MRC_MAX_TONES) return;
+    pack_power_dup(fpvos_kept_row((uint32_t)TG_S2DSP_CP_MRC_STASH_BASE, gen), g_pwr16, g_mrc.tones);
+    cm7_dsb();
+    g_ctrl.power_gen = gen;
+}
+
 static void cp_clk_init_624(void)
 {
     /* Match stock cp_bllk SystemInit (0x399c -> 0xb8cc(1)): 1248 MHz / 2 = 624 MHz.
@@ -405,7 +418,7 @@ void s2_cp_sim_step(void)
 {
     const uint32_t req = g_ctrl.req_seq;
     if (req != g_cp_sim_seen_seq) {
-        const uint32_t flags = g_ctrl.req_flags;
+        const uint32_t flags = g_ctrl.req_flags, was = g_ctrl.w_gen;
         if (flags & FPVOS_CP_REQ_RESET)       handle_reset();
         else if (flags & FPVOS_CP_REQ_HEADER) handle_header(flags);
         else if (flags & FPVOS_CP_REQ_PILOTS) handle_pilots(flags);
@@ -414,6 +427,7 @@ void s2_cp_sim_step(void)
         g_ctrl.ack_seq = g_cp_sim_seen_seq;
         cm7_dsb();
         hop_rest(g_cp_sim_seen_seq);
+        keep_power(flags, was);
     }
     if ((++g_cp_sim_spin & 0x3fffu) == 0u) {
         g_ctrl.heartbeat = g_ctrl.heartbeat + 1u;
@@ -443,7 +457,7 @@ int main(void)
     for (;;) {
         const uint32_t req = g_ctrl.req_seq;
         if (req != seen_seq) {
-            const uint32_t flags = g_ctrl.req_flags;
+            const uint32_t flags = g_ctrl.req_flags, was = g_ctrl.w_gen;
             if (flags & FPVOS_CP_REQ_RESET)       handle_reset();
             else if (flags & FPVOS_CP_REQ_HEADER) handle_header(flags);
             else if (flags & FPVOS_CP_REQ_PILOTS) handle_pilots(flags);
@@ -452,6 +466,7 @@ int main(void)
             g_ctrl.ack_seq = seen_seq;
             cm7_dsb();
             hop_rest(seen_seq);
+            keep_power(flags, was);
         }
         if ((++spin & 0x3fffu) == 0u) {
             g_ctrl.heartbeat = g_ctrl.heartbeat + 1u;

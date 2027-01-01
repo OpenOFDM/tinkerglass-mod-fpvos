@@ -29,6 +29,7 @@
 #include "../../include/fpvos_combine.h"
 #include "../../include/fpvos_early.h"
 #include "../../include/fpvos_cp_mrc.h"
+#include "../../include/fpvos_kept.h"
 #include "../../include/fpvos_ease.h"
 #include "../../include/fpvos_l1c_lite.h"
 #include "../../include/fpvos_peek.h"
@@ -2310,6 +2311,7 @@ static struct {
     uint32_t jumped, jumps_after;       /* a jump's samples are in g_jump; none before so many slots */
     uint32_t was, was_bb;               /* the width before this one while no burst has shown that the air unit is here; since when */
     uint32_t cp_mrc, cp_seq, cp_pil_busy, cp_w_gen, cp_w_slot, hop_due, hop_seq, half_due; /* CP M7 per-subcarrier 4-ant MRC/IRC state */
+    fpvos_kept kept;                    /* the weights the kept symbols were combined with */
 } g_b;
 
 #define CP_CTRL S2_PHYS_PTR(volatile struct fpvos_cp_ctrl, TG_S2DSP_CP_CTRL_GLOBAL)
@@ -2353,9 +2355,12 @@ static void cp_sync_weights(void) {
     }
 }
 
+/* Each set of weights leaves its power for the symbols that are read later (fpvos_kept.h). Not at 40 MHz: the rows are in use there */
+static uint32_t cp_keeps_power(void) { return g_burst_mhz == 20u && g_b.ants == 4u ? FPVOS_CP_F_KEEP_POWER : 0u; }
+
 static void cp_kick_pilots(uint32_t sym_k) {
     if (!g_b.cp_mrc || g_b.cp_pil_busy || sym_k < 3u || sym_k >= 27u) return;
-    CP_CTRL->req_flags = FPVOS_CP_REQ_PILOTS | FPVOS_CP_F_FOLLOW;
+    CP_CTRL->req_flags = FPVOS_CP_REQ_PILOTS | FPVOS_CP_F_FOLLOW | cp_keeps_power();
     CP_CTRL->req_sym_d = sym_k - 3u;
     CP_CTRL->req_pilot_addr = (uint32_t)TG_S2DSP_CP_MRC_PILOT_BASE;
     CP_CTRL->req_w_buf_addr[0] = (uint32_t)TG_S2DSP_CP_MRC_WBUF0_BASE;
@@ -2387,7 +2392,7 @@ static int cp_run_header(void) {
     const uint32_t says_f = (burst_to() && g_b.anchored) ? FPVOS_CP_F_NEED_SAYS : 0u;
     const uint32_t sway_f = (g_bench & FPVOS_RXGAIN_NO_SWAY) ? FPVOS_CP_F_SKIP_SWAY : 0u;
     const uint32_t hop_f  = burst_keeps_all() ? FPVOS_CP_F_HOP_LATER : 0u;
-    CP_CTRL->req_flags = FPVOS_CP_REQ_HEADER | irc_f | FPVOS_CP_F_FOLLOW | half_f | says_f | sway_f | hop_f;
+    CP_CTRL->req_flags = FPVOS_CP_REQ_HEADER | irc_f | FPVOS_CP_F_FOLLOW | half_f | says_f | sway_f | hop_f | cp_keeps_power();
     CP_CTRL->req_m = g_b.t.s.m;
     CP_CTRL->req_ants = g_b.ants;
     CP_CTRL->req_signs_hint = BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_SIGNS);
@@ -3592,6 +3597,14 @@ static uint32_t burst_step(void) {
         if (g_b.keep == 2u || g_b.early == 1u) { /* they are out of the ring */
             const uint32_t end = g_b.k < 15u ? 15u : FPVOS_WIDE_SYMS;
             g_b.count = end - g_b.k < 4u ? end - g_b.k : 4u;
+            if (g_b.cp_mrc && g_burst_mhz == 20u) { /* symbols of one set of weights, with its power. The DSP takes that from behind the weights, and nothing else */
+                uint32_t gen = 0u;
+                const uint32_t same = fpvos_kept_same(&g_b.kept, g_b.k, g_b.count, &gen);
+                const int there = same && fpvos_kept_there(CP_CTRL->power_gen, gen);
+                if (there) g_b.count = same;
+                cm7_dmb();
+                BURST_DSP(FPVOS_BURST_AT_CP_W_ADDR) = there ? fpvos_kept_row((uint32_t)TG_S2DSP_CP_MRC_STASH_BASE, gen) - FPVOS_CP_W_POWER_OFF : cp_wbuf_addr(g_b.cp_w_slot);
+            }
             fpvos_ease_tell(&BURST_DSP(FPVOS_BURST_AT_NUM), g_b.k - 3u, g_b.count, g_b.eased);
             burst_job(BURST_WINDOWS, 2u, 0u, fpvos_burst_windows(g_b.k, g_b.count) | FPVOS_BURST_KEPT, IQ_RING_BASE + burst_bytes(), burst_bytes());
             return 0u;
@@ -3631,6 +3644,7 @@ static uint32_t burst_step(void) {
             if (g_b.cp_mrc) {
                 cp_sync_weights();
                 BURST_DSP(FPVOS_BURST_AT_CP_PILOT) = (k >= 3u && !g_b.cp_pil_busy) ? (uint32_t)TG_S2DSP_CP_MRC_PILOT_BASE : 0u;
+                if (g_b.keep) fpvos_kept_with(&g_b.kept, k, n, g_b.cp_w_gen);
             }
             burst_job(g_b.keep ? BURST_KEEPS : BURST_WINDOWS, 2u, burst_ring(first), fpvos_burst_windows(k, n) | (g_b.keep ? FPVOS_BURST_KEEP : 0u), IQ_RING_BASE + burst_bytes(), burst_bytes());
             return 0u;
