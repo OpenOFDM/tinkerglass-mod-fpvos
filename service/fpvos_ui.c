@@ -72,6 +72,8 @@ typedef struct {
     float scale;  /* the Dynamic HUD's, 0: the panels stay */
     int front, live; /* live: hud_px is the panels and fixed alone: they may be moved */
     int ar_live, ar_gfx1; /* ar_live: AR may composite on GFX1; ar_gfx1: px currently holds HUD over AR */
+    fpvos_ink ar_pending_dirty;
+    int ar_pending;
     int ox, oy;
 } ui_screen;
 
@@ -675,13 +677,18 @@ static void *ui_mover(void *ctx) {
     fpvos_ui *ui = ctx;
     ui_screen *s = &ui->sc;
     uint64_t next = ui_now_us();
-    int ar_was = 0;
+    int ar_was = 0, luma_on = 0;
     while (!__atomic_load_n(&ui->done, __ATOMIC_ACQUIRE)) {
         /* even steps, whatever the last one took */
         next += FPVOS_MOTION_STEP_US;
         const uint64_t at = ui_now_us();
         if (next <= at) next = at + FPVOS_MOTION_STEP_US;
         usleep((useconds_t)(next - at));
+        const int want_luma = fpvos_ar_needs_luma(ui->ar);
+        if (want_luma != luma_on) {
+            fpvos_video_set_luma_tap(ui->cfg.video, want_luma ? fpvos_ar_on_luma : NULL, want_luma ? ui->ar : NULL, want_luma ? 150000u : 0u);
+            luma_on = want_luma;
+        }
         const int motion_on = __atomic_load_n(&ui->motion_on, __ATOMIC_RELAXED);
         const int ar_on = fpvos_ar_enabled(ui->ar);
         if (!motion_on && !ar_on && !ar_was) continue;
@@ -705,10 +712,20 @@ static void *ui_mover(void *ctx) {
             if (!s->ar_gfx1) {
                 memcpy(s->px, s->hud_px, (size_t)FPVOS_UI_HUD_W * FPVOS_UI_HUD_H * 4u);
                 s->ar_gfx1 = 1;
+                s->ar_pending = 0;
+                fpvos_ink_reset(&s->ar_pending_dirty);
             }
         } else if (s->ar_gfx1) {
             s->ar_gfx1 = 0;
+            s->ar_pending = 0;
+            fpvos_ink_reset(&s->ar_pending_dirty);
             if (s->ar_live) full_clear = 1;
+        }
+        if (s->ar_gfx1 && s->ar_pending) {
+            fpvos_ink_or(&dirty, &s->ar_pending_dirty);
+            fpvos_ink_reset(&s->ar_pending_dirty);
+            s->ar_pending = 0;
+            push = 1;
         }
         if (s->live && motion_on && s->scale > 0.0f) {
             const uint64_t last = __atomic_load_n(&ui->motion_video_us, __ATOMIC_RELAXED);
@@ -1071,10 +1088,19 @@ static void *ui_thread(void *arg) {
         } else if (sc->ar_gfx1) {
             if (!sc->ar_live || !fpvos_ar_enabled(ui->ar)) {
                 sc->ar_gfx1 = 0;
+                sc->ar_pending = 0;
+                fpvos_ink_reset(&sc->ar_pending_dirty);
                 gave = fpvos_video_overlay_show(ui->cfg.video, hud_px);
             } else {
                 fpvos_ar_composite_spans(ui->ar, sc->px, hud_px, &dirty);
-                gave = shown_small ? fpvos_video_overlay_show(ui->cfg.video, sc->px) : fpvos_video_overlay_show_dirty(ui->cfg.video, sc->px, &dirty);
+                if (shown_small) {
+                    gave = fpvos_video_overlay_show(ui->cfg.video, sc->px);
+                } else {
+                    /* Coalesce into ui_mover's 60 Hz GFX1 push to avoid >60 fps H.mem_sync churn */
+                    fpvos_ink_or(&sc->ar_pending_dirty, &dirty);
+                    sc->ar_pending = 1;
+                    gave = 0;
+                }
             }
             shown_small = 0;
         } else {
@@ -1154,7 +1180,6 @@ fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) {
     snprintf(request, sizeof request, "%s/fpvos/" TG_FPVOS_STREAM_REC_FILE, cfg->run_root);
     ui->srec = fpvos_srec_new(request, TG_FPVOS_CARD_MEDIA_DIR, TG_FPVOS_CARD_MOUNT, TG_FPVOS_RECORD_MAX_BYTES);
     ui->ar = fpvos_ar_create(cfg->data_dir);
-    if (ui->ar) fpvos_video_set_luma_tap(cfg->video, fpvos_ar_on_luma, ui->ar, 150000u);
     fpvos_trick_init(&ui->trick);
     {
         char tpath[320];

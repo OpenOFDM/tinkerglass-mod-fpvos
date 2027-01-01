@@ -288,6 +288,12 @@ int fpvos_ar_enabled(const fpvos_ar *ar) {
     return __atomic_load_n(&ar->enabled, __ATOMIC_RELAXED);
 }
 
+int fpvos_ar_needs_luma(const fpvos_ar *ar) {
+    if (!ar) return 0;
+    return __atomic_load_n(&ar->enabled, __ATOMIC_RELAXED) &&
+           !__atomic_load_n(&ar->demo_mode, __ATOMIC_RELAXED);
+}
+
 void fpvos_ar_on_au(fpvos_ar *ar, const uint8_t *annexb, size_t len, int turned, uint64_t mono_us) {
     if (!ar || !__atomic_load_n(&ar->enabled, __ATOMIC_RELAXED)) return;
     fpvos_ar_imu_feed_picture(&ar->imu, annexb, len, turned, (int64_t)(mono_us / 1000u));
@@ -358,7 +364,7 @@ static void *ar_vision_worker(void *ctx) {
 void fpvos_ar_on_luma(const uint8_t *y_plane, int w, int h, int stride, uint64_t air_cap_us, void *ctx) {
     fpvos_ar *ar = ctx;
     if (!ar || !y_plane || w < 320 || h < 180 || stride < w || !air_cap_us) return;
-    if (!__atomic_load_n(&ar->enabled, __ATOMIC_RELAXED)) return;
+    if (!fpvos_ar_needs_luma(ar)) return;
 
     fpvos_ar_quat q;
     if (!fpvos_ar_imu_orientation_at(&ar->imu, (int64_t)air_cap_us, &q)) return;

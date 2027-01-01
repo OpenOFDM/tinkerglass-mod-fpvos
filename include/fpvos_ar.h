@@ -40,6 +40,9 @@ void fpvos_ar_set_ghost(fpvos_ar *ar, int ghost_on);
 void fpvos_ar_set_theme(fpvos_ar *ar, int theme_idx);
 int  fpvos_ar_enabled(const fpvos_ar *ar);
 
+/* Returns 1 only when live optical-flow AR is active (AR enabled and not in DEMO mode). */
+int  fpvos_ar_needs_luma(const fpvos_ar *ar);
+
 /* Select or act on a course from the menu: 0=none, -1=record new, -2=finish rec, -3=restart gate 1, >=1=course-<N> */
 void fpvos_ar_menu_course(fpvos_ar *ar, int action_val);
 

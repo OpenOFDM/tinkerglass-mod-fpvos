@@ -50,20 +50,48 @@ static inline void tile_mark_rect(uint64_t *bits, int x0, int y0, int x1, int y1
             tile_mark(bits, tx, ty);
 }
 
-/* Straight-alpha ARGB8888 src-over dst (both 0xAARRGGBB). */
+/* Fixed-point reciprocal table for division-free straight-alpha blending: (x * g_recip_a[a] + 32768) >> 16 */
+static uint32_t g_recip_a[256];
+static double g_cos16[16], g_sin16[16];
+static double g_cos24[24], g_sin24[24];
+static double g_cos36[36], g_sin36[36];
+static int g_tables_ready = 0;
+
+static void ar_tables_init(void) {
+    if (g_tables_ready) return;
+    g_recip_a[0] = 0u;
+    for (uint32_t a = 1u; a < 256u; a++) g_recip_a[a] = (65536u + (a >> 1)) / a;
+    for (int i = 0; i < 16; i++) {
+        const double a = 2.0 * FPVOS_AR_PI * i / 16.0;
+        g_cos16[i] = cos(a); g_sin16[i] = sin(a);
+    }
+    for (int i = 0; i < 24; i++) {
+        const double a = 2.0 * FPVOS_AR_PI * i / 24.0;
+        g_cos24[i] = cos(a); g_sin24[i] = sin(a);
+    }
+    for (int i = 0; i < 36; i++) {
+        const double a = 2.0 * FPVOS_AR_PI * i / 36.0;
+        g_cos36[i] = cos(a); g_sin36[i] = sin(a);
+    }
+    g_tables_ready = 1;
+}
+
+/* Straight-alpha ARGB8888 src-over dst (both 0xAARRGGBB), division-free. */
 static inline uint32_t blend_over_u32(uint32_t dst, uint8_t sr, uint8_t sg, uint8_t sb, uint8_t sa) {
     if (sa == 0u) return dst;
-    if (sa == 255u || (dst >> 24) == 0u) {
+    const uint32_t da = dst >> 24;
+    if (sa == 255u || da == 0u) {
         return ((uint32_t)sa << 24) | ((uint32_t)sr << 16) | ((uint32_t)sg << 8) | (uint32_t)sb;
     }
-    const uint32_t da = dst >> 24;
     const uint32_t inv = 255u - sa;
-    const uint32_t out_a = sa + ((da * inv + 127u) / 255u);
+    const uint32_t d_wt = ((da * inv + 128u) * 257u) >> 16; /* round(da * inv / 255) */
+    const uint32_t out_a = sa + d_wt;
     if (out_a == 0u) return 0u;
+    const uint32_t rec = g_recip_a[out_a];
     const uint32_t dr = (dst >> 16) & 0xffu, dg = (dst >> 8) & 0xffu, db = dst & 0xffu;
-    const uint32_t r = (sr * sa + ((dr * da * inv) / 255u)) / out_a;
-    const uint32_t g = (sg * sa + ((dg * da * inv) / 255u)) / out_a;
-    const uint32_t b = (sb * sa + ((db * da * inv) / 255u)) / out_a;
+    const uint32_t r = ((sr * sa + dr * d_wt) * rec + 32768u) >> 16;
+    const uint32_t g = ((sg * sa + dg * d_wt) * rec + 32768u) >> 16;
+    const uint32_t b = ((sb * sa + db * d_wt) * rec + 32768u) >> 16;
     return (out_a << 24) | ((r > 255u ? 255u : r) << 16) | ((g > 255u ? 255u : g) << 8) | (b > 255u ? 255u : b);
 }
 
@@ -229,24 +257,16 @@ static void draw_capsule(fpvos_ar_renderer *r, float x0, float y0, float x1, flo
 }
 
 typedef struct {
-    float x, y, w;
+    float x, y, f_over_d;
 } ar_p2;
 
-static void draw_world_polyline(fpvos_ar_renderer *r, const fpvos_ar_lens *lens, const fpvos_ar_pose *pose,
-                                const fpvos_ar_vec3 *pts, int n, int closed,
-                                double width_m, float min_px, float max_px,
-                                uint32_t rgb, float alpha, int is_glow, int low_detail) {
-    if (n < 2 || alpha <= 0.004f) return;
-    /* Cap close-up capsule half-widths to prevent fill-rate spikes during gate pass-throughs */
-    const float hw_cap = is_glow ? (low_detail ? 5.0f : 9.0f) : (low_detail ? 4.5f : 6.0f);
-    if (max_px > hw_cap) max_px = hw_cap;
-    if (min_px > max_px) min_px = max_px;
-    const int is_soft_glow = is_glow && alpha < 0.6f;
-
-    ar_p2 p2[64];
-    uint8_t ok[64];
+/* Project 3D world vertices once so multiple passes (rim, glow, core) reuse the same 2D coords. */
+static int project_world_polyline(const fpvos_ar_lens *lens, const fpvos_ar_pose *pose,
+                                  const fpvos_ar_vec3 *pts, int n, ar_p2 *p2, uint8_t *ok) {
+    if (n < 2) return 0;
     if (n > 64) n = 64;
     const fpvos_ar_quat qc = ar_qconj(pose->q);
+    int any = 0;
     for (int i = 0; i < n; i++) {
         const fpvos_ar_vec3 c = ar_rotate(qc, ar_vsub(pts[i], pose->p));
         const double d = ar_vnorm(c);
@@ -255,32 +275,64 @@ static void draw_world_polyline(fpvos_ar_renderer *r, const fpvos_ar_lens *lens,
             ok[i] = 0;
             continue;
         }
-        double w = lens->f * width_m / d;
-        if (w < min_px) w = min_px;
-        if (w > max_px) w = max_px;
         p2[i].x = (float)u;
         p2[i].y = (float)v;
-        p2[i].w = (float)w;
+        p2[i].f_over_d = (float)(lens->f / d);
         ok[i] = 1;
+        any = 1;
     }
+    return any ? n : 0;
+}
+
+static void stroke_projected_polyline(fpvos_ar_renderer *r, const ar_p2 *p2, const uint8_t *ok,
+                                      int n, int closed, double width_m, float min_px, float max_px,
+                                      uint32_t rgb, float alpha, int is_glow, int low_detail) {
+    if (n < 2 || alpha <= 0.004f) return;
+    const float hw_cap = is_glow ? (low_detail ? 5.0f : 9.0f) : (low_detail ? 4.5f : 6.0f);
+    if (max_px > hw_cap) max_px = hw_cap;
+    if (min_px > max_px) min_px = max_px;
+    const int is_soft_glow = is_glow && alpha < 0.6f;
+    const float wm = (float)width_m;
     const int segs = closed ? n : n - 1;
     for (int i = 0; i < segs; i++) {
         const int j = (i + 1) % n;
         if (!ok[i] || !ok[j]) continue;
-        /* Skip wrap-around jumps across the fisheye edge */
         const float dx = p2[j].x - p2[i].x, dy = p2[j].y - p2[i].y;
         const float seg_d2 = dx * dx + dy * dy;
         if (seg_d2 > (float)(FPVOS_AR_CANVAS_W * FPVOS_AR_CANVAS_W) * 0.36f) continue;
-        /* Skip soft glow halo on huge/close projected segments */
         if (is_soft_glow && (low_detail || seg_d2 > 180.0f * 180.0f)) continue;
-        const float hw = 0.5f * (p2[i].w + p2[j].w);
-        draw_capsule(r, p2[i].x, p2[i].y, p2[j].x, p2[j].y, hw, rgb, alpha, is_glow);
+        float wi = p2[i].f_over_d * wm;
+        float wj = p2[j].f_over_d * wm;
+        if (wi < min_px) wi = min_px;
+        else if (wi > max_px) wi = max_px;
+        if (wj < min_px) wj = min_px;
+        else if (wj > max_px) wj = max_px;
+        draw_capsule(r, p2[i].x, p2[i].y, p2[j].x, p2[j].y, 0.5f * (wi + wj), rgb, alpha, is_glow);
     }
+}
+
+static void draw_world_polyline(fpvos_ar_renderer *r, const fpvos_ar_lens *lens, const fpvos_ar_pose *pose,
+                                const fpvos_ar_vec3 *pts, int n, int closed,
+                                double width_m, float min_px, float max_px,
+                                uint32_t rgb, float alpha, int is_glow, int low_detail) {
+    ar_p2 p2[64];
+    uint8_t ok[64];
+    const int m = project_world_polyline(lens, pose, pts, n, p2, ok);
+    if (m >= 2) stroke_projected_polyline(r, p2, ok, m, closed, width_m, min_px, max_px, rgb, alpha, is_glow, low_detail);
 }
 
 static void make_hoop(const fpvos_ar_gate_ned *g, double scale, fpvos_ar_vec3 *out, int steps) {
     const fpvos_ar_vec3 right = ar_gate_right(g);
     const double rad = g->size * 0.5 * scale;
+    const double *ct = steps == 16 ? g_cos16 : steps == 24 ? g_cos24 : steps == 36 ? g_cos36 : NULL;
+    const double *st = steps == 16 ? g_sin16 : steps == 24 ? g_sin24 : steps == 36 ? g_sin36 : NULL;
+    if (ct && st) {
+        for (int i = 0; i < steps; i++) {
+            const double ca = ct[i] * rad, sa = st[i] * rad;
+            out[i] = ar_v3(g->c.x + right.x * ca, g->c.y + right.y * ca, g->c.z - sa);
+        }
+        return;
+    }
     for (int i = 0; i < steps; i++) {
         const double a = 2.0 * FPVOS_AR_PI * i / steps;
         const double ca = cos(a) * rad, sa = sin(a) * rad;
@@ -475,6 +527,7 @@ static void draw_offscreen_arrow(fpvos_ar_renderer *r, fpvos_ar_vec3 cdir, uint3
 }
 
 void fpvos_ar_render_init(fpvos_ar_renderer *r) {
+    ar_tables_init();
     memset(r, 0, sizeof *r);
 }
 
@@ -519,6 +572,7 @@ void fpvos_ar_look_from_theme(fpvos_ar_look *look, int theme_idx) {
 
 void fpvos_ar_render_draw(fpvos_ar_renderer *r, const fpvos_ar_session *s, const fpvos_ar_pose *pose,
                           const fpvos_ar_race_text *rt, double t, const fpvos_ar_look *look) {
+    ar_tables_init();
     const uint64_t t0 = render_now_us();
 
     /* Clear only tiles drawn on the previous frame */
@@ -574,31 +628,37 @@ void fpvos_ar_render_draw(fpvos_ar_renderer *r, const fpvos_ar_session *s, const
                 const uint32_t col = is_next ? look->accent : look->data;
                 const float fade = is_next ? 1.0f : (dist > 150.0 ? 0.35f : 0.65f);
                 const int gate_close = (dist < g->size * 1.25);
+                const int steps = dist > 55.0 ? 16 : (dist > 22.0 ? 24 : 36);
 
-                make_hoop(g, 1.0, hoop_pts, AR_HOOP_STEPS);
+                make_hoop(g, 1.0, hoop_pts, steps);
+                ar_p2 hp2[64];
+                uint8_t hok[64];
+                const int hn = project_world_polyline(&lens, pose, hoop_pts, steps, hp2, hok);
 
-                /* Dark contrast rim in day mode */
-                if (look->day_rim) {
-                    draw_world_polyline(r, &lens, pose, hoop_pts, AR_HOOP_STEPS, 1,
-                                        0.26, 2.2f, look->low_detail ? 4.5f : 6.0f,
-                                        0x000000u, 0.55f * fade, 0, look->low_detail);
+                if (hn >= 2) {
+                    /* Dark contrast rim in day mode */
+                    if (look->day_rim) {
+                        stroke_projected_polyline(r, hp2, hok, hn, 1,
+                                                  0.26, 2.2f, look->low_detail ? 4.5f : 6.0f,
+                                                  0x000000u, 0.55f * fade, 0, look->low_detail);
+                    }
+                    /* Soft glow halo (skipped in low_detail or when gate is huge/close) */
+                    if (!look->low_detail && !gate_close) {
+                        stroke_projected_polyline(r, hp2, hok, hn, 1,
+                                                  0.30, 2.5f, 9.0f, col, 0.45f * ga * fade, 1, 0);
+                    }
+                    /* Bright hoop core */
+                    stroke_projected_polyline(r, hp2, hok, hn, 1,
+                                              0.10, 1.2f, look->low_detail ? 3.5f : 4.5f,
+                                              is_next ? 0xffffffu : col, 0.92f * fade, 1, look->low_detail);
                 }
-                /* Soft glow halo (skipped in low_detail or when gate is huge/close) */
-                if (!look->low_detail && !gate_close) {
-                    draw_world_polyline(r, &lens, pose, hoop_pts, AR_HOOP_STEPS, 1,
-                                        0.30, 2.5f, 9.0f, col, 0.45f * ga * fade, 1, 0);
-                }
-                /* Bright hoop core */
-                draw_world_polyline(r, &lens, pose, hoop_pts, AR_HOOP_STEPS, 1,
-                                    0.10, 1.2f, look->low_detail ? 3.5f : 4.5f,
-                                    is_next ? 0xffffffu : col, 0.92f * fade, 1, look->low_detail);
 
                 /* Sliding inner ring on next gate */
                 if (is_next && !look->low_detail && !gate_close) {
                     const double ph = fmod(t * 0.9, 1.0);
                     const double sc = 0.92 - 0.55 * ph;
-                    make_hoop(g, sc, hoop_pts, 28);
-                    draw_world_polyline(r, &lens, pose, hoop_pts, 28, 1,
+                    make_hoop(g, sc, hoop_pts, 24);
+                    draw_world_polyline(r, &lens, pose, hoop_pts, 24, 1,
                                         0.06, 0.8f, 2.5f, col, (float)(0.55 * (1.0 - ph)) * ga, 1, 0);
                 }
 
