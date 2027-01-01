@@ -625,7 +625,7 @@ static void ui_values(fpvos_ui *ui, const ar8030_osd_screen *screen, uint64_t no
     fpvos_ui_stats_frame *s = &ui->link_frame;
     s->video_mbps = l->linked && l->kbps > 0 ? (float)l->kbps / 1000.0f : 0.0f;
     s->link_mbps = l->linked ? (float)d.link_kbps / 1000.0f : 0.0f;
-    s->air_dbm = !l->linked ? 0.0f : fpvos_ui_air_prj(&ui->air) == FPVOS_UI_PRJ_LITE_PLUS ? fpvos_ui_air_dbm(&ui->air) : ui->air.dbm;
+    s->air_dbm = !l->linked ? 0.0f : fpvos_ui_air_rough(&ui->air) ? fpvos_ui_air_dbm(&ui->air) : ui->air.dbm;
     s->freq_mhz = l->linked ? (uint16_t)d.mhz : 0u;
     s->mcs = l->linked && d.mcs > -99 ? (int8_t)(d.mcs + 2) : -1;
     s->bw = !l->linked ? -1 : d.width_mhz == 5 ? 2 : d.width_mhz == 10 ? 3 : d.width_mhz == 20 ? 4 : d.width_mhz == 40 ? 5 : -1;
