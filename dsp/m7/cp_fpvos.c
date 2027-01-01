@@ -10,7 +10,7 @@
  *   - On FPVOS_CP_REQ_HEADER: invalidates Y_HEAD, computes 4x4 regularized MMSE-IRC
  *     precision Q = (R_nn + lambda*I)^-1, per-antenna channel H[a][k], per-subcarrier
  *     Q15 weights W[a][k] + effective power[k], rate/slope/coherence, cleans W_BUF & SAID
- *   - On FPVOS_CP_REQ_PILOTS: invalidates P_PILOT (4x96 or 4x48 scattered pilots), updates
+ *   - On FPVOS_CP_REQ_PILOTS (10 MHz only): invalidates P_PILOT (4x48 scattered pilots), updates
  *     per-antenna H[a][k] with joint CPE reference + 7-pilot raised-cosine smoothing,
  *     writes double-buffered W_BUF[next_slot], cleans cache, increments w_gen
  */

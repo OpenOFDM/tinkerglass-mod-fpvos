@@ -922,8 +922,9 @@ static void test_silence_drop_and_relink(void)
     ul_rec.cold_switch_ok = true;
     ul_rec.duration_ticks = 204800u;
 
-    for (int i = 0; i < 6 && !sim_air_stats()->linked; i++) {
-        CHECK(sim_sched_run_for_bb(1u * S2_CLK_BB_TICKS_SF) == 0);
+    /* The window is 0.8 ms of 5.6, whenever this begins */
+    for (int i = 0; i < 12 && !sim_air_stats()->linked; i++) {
+        CHECK(sim_sched_run_for_bb(S2_CLK_BB_TICKS_SF / 2u) == 0);
         ul_rec.start_bb = s2_clock_bb_ticks64();
         ul_rec.end_bb   = ul_rec.start_bb + ul_rec.duration_ticks;
         sim_air_on_goggle_tx(&ul_rec, g_tx_iq_bytes, UL_TX_SAMPLES);

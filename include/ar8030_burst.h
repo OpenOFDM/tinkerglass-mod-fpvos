@@ -45,6 +45,8 @@ typedef struct {
     int         follow;                     /* set by the caller: `h` and `power` follow the pilots from symbol to symbol */
     int         near;                       /* set by the caller: FPVOS_BEND_NEAR, ar8030_burst_still() at MCS 6, 8 and 10 */
     uint32_t    was;                        /* the size of the last data symbol's pilots */
+    int16_t     told[AR8030_BURST_TONES];   /* ar8030_burst_symbol_eq(), 20 and 40 MHz: `power` as the header had it, */
+    ar8030_ci16 rest[AR8030_BURST_TONES / 16 + 1]; /* and what the channel has become since, at every 16th tone, 8192 = as it was */
 } ar8030_burst_state;
 
 /* A symbol's window (fft samples, two antennas') to a row. `dc`: the antennas' own, shifted up like the samples, from where there is no
@@ -66,8 +68,11 @@ void ar8030_burst_symbol(const ar8030_burst_tables *t, ar8030_burst_state *st, c
 /* Transform a single antenna's window (fft samples, unity weight) with DC removal + carrier derotation into tone bins. */
 void ar8030_burst_row_ant(const ar8030_burst_tables *t, const uint32_t *turns, ar8030_ci16 dc, const ar8030_ci16 *x, int stride, ar8030_ci16 *row);
 /* Process data symbol k >= 3 whose row `x` is ALREADY per-subcarrier MRC/IRC combined (`Z[k] = sum_a Y_a * conj(W_a)`),
- * with `st->power[]` and `st->num[RATE/LESS/SHIFT/DUE]` populated by CP (`fpvos_cp_mrc_header()`). */
+ * with `st->power[]` and `st->num[RATE/LESS/SHIFT/DUE]` populated by CP (`fpvos_cp_mrc_header()`). At 20 and 40 MHz the row and `power` follow the
+ * pilots from symbol to symbol: the weights are the header's for the whole burst. */
 void ar8030_burst_symbol_eq(const ar8030_burst_tables *t, ar8030_burst_state *st, int k, ar8030_ci16 *x);
+/* The first part of that, 20 and 40 MHz: data symbol d's row turned back by what has become of the channel since the header, and `power` with it */
+void ar8030_burst_rest(const ar8030_burst_tables *t, ar8030_burst_state *st, int d, ar8030_ci16 *row);
 /* A pair's soft bits, as the decoder begins: [word][bit], > 0: a 0 */
 void ar8030_burst_llr(const ar8030_burst_tables *t, const ar8030_burst_state *st, int pair, int16_t llr[2][AR8030_LDPC_N]);
 /* Half a burst corrected, with so many passes at most: FPVOS_BURST_HEAD_WORDS words, then the bits. Returns the words left wrong. */
