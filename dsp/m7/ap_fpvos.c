@@ -2540,7 +2540,8 @@ static int cp_run_header(void) {
     const uint32_t says_f = (burst_to() && g_b.anchored) ? FPVOS_CP_F_NEED_SAYS : 0u;
     const uint32_t sway_f = (g_bench & FPVOS_RXGAIN_NO_SWAY) ? FPVOS_CP_F_SKIP_SWAY : 0u;
     const uint32_t hop_f  = burst_keeps_all() ? FPVOS_CP_F_HOP_LATER : 0u;
-    CP_CTRL->req_flags = FPVOS_CP_REQ_HEADER | irc_f | FPVOS_CP_F_FOLLOW | half_f | says_f | sway_f | hop_f;
+    const uint32_t cir_f  = (!burst_keeps_all() && g_b.snr < 250) ? FPVOS_CP_F_CIR : 0u;
+    CP_CTRL->req_flags = FPVOS_CP_REQ_HEADER | irc_f | FPVOS_CP_F_FOLLOW | half_f | says_f | sway_f | hop_f | cir_f;
     CP_CTRL->req_m = g_b.t.s.m;
     CP_CTRL->req_ants = g_b.ants;
     CP_CTRL->req_signs_hint = BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_SIGNS);
@@ -3730,7 +3731,7 @@ static uint32_t burst_step(void) {
         if (took > g_b.longest) g_b.longest = took;
         if (was == BURST_CORRECT) g_correct_bb += took, g_correct_jobs++;
         /* (four symbols kept out of the ring: what one takes, for burst_early()) */
-        if (was == BURST_KEEPS && g_b.count == 4u && g_b.kk >= 3u + g_b.raw) g_b.keep_bb = g_b.keep_bb ? (3u * g_b.keep_bb + took / 4u) / 4u : took / 4u;
+        if (was == BURST_KEEPS && g_b.count == 4u && g_b.kk > 15u) g_b.keep_bb = g_b.keep_bb ? (3u * g_b.keep_bb + took / 4u) / 4u : took / 4u;
         g_b.job = BURST_NOTHING;
         g_dsp_jobs++;
     }

@@ -907,7 +907,7 @@ static __attribute__((noinline, minsize)) uint32_t rxdfe_iqmc_sample_step(uint32
                 any_changed = 1;
             } else {
                 if (err < g_rx_iqmc_cal.best_err[a]) g_rx_iqmc_cal.best_err[a] = err;
-                uint16_t min_err = g_rx_iqmc_en[a] ? 8u : 16u;
+                uint16_t min_err = g_rx_iqmc_en[a] ? 12u : 32u;
                 if (!g_rx_iqmc_cal.locked[a] && err >= min_err) {
                     int16_t cur_w5 = g_rx_iqmc_w5[a];
                     uint16_t cur_w6 = g_rx_iqmc_w6[a] ? g_rx_iqmc_w6[a] : FPVOS_L1C_RX_IQMC_W6_UNITY;

@@ -19,9 +19,9 @@
  * 11k..160k (40..52 dB) decodes at 0.0..0.1 passes and 2.4k..7.8k (34..39 dB) stays at 0.1..0.8. Keep a wide window
  * below the compression knee so fades and close-range swings avoid gain chatter and clipping. */
 #define FPVOS_GAIN_CLIP            1000000u /* 60 dB: heavy RX compression, drop 12 dB at once */
-#define FPVOS_GAIN_HIGH            200000u  /* 53 dB: strictly below ~54.5 dB / 277k compression knee */
-#define FPVOS_GAIN_TARGET          50000u   /* 47 dB: center of 0.0-pass zone (~7 dB headroom) */
-#define FPVOS_GAIN_LOW             4000u    /* 36 dB: 17 dB hysteresis window */
+#define FPVOS_GAIN_HIGH            200000u  /* 53.0 dB: strictly below ~54.5 dB / 277k compression knee */
+#define FPVOS_GAIN_TARGET          110000u  /* 50.4 dB: high-SNR linear sweet spot for 40 MHz MCS 10 */
+#define FPVOS_GAIN_LOW             45000u   /* 46.5 dB: 6.5 dB hysteresis, prevents front-end starvation */
 #define FPVOS_GAIN_CLIP_STEPS      6u
 #define FPVOS_GAIN_TABLE_STEPS     44u      /* Band 4 RFIC gain LUT entries (0x16..0x80) */
 #define FPVOS_GAIN_MAX_DOWN        38u      /* full near-field attenuation headroom across 44-step table */

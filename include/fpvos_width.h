@@ -148,7 +148,7 @@ static inline uint64_t fpvos_width_pairs2(int mhz, int mcs) {
     return m * (mcs == 10 ? 12u : mcs >= 6 ? 8u : mcs >= 3 ? 4u : mcs == 0 || m == 1u ? 2u : 1u);
 }
 
-#define FPVOS_WIDTH_UP40_10    100       /* the same at MCS 10, which is there only because 40 MHz were not to be tried again yet */
+#define FPVOS_WIDTH_UP40_10    250       /* the same at MCS 10: 2.50 pass/pair (60/half), still <= 0.5% loss */
 #define FPVOS_WIDTH_UP40       50u       /* 1/100 passes a pair at MCS 8 up to which 40 MHz are tried: 8 a half burst */
 /* 1/100 passes a pair up to which there is enough for the next step, and the rate to begin with there; -1: any number will do, 0: none.
  * 20 MHz are 6 dB, and then MCS 3 has 2.5 left; 10 MHz are 3 */

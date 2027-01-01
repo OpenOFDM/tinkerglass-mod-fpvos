@@ -297,6 +297,7 @@ static void handle_header(uint32_t flags)
     }
 
     struct fpvos_cp_header_out hout;
+    g_mrc.cir_enable = (flags & FPVOS_CP_F_CIR) ? 1u : 0u;
     fpvos_cp_mrc_set_sfo(&g_mrc, g_ctrl.req_sfo_q32, g_ctrl.req_sfo_lead);
     fpvos_cp_mrc_header_ex(&g_mrc, y_head, lead, &quiet, ants, clip_mask,
                            (flags & FPVOS_CP_F_IRC) ? 1 : 0,
@@ -309,7 +310,7 @@ static void handle_header(uint32_t flags)
         g_hop_rest.lead1 = lead[1];
         g_hop_rest.due   = 1u;
     } else if (m == 4u && ants == 4u && g_mrc.sure &&
-               ((g_ctrl.header_cnt + 1u) <= 2u || ((g_ctrl.header_cnt + 1u) & 7u) == 0u)) {
+               ((g_ctrl.header_cnt + 1u) <= 2u || ((g_ctrl.header_cnt + 1u) & 63u) == 0u)) {
         g_spur_scan.y0    = y_addr;
         g_spur_scan.y1    = y_addr + ants * row_bytes;
         g_spur_scan.lead0 = lead[0];
@@ -367,12 +368,14 @@ static void handle_pilots(uint32_t flags)
     const uint32_t t0 = cm7_cycles();
     cm7_dsb();
 
+    fpvos_cp_ci16 y_pil_local[FPVOS_CP_MRC_MAX_ANTS][FPVOS_CP_MRC_MAX_PILOTS];
     const fpvos_cp_ci16 *y_pil[FPVOS_CP_MRC_MAX_ANTS];
     const uint32_t pil_row = np * (uint32_t)sizeof(fpvos_cp_ci16);
     for (uint32_t a = 0u; a < ants; a++) {
-        y_pil[a] = S2_PHYS_PTR(const fpvos_cp_ci16, p_addr + a * pil_row);
+        cp_copy32(y_pil_local[a], S2_PHYS_PTR(const void, p_addr + a * pil_row), pil_row);
+        y_pil[a] = y_pil_local[a];
     }
-    for (uint32_t a = ants; a < FPVOS_CP_MRC_MAX_ANTS; a++) y_pil[a] = y_pil[0];
+    for (uint32_t a = ants; a < FPVOS_CP_MRC_MAX_ANTS; a++) y_pil[a] = y_pil_local[0];
 
     fpvos_cp_ci16 *w_local_mut[FPVOS_CP_MRC_MAX_ANTS] = {
         g_mrc.w_local[0], g_mrc.w_local[1], g_mrc.w_local[2], g_mrc.w_local[3]
