@@ -2921,11 +2921,12 @@ static void burst_again(void) {
     /* The window is 20 MHz's. At 40 the reply goes out 1.3 ms sooner after the burst, and with it its header: until 2026-12-25 it was
      * spoilt when it had long gone, and of 81 half bursts none came again */
     const int32_t sooner = ((int32_t)BURST_SHIFT(20u) - (int32_t)BURST_SHIFT(g_burst_mhz)) * 100 / 12288;
+    g_b.again.most = g_loop.less ? FPVOS_AGAIN_LESS : FPVOS_AGAIN_MOST;
     for (uint32_t i = 0u; i < 2u; i++)
         if (g_b.again.bad[i]) due |= (uint32_t)fpvos_again_due(&g_b.again, i, sooner - burst_us_to(g_b.again.at[i]), sc->slot[k].state == FPVOS_SLOT_PLAYING);
     g_early.not_asked = (g_b.again.late[0] & 0xffu) | (g_b.again.late[1] & 0xffu) << 8 | (g_b.again.same & 0xffu) << 16 | (g_b.again.rows & 0xffu) << 24;
     g_early.late_us = g_b.again.late_us;
-    if (!due) return;
+    if (!due || !fpvos_loop_unsaid(&g_loop, g_b.again.row)) return;
     fpvos_loop_spoilt(&g_loop);
     g_early.spoilt++;
     volatile uint32_t *head = S2_PHYS_PTR(volatile uint32_t, sc->slot[k].addr + FPVOS_SLOT_SYM_AT);

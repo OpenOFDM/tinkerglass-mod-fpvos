@@ -550,6 +550,54 @@ static void test_rate(void) {
 #undef SAYS
 }
 
+/* A reply that is spoilt takes no request with it, and the first one for a lower rate gets through; what is far from right skips a rate */
+static void test_unsaid(void) {
+    static fpvos_reply_loop l;
+    uint32_t got[FPVOS_LOOP_WORDS], head[FPVOS_BURST_HEAD_WORDS] = { 0 };
+    const int ten = fpvos_rate_index(10), eight = fpvos_rate_index(8), six = fpvos_rate_index(6), three = fpvos_rate_index(3);
+    fpvos_loop_reset(&l);
+    l.on = 1u;
+    l.policy = FPVOS_POLICY(1, 1, ten, 1);
+    l.rate.on = l.rate.automatic = 1;
+    l.rate.max = ten;
+    l.rate.wide = 4u;
+    for (uint32_t i = 0u; i < FPVOS_SAY_RATE_SETS; i++) l.have[i] = (1u << FPVOS_RATES) - 1u;
+    l.rate.received = eight, l.rate.target = six, l.ask_left = 3u;
+    fpvos_loop_next(&l, got);
+    assert(l.ask_left == 2u && fpvos_loop_unsaid(&l, 0u) && l.ask_left == 3u);  /* one burst: that comes again first */
+    assert(fpvos_loop_unsaid(&l, 0u) && l.ask_left == 3u);                      /* given back once */
+    fpvos_loop_next(&l, got);
+    assert(!fpvos_loop_unsaid(&l, 2u) && l.ask_left == 2u && !l.less);          /* it came no better: this reply goes out */
+    fpvos_loop_next(&l, got);
+    assert(l.less == (uint32_t)six + 1u && fpvos_loop_unsaid(&l, 3u) && l.ask_left == 2u); /* it is out: the bursts are held again */
+    l.rate.target = three;                                                      /* another one has to get through as well */
+    l.gone = 1u;
+    fpvos_loop_next(&l, got);
+    assert(!fpvos_loop_unsaid(&l, 0u));
+    l.rate.received = three;
+    fpvos_loop_next(&l, got);
+    assert(!l.less);
+    l.rate.target = six, l.ask_left = 1u, l.gone = 0u;                          /* up: no hurry */
+    fpvos_loop_next(&l, got);
+    assert(!l.ask_left && fpvos_loop_unsaid(&l, 5u) && l.ask_left == 1u);
+    l.rate.target = three, l.ask_left = 0u, l.key_left = 2u;
+    fpvos_loop_next(&l, got);
+    assert(l.key_left == 1u && fpvos_loop_unsaid(&l, 0u) && l.key_left == 2u && !l.ask_left);
+
+    head[FPVOS_BURST_H_RATE] = 2u, head[FPVOS_BURST_H_PAIRS] = 16u;             /* MCS 8, 230 failing checks a pair, then 460 */
+    for (int from = eight; from >= six; from -= eight - six) for (uint32_t checks = 115u; checks <= 230u; checks += 115u) {
+        l.rate.received = eight, l.rate.target = from, l.ask_left = l.gone = 0u;
+        for (uint32_t p = 0u; p < 16u; p++) head[FPVOS_BURST_H_FAILS + p] = checks | 3u << 12 | checks << 16;
+        fpvos_loop_heard_wide(&l, head);
+        assert(l.rate.target == from);
+        fpvos_loop_heard_wide(&l, head);
+        assert(l.rate.target == (checks > 115u ? three : from) && l.ask_left == (checks > 115u ? FPVOS_FALL_TIMES : 0u));
+    }
+    l.rate.automatic = 0, l.rate.target = eight;
+    for (int i = 0; i < 9; i++) fpvos_loop_heard_wide(&l, head);
+    assert(l.rate.target == eight);
+}
+
 static void test_wave(void) {
     static ar8030_ci16 w[FPVOS_REPLY_OUT_SAMPLES];
     static uint8_t bits[FPVOS_REPLY_SYMBOLS * FPVOS_REPLY_TONES];
@@ -899,6 +947,7 @@ int main(void) {
     test_wave();
     test_loop();
     test_rate();
+    test_unsaid();
     test_loop_tpc();
     test_link();
     test_ground();
