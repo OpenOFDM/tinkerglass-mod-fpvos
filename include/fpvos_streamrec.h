@@ -48,6 +48,18 @@ typedef struct {
 /* The HUD's readings now, a few times a second */
 void fpvos_srec_readings(fpvos_srec *r, const fpvos_ui_hud_data *d, const fpvos_srec_more *more);
 
+/* Enable or disable recording the air unit's microphone (takes effect at the next recording). */
+void fpvos_srec_set_audio(fpvos_srec *r, int on);
+
+/* One stock air-unit audio packet (8-byte header + G.726LE payload, from port 2 or port 3). Copied; never blocks. */
+void fpvos_srec_audio(fpvos_srec *r, const uint8_t *data, size_t len, int port);
+
+/* A recording is active and wants the air unit's microphone stream (send cmd 0x2b en=1). */
+int fpvos_srec_wants_audio(fpvos_srec *r);
+
+/* Notify when DJI's SCREEN recorder is running (1) or stopped (0); captures mic audio and muxes it into the .MOV on stop. */
+void fpvos_srec_screen_rec(fpvos_srec *r, int on);
+
 /* A recording is asked for, and it cannot start (or go on in a new file) before a keyframe */
 int fpvos_srec_wants_key(fpvos_srec *r);
 

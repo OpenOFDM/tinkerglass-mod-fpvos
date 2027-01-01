@@ -48,6 +48,7 @@ static const setting_t SETTINGS[] = {
     { FPVOS_ROW_MAX_MCS, "Max MCS", "max_mcs", 0, 0, 0 },
     { FPVOS_ROW_PROFILE, "Link Profile", "link_profile", 0, 0, 0 },
     { FPVOS_ROW_REC_ARM, "Record on Arm", "rec_on_arm", 0, 0, 0 },
+    { FPVOS_ROW_AUDIO_REC, "Audio Record", "dvr_audio_record", 0, 0, 0 },
     { FPVOS_ROW_CROSSHAIR, "Center Crosshair", "crosshair", 0, 0, 0 },
     { FPVOS_ROW_NO_SIGNAL, "No Signal", "no_signal", 0, 0, 0 },
     { FPVOS_ROW_VOLTS, "Canopy Voltage", "volts", 0, 0, 0 },
@@ -252,7 +253,7 @@ static int32_t value_now(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, i
     const fpvos_ui_air *a = w->air;
     const int rep = w->linked && a->have_settings;
     switch (id) {
-    case FPVOS_ROW_HUD: case FPVOS_ROW_OSD: case FPVOS_ROW_THEME: case FPVOS_ROW_REC_ARM: case FPVOS_ROW_CROSSHAIR:
+    case FPVOS_ROW_HUD: case FPVOS_ROW_OSD: case FPVOS_ROW_THEME: case FPVOS_ROW_REC_ARM: case FPVOS_ROW_AUDIO_REC: case FPVOS_ROW_CROSSHAIR:
     case FPVOS_ROW_NO_SIGNAL: case FPVOS_ROW_ALERT_GOGGLES: case FPVOS_ROW_MAX_MCS: case FPVOS_ROW_PROFILE:
     case FPVOS_ROW_ALERT_KEY: case FPVOS_ROW_ALERT_PAIR: case FPVOS_ROW_ALERT_START:
     case FPVOS_ROW_VOLTS: case FPVOS_ROW_CLOCK: case FPVOS_ROW_HUD_UP: case FPVOS_ROW_HUD_INSET: case FPVOS_ROW_HUD_SCALE:
@@ -353,7 +354,7 @@ void fpvos_ui_menu_list(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, in
     case FPVOS_ROW_DEBUG:
     case FPVOS_ROW_ALERT_GOGGLES: case FPVOS_ROW_ALERT_KEY:
     case FPVOS_ROW_ALERT_PAIR: case FPVOS_ROW_ALERT_START:
-    case FPVOS_ROW_REC_ARM: case FPVOS_ROW_CROSSHAIR: case FPVOS_ROW_STANDBY: add_table(c, NULL, off_on, 2); break;
+    case FPVOS_ROW_REC_ARM: case FPVOS_ROW_AUDIO_REC: case FPVOS_ROW_CROSSHAIR: case FPVOS_ROW_STANDBY: add_table(c, NULL, off_on, 2); break;
     case FPVOS_ROW_OSD: add_table(c, NULL, osd_styles, COUNT(osd_styles)); break;
     case FPVOS_ROW_NO_SIGNAL: add(c, 0, "IDLE SCREEN"); add(c, 1, "LAST PICTURE"); break;
     case FPVOS_ROW_THEME: add_table(c, NULL, themes, COUNT(themes)); break;
@@ -715,6 +716,8 @@ static void other_rows(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, int
             snprintf(r->value, sizeof r->value, "%s", w->recording ? "OK: STOP" : "OK: START");
         }
         control(m, w, out, n, FPVOS_ROW_REC_ARM, NULL);
+        control(m, w, out, n, FPVOS_ROW_AUDIO_REC, NULL);
+        if (*n > 0) out[*n - 1].help = "Record the air unit's microphone with the video. Takes effect at the next recording.";
         LATER("Gallery");
         reading(out, n, "Folder", w->folder);
         {
@@ -1148,6 +1151,7 @@ void fpvos_ui_menu_init(fpvos_ui_menu *m) {
     m->want[FPVOS_ROW_HUD] = 1;
     m->want[FPVOS_ROW_OSD] = FPVOS_OSD_FPVOS;
     m->want[FPVOS_ROW_REC_ARM] = 0;
+    m->want[FPVOS_ROW_AUDIO_REC] = 1;
     m->want[FPVOS_ROW_CROSSHAIR] = 0;
     m->want[FPVOS_ROW_THEME] = 0;
     m->want[FPVOS_ROW_NO_SIGNAL] = 0;
