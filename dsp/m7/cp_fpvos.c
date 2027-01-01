@@ -185,8 +185,8 @@ static void spur_scan_after_header(void)
     const uint32_t row_bytes = g_mrc.tones * (uint32_t)sizeof(fpvos_cp_ci16);
     const fpvos_cp_ci16 *y0[4], *y1[4], *w[4];
     for (uint32_t a = 0u; a < 4u; a++) {
-        y0[a] = (const fpvos_cp_ci16 *)(uintptr_t)(g_spur_scan.y0 + a * row_bytes);
-        y1[a] = (const fpvos_cp_ci16 *)(uintptr_t)(g_spur_scan.y1 + a * row_bytes);
+        y0[a] = S2_PHYS_PTR(const fpvos_cp_ci16, g_spur_scan.y0 + a * row_bytes);
+        y1[a] = S2_PHYS_PTR(const fpvos_cp_ci16, g_spur_scan.y1 + a * row_bytes);
         w[a]  = g_mrc.w_local[a];
     }
     fpvos_cp_scan_spur(&g_mrc, y0, y1, g_spur_scan.lead0, g_spur_scan.lead1, w);
@@ -199,6 +199,7 @@ static void hop_rest(uint32_t seq)
 {
     if (!g_hop_rest.due) return;
     g_hop_rest.due = 0u;
+    g_spur_scan.due = 0u;
     const uint32_t row_bytes = g_mrc.tones * (uint32_t)sizeof(fpvos_cp_ci16);
     const fpvos_cp_ci16 *y1[4], *w[4];
     for (uint32_t a = 0u; a < 4u; a++) {
@@ -424,6 +425,7 @@ void s2_cp_sim_init(void)
     volatile uint8_t *p = (volatile uint8_t *)&g_ctrl;
     for (size_t i = 0u; i < sizeof(g_ctrl); i++) p[i] = 0u;
     g_hop_rest.due = 0u;
+    g_spur_scan.due = 0u;
     g_cp_sim_seen_seq = 0u;
     g_cp_sim_spin = 0u;
 
@@ -450,6 +452,7 @@ void s2_cp_sim_step(void)
         g_ctrl.ack_seq = g_cp_sim_seen_seq;
         cm7_dsb();
         hop_rest(g_cp_sim_seen_seq);
+        spur_scan_after_header();
     }
     if ((++g_cp_sim_spin & 0x3fffu) == 0u) {
         g_ctrl.heartbeat = g_ctrl.heartbeat + 1u;

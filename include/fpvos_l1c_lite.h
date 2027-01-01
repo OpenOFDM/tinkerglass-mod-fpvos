@@ -15,6 +15,19 @@
 #include "fpvos_tx_pwr.h"
 #include "fpvos_tx_sched.h"
 
+#ifndef L1C_MINSIZE
+#if defined(__clang__)
+#define L1C_MINSIZE __attribute__((minsize))
+#define L1C_COLD    __attribute__((noinline, minsize))
+#elif defined(__GNUC__)
+#define L1C_MINSIZE
+#define L1C_COLD    __attribute__((noinline))
+#else
+#define L1C_MINSIZE
+#define L1C_COLD
+#endif
+#endif
+
 /* Mailbox at L1C DTCM 0x20000000 (AP global bus address 0x71200000). */
 #define FPVOS_L1C_MAGIC             0x4c314650u /* 'PF1L' */
 #define FPVOS_L1C_VERSION           1u

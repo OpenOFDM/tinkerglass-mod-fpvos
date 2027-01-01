@@ -106,7 +106,7 @@ static struct fpvos_tx_pwr_query   g_tx_query_ch[2]; /* [0]=Ch0 (ANT0/2), [1]=Ch
 static uint8_t                     g_tx_tlm_ch;      /* chain reported in tx_tlm solved_word* */
 static uint32_t                    g_tx_thermal_ms;
 
-static __attribute__((noinline, minsize)) void tx_read_temps(int check_stale)
+static L1C_COLD void tx_read_temps(int check_stale)
 {
     uint32_t magic  = S2_REG32(FPVOS_L1C_TEMP_LOCAL + 0x00u);
     uint32_t seq[3] = {
@@ -135,7 +135,7 @@ static uint8_t                     g_tx_lb_fem_b1;
 static uint8_t                     g_tx_held;    /* the thermal monitor has TX off */
 static uint32_t                    g_tx_lpf_mult;
 
-static __attribute__((noinline, minsize)) void tx_publish_tlm(volatile struct fpvos_l1c_tx_tlm *tlm)
+static L1C_COLD void tx_publish_tlm(volatile struct fpvos_l1c_tx_tlm *tlm)
 {
     if (!tlm) return;
     const uint32_t sch = (g_tx_tlm_ch < 2u) ? (uint32_t)g_tx_tlm_ch : 0u;
@@ -209,7 +209,7 @@ static enum fpvos_l1c_status tx_apply_rf(const struct fpvos_tx_pwr_solution *sol
     return rfic_apply_tx_rf_cal(sol->tx_lane, sol, lpf_mult, &g_tx_lpf_cap);
 }
 
-static __attribute__((noinline, minsize)) enum fpvos_l1c_status tx_pwr_init(uint32_t region_id, int32_t user_cap_hdb,
+static L1C_COLD enum fpvos_l1c_status tx_pwr_init(uint32_t region_id, int32_t user_cap_hdb,
                                          volatile struct fpvos_l1c_tx_tlm *tlm)
 {
     const volatile uint8_t *pwr  = S2_PHYS_PTR(const volatile uint8_t, FPVOS_TX_PWR_TABLE_ADDR);
@@ -230,7 +230,7 @@ static __attribute__((noinline, minsize)) enum fpvos_l1c_status tx_pwr_init(uint
     return (g_tx_blobs_mask == 0x07u) ? FPVOS_L1C_OK : FPVOS_L1C_TX_REJECTED;
 }
 
-static __attribute__((noinline, minsize)) enum fpvos_l1c_status tx_pwr_set(uint32_t freq_khz, uint32_t packed_q, uint32_t dry_run,
+static L1C_COLD enum fpvos_l1c_status tx_pwr_set(uint32_t freq_khz, uint32_t packed_q, uint32_t dry_run,
                                         volatile struct fpvos_l1c_tx_tlm *tlm)
 {
     struct fpvos_tx_pwr_query q;
@@ -297,7 +297,7 @@ static __attribute__((noinline, minsize)) enum fpvos_l1c_status tx_pwr_set(uint3
 
 /* Atomically re-solve and commit a dynamic TX route (tx_cm = 1: Ch0, 2: Ch1, 3: 2T-CDD,
  * tx_b2 = Bank 2 bits [1:0], none on the N3) between bursts. Passing tx_cm == 0 disables dynamic patching. */
-static __attribute__((noinline, minsize)) enum fpvos_l1c_status tx_route_set(uint32_t freq_khz, uint8_t tx_cm, uint8_t tx_b2,
+static L1C_COLD enum fpvos_l1c_status tx_route_set(uint32_t freq_khz, uint8_t tx_cm, uint8_t tx_b2,
                                           int update_pwr, int8_t req_pwr_hdb,
                                           volatile struct fpvos_l1c_tx_tlm *tlm)
 {
@@ -331,7 +331,7 @@ static __attribute__((noinline, minsize)) enum fpvos_l1c_status tx_route_set(uin
     return FPVOS_L1C_OK;
 }
 
-static __attribute__((noinline, minsize)) void tx_pwr_recheck_on_retune(uint32_t new_freq_khz, volatile struct fpvos_l1c_tx_tlm *tlm)
+static L1C_COLD void tx_pwr_recheck_on_retune(uint32_t new_freq_khz, volatile struct fpvos_l1c_tx_tlm *tlm)
 {
     if (!g_tx_pwr_solved) return;
     tx_read_temps(0);
@@ -348,7 +348,7 @@ static __attribute__((noinline, minsize)) void tx_pwr_recheck_on_retune(uint32_t
     tx_publish_tlm(tlm);
 }
 
-static __attribute__((noinline, minsize)) enum fpvos_l1c_status tx_cal_set(uint32_t a0, uint32_t a1, uint32_t a2,
+static L1C_COLD enum fpvos_l1c_status tx_cal_set(uint32_t a0, uint32_t a1, uint32_t a2,
                                         volatile struct fpvos_l1c_tx_tlm *tlm)
 {
     uint32_t lane = a0 & 0x0fu;
@@ -367,7 +367,7 @@ static __attribute__((noinline, minsize)) enum fpvos_l1c_status tx_cal_set(uint3
     return FPVOS_L1C_OK;
 }
 
-static __attribute__((noinline, minsize)) uint32_t tx_nco_step_494m(int32_t offset_hz)
+static L1C_COLD uint32_t tx_nco_step_494m(int32_t offset_hz)
 {
     uint32_t rem = (uint32_t)(offset_hz < 0 ? -offset_hz : offset_hz);
     uint32_t step = 0u;
@@ -383,7 +383,7 @@ static __attribute__((noinline, minsize)) uint32_t tx_nco_step_494m(int32_t offs
     return (offset_hz < 0) ? (0u - step) : step;
 }
 
-static __attribute__((noinline, minsize)) void afe_tx_power_mask(uint32_t ch_mask, uint32_t on)
+static L1C_COLD void afe_tx_power_mask(uint32_t ch_mask, uint32_t on)
 {
     uint32_t m = ch_mask & ((1u << TXDFE_NUM_CH) - 1u);
     if (!m) return;
@@ -437,7 +437,7 @@ static void afe_tx2_power(uint32_t on)
 
 /* Cold-boot TXDFE CFG/STS descriptor rings, ramp LUTs, and AFE_TX clock gates
  * (Lane 2 + Lane 3 on G3; Lane 0 on N3). Returns primary TXDFE ID register readback. */
-static __attribute__((noinline, minsize)) uint32_t txdfe2_init(void)
+static L1C_COLD uint32_t txdfe2_init(void)
 {
     /* Enable TX DAC clock gates & cold-boot bias trims for all active TX lanes. */
     for (uint32_t ch = 0u; ch < TXDFE_NUM_CH; ch++) {
@@ -602,7 +602,7 @@ static void seq0_halt(void)
     cm7_dsb();
 }
 
-static __attribute__((noinline, minsize)) void tx_force_safe_off(void)
+static L1C_COLD void tx_force_safe_off(void)
 {
     /* A program still in its wait would turn the amplifier on after we turned it off. */
     if (g_rx_timer_started) seq0_halt();
@@ -623,7 +623,7 @@ static __attribute__((noinline, minsize)) void tx_force_safe_off(void)
 
 /* Zero-emission internal TX->RX loopback burst for TX IQMC & LO-leakage calibration.
  * External 5.8 GHz FEM Bank 1 is HARD-HELD at 0x00 before, during, and after the burst. */
-static __attribute__((noinline, minsize)) enum fpvos_l1c_status tx_run_loopback(uint32_t a0, uint32_t a1, uint32_t a2,
+static L1C_COLD enum fpvos_l1c_status tx_run_loopback(uint32_t a0, uint32_t a1, uint32_t a2,
                                              volatile struct fpvos_l1c_mbox *mb,
                                              volatile struct fpvos_l1c_tx_tlm *tlm)
 {
@@ -841,7 +841,7 @@ static void seq0_load_and_fire(const uint32_t *spi, uint32_t sc,
 }
 
 /* Called once per 1.000 ms BB_TIMER_0 subframe boundary (exact hardware 1 kHz tick). */
-static __attribute__((noinline, minsize)) void tx_on_1khz_tick(volatile struct fpvos_l1c_mbox *mb,
+static L1C_COLD void tx_on_1khz_tick(volatile struct fpvos_l1c_mbox *mb,
                             volatile struct fpvos_l1c_tx_tlm *tlm)
 {
     volatile uint32_t *shm = S2_PHYS_PTR(volatile uint32_t, L1C_CTRL_SHM_ADDR);
@@ -938,7 +938,7 @@ static void tx_poll_completion(volatile struct fpvos_l1c_mbox *mb)
 }
 
 /* Service one-shot L1C_RFC_CMD ('RFC1') for `fpvos_view tx-cal`. */
-static __attribute__((noinline, minsize)) void tx_poll_oneshot(volatile struct fpvos_l1c_mbox *mb)
+static L1C_COLD void tx_poll_oneshot(volatile struct fpvos_l1c_mbox *mb)
 {
     struct l1c_rfc_cmd_shm *cmd = S2_PHYS_PTR(struct l1c_rfc_cmd_shm, L1C_RFC_CMD_ADDR);
     volatile uint32_t *shm = S2_PHYS_PTR(volatile uint32_t, L1C_CTRL_SHM_ADDR);

@@ -89,7 +89,7 @@ static uint16_t g_rx_iqmc_w6[RXDFE_NUM_LANES];
 static uint8_t  g_rx_iqmc_gen;
 #define g_rx_door2_words (g_rx_door2_is_long ? DOOR2_RING_LONG : DOOR2_RING_WORDS)
 static int      g_rx_timer_started;
-static __attribute__((minsize)) void rxdfe_stop(void);
+static L1C_MINSIZE void rxdfe_stop(void);
 
 /* Symbolic Sparrow2 RXDFE 40-word descriptor bitfields (matching docs/SPARROW2_RXDFE.md). */
 #define RXDFE_D0_SEG(cp0, fft_log2, cp1) (((uint32_t)(cp1) << 17) | ((uint32_t)(fft_log2) << 13) | (uint32_t)(cp0))
@@ -143,7 +143,7 @@ static inline uint32_t rxdfe_lane_base(unsigned lane)
     return RXDFE_LANE0_BASE + lane * RXDFE_LANE_STRIDE;
 }
 
-static __attribute__((noinline, minsize)) void rxdfe_fill_slot(unsigned lane, uint32_t slot,
+static L1C_COLD void rxdfe_fill_slot(unsigned lane, uint32_t slot,
                             const struct fpvos_l1c_rxdfe_cfg *rc,
                             uint32_t nco_step, uint32_t resamp_step)
 {
@@ -191,7 +191,7 @@ static __attribute__((noinline, minsize)) void rxdfe_fill_slot(unsigned lane, ui
     if (g_rx_seq[lane] >= 255u) g_rx_seq[lane] = 0u;
 }
 
-static __attribute__((minsize)) void rxdfe_init_lane(unsigned lane, const struct fpvos_l1c_rxdfe_cfg *rc,
+static L1C_MINSIZE void rxdfe_init_lane(unsigned lane, const struct fpvos_l1c_rxdfe_cfg *rc,
                             uint32_t nco_step, uint32_t resamp_step)
 {
     uint32_t rst_bit = 1u << (lane + 1u);
@@ -228,7 +228,7 @@ static __attribute__((minsize)) void rxdfe_init_lane(unsigned lane, const struct
     cm7_isb();
 }
 
-static __attribute__((minsize)) void rxdfe_start_modem_timer(void)
+static L1C_MINSIZE void rxdfe_start_modem_timer(void)
 {
     if (g_rx_timer_started) return;
     uint32_t mux = S2_REG32(MDM_CLK_BASE + 0x00u);
@@ -263,7 +263,7 @@ static void rxdfe_door2_stop(void)
     cm7_dsb();
 }
 
-static __attribute__((minsize)) void rxdfe_door2_arm(uint32_t ant_mask, uint32_t ring_base,
+static L1C_MINSIZE void rxdfe_door2_arm(uint32_t ant_mask, uint32_t ring_base,
                             uint32_t lane_stride, uint32_t ring_words)
 {
     for (uint32_t off = 0x4cu; off <= 0xb4u; off += 4u) {
@@ -293,7 +293,7 @@ static __attribute__((minsize)) void rxdfe_door2_arm(uint32_t ant_mask, uint32_t
     g_rx_door2_wr0 = S2_REG32(DOOR2_WR_CNT);
 }
 
-static __attribute__((minsize)) void rxdfe_arm_dump_dma(uint32_t ring_base, uint32_t ring_len)
+static L1C_MINSIZE void rxdfe_arm_dump_dma(uint32_t ring_base, uint32_t ring_len)
 {
     for (uint32_t off = 0x4cu; off <= 0xb4u; off += 4u) {
         S2_REG32(BUS_QOS_BASE + off) = 0x00040060u;
@@ -328,7 +328,7 @@ static __attribute__((minsize)) void rxdfe_arm_dump_dma(uint32_t ring_base, uint
 }
 
 #define RXDFE_START_TICKS 4096u /* the list below is through */
-static __attribute__((minsize)) void rxdfe_fire_start_seq(uint32_t ant_mask)
+static L1C_MINSIZE void rxdfe_fire_start_seq(uint32_t ant_mask)
 {
     uint32_t m = (ant_mask & 0x0fu) << 18;
     S2_REG32(0x52000c14u) = 0u;
@@ -378,7 +378,7 @@ static __attribute__((minsize)) void rxdfe_fire_start_seq(uint32_t ant_mask)
     for (uint32_t w = 0u; w < 8000u && fpvos_sched_sub(fpvos_sched_lin(bb_timer_read()), t0) < RXDFE_START_TICKS; w++) cm7_nop();
 }
 
-static __attribute__((noinline, minsize)) void rxdfe_strobe_boundary(void)
+static L1C_COLD void rxdfe_strobe_boundary(void)
 {
     if (g_rx_active_mask == 0u) return;
 
@@ -422,7 +422,7 @@ static __attribute__((noinline, minsize)) void rxdfe_strobe_boundary(void)
     }
 }
 
-static __attribute__((minsize)) enum fpvos_l1c_status rxdfe_start(uint32_t ant_mask, uint32_t rate_mode,
+static L1C_MINSIZE enum fpvos_l1c_status rxdfe_start(uint32_t ant_mask, uint32_t rate_mode,
                                          uint32_t nco_step, uint32_t custom_step,
                                          uint32_t want_door2)
 {
@@ -505,7 +505,7 @@ static __attribute__((minsize)) enum fpvos_l1c_status rxdfe_start(uint32_t ant_m
     return FPVOS_L1C_OK;
 }
 
-static __attribute__((minsize)) void rxdfe_switch_rate_live(uint32_t rate_mode, uint32_t custom_step, uint32_t want_door2)
+static L1C_MINSIZE void rxdfe_switch_rate_live(uint32_t rate_mode, uint32_t custom_step, uint32_t want_door2)
 {
     uint32_t mask = g_rx_active_mask;
     uint32_t nco  = g_rx_nco_step;
@@ -630,7 +630,7 @@ static __attribute__((noinline)) void rxdfe_measure_power(volatile uint32_t pwr_
 
 /* Optional FIQ1 ring copy (0x73280000, 4 x 64 KiB) for non-ring callers such as `tx-cal`.
  * Deinterleaves one antenna from IQ_RING_BASE (8 B/sample 2-ant 16-bit) into FIQ_RING_BASE. */
-static __attribute__((minsize)) void rxdfe_publish_fiq1(volatile uint32_t *l1c_shm, const volatile uint32_t rx_pwr[4])
+static L1C_MINSIZE void rxdfe_publish_fiq1(volatile uint32_t *l1c_shm, const volatile uint32_t rx_pwr[4])
 {
     if (l1c_shm[0] != FIQ_MAGIC_WORD || g_rx_active_mask == 0u || g_rx_block_bytes != 122880u) return;
     uint32_t cur = S2_REG32(DUMP_DMA_BASE + 0x5cu);
@@ -714,7 +714,7 @@ static uint32_t rxdfe_iqmc_mask_word(void)
     return (mask & 0x0fu) | ((uint32_t)g_rx_iqmc_gen << 8);
 }
 
-static __attribute__((minsize)) uint32_t rxdfe_set_iqmc(unsigned lane, uint32_t en, int16_t w5, uint16_t w6, int strobe)
+static L1C_MINSIZE uint32_t rxdfe_set_iqmc(unsigned lane, uint32_t en, int16_t w5, uint16_t w6, int strobe)
 {
     lane &= 3u;
     if (en) {
@@ -762,10 +762,10 @@ static struct {
     uint32_t last_var;
 } g_rx_iqmc_cal;
 
-static __attribute__((noinline, minsize)) void rxdfe_iqmc_publish_tlm(void)
+static L1C_COLD void rxdfe_iqmc_publish_tlm(void)
 {
     volatile struct fpvos_rx_iqmc_tlm *t =
-        (volatile struct fpvos_rx_iqmc_tlm *)(uintptr_t)FPVOS_L1C_RX_IQMC_TLM_ADDR;
+        S2_PHYS_PTR(volatile struct fpvos_rx_iqmc_tlm, FPVOS_L1C_RX_IQMC_TLM_ADDR);
     t->en_mask   = rxdfe_iqmc_mask_word();
     t->updates   = g_rx_iqmc_cal.updates;
     t->rollbacks = g_rx_iqmc_cal.rollbacks;
@@ -784,13 +784,13 @@ static __attribute__((noinline, minsize)) void rxdfe_iqmc_publish_tlm(void)
     cm7_dsb();
 }
 
-static __attribute__((noinline, minsize)) void rxdfe_iqmc_cal_reset(void)
+static L1C_COLD void rxdfe_iqmc_cal_reset(void)
 {
     volatile uint8_t *p = (volatile uint8_t *)&g_rx_iqmc_cal;
     for (size_t i = 0u; i < sizeof(g_rx_iqmc_cal); i++) p[i] = 0u;
 }
 
-static __attribute__((noinline, minsize)) uint32_t rxdfe_iqmc_sample_step(uint32_t ring_off_words, uint32_t ctx_word, uint32_t wr_snap)
+static L1C_COLD uint32_t rxdfe_iqmc_sample_step(uint32_t ring_off_words, uint32_t ctx_word, uint32_t wr_snap)
 {
     if (!g_rx_door2_en || g_rx_active_mask != 0x0fu || g_rx_door2_words < 16384u) {
         return rxdfe_iqmc_mask_word();
@@ -853,7 +853,7 @@ static __attribute__((noinline, minsize)) uint32_t rxdfe_iqmc_sample_step(uint32
         uint32_t idx = off;
         const uint32_t base = g_rx_ring_base + a * DOOR2_LANE_STRIDE;
         for (uint32_t k = 0u; k < 256u; k++) {
-            const volatile int16_t *p = (const volatile int16_t *)(uintptr_t)(base + idx * 4u);
+            const volatile int16_t *p = S2_PHYS_PTR(const volatile int16_t, base + idx * 4u);
             int32_t vi = p[0], vq = p[1];
             sum_i += vi; sum_q += vq;
             vii += (uint32_t)(vi * vi);
@@ -947,7 +947,7 @@ static __attribute__((noinline, minsize)) uint32_t rxdfe_iqmc_sample_step(uint32
     return rxdfe_iqmc_mask_word();
 }
 
-static __attribute__((minsize)) uint32_t rxdfe_reset_iqmc(void)
+static L1C_MINSIZE uint32_t rxdfe_reset_iqmc(void)
 {
     for (unsigned lane = 0u; lane < RXDFE_NUM_LANES; lane++) {
         g_rx_iqmc_en[lane] = 0u;
@@ -977,7 +977,7 @@ static void rxdfe_set_dcoc_bypass(int bypass)
     rxdfe_strobe_boundary();
 }
 
-static __attribute__((minsize)) int rxdfe_measure_dc(uint32_t ant_mask, int32_t mean_i[4], int32_t mean_q[4])
+static L1C_MINSIZE int rxdfe_measure_dc(uint32_t ant_mask, int32_t mean_i[4], int32_t mean_q[4])
 {
     for (unsigned a = 0u; a < 4u; a++) { mean_i[a] = 0; mean_q[a] = 0; }
     uint32_t mask = (ant_mask ? ant_mask : g_rx_active_mask) & 0x0fu;
@@ -1063,7 +1063,7 @@ static __attribute__((minsize)) int rxdfe_measure_dc(uint32_t ant_mask, int32_t 
     return 1;
 }
 
-static __attribute__((minsize)) void rxdfe_stop(void)
+static L1C_MINSIZE void rxdfe_stop(void)
 {
     g_rx_active_mask = 0u;
     S2_REG32(MDM_SEQ0_CTRL + 0x10u) = 0u;

@@ -44,8 +44,8 @@
 #define FPVOS_HARQ_MATCH_SEQ   2u
 
 #ifndef FPVOS_HARQ_COLD
-#if defined(__GNUC__) || defined(__clang__)
-#define FPVOS_HARQ_COLD __attribute__((noinline, minsize))
+#if defined(__clang__)
+#define FPVOS_HARQ_COLD __attribute__((minsize))
 #else
 #define FPVOS_HARQ_COLD
 #endif

@@ -80,7 +80,7 @@ static uint8_t  g_agc_quiet[4];
 
 #define FPVOS_L1C_AGC_MAX_STEP 40u /* -35 dB floor for pre-lock AGC (genuine IQ_RING power) */
 
-static __attribute__((noinline, minsize)) void clear_mbox(void)
+static L1C_COLD void clear_mbox(void)
 {
     volatile uint8_t *p = (volatile uint8_t *)&g_mbox;
     for (size_t i = 0u; i < sizeof(g_mbox); i++) p[i] = 0u;
@@ -112,7 +112,7 @@ static void agc_reset(int enable)
 
 /* Pre-lock AGC runs at 125 Hz (every 8 ms) ONLY while g_agc_auto != 0 (before AP takes
  * gain ownership via CMD_SET_GAIN_STEPS), eliminating L1C SHARERAM contention during RX. */
-static __attribute__((noinline, minsize)) void agc_on_8ms_tick(void)
+static L1C_COLD void agc_on_8ms_tick(void)
 {
     uint32_t mask = g_mbox.ant_mask & 0x0fu;
     if (!g_agc_auto || g_tx_active || mask == 0u) return;
@@ -161,7 +161,7 @@ static uint8_t gain_step(uint32_t ant, int32_t db)
 #endif
 }
 
-static __attribute__((noinline, minsize)) enum fpvos_l1c_status handle_tune(uint32_t freq_arg, uint32_t mode_arg, int32_t gain_arg)
+static L1C_COLD enum fpvos_l1c_status handle_tune(uint32_t freq_arg, uint32_t mode_arg, int32_t gain_arg)
 {
     /* Accept either Band-4 nf (< 0x10000, e.g. 0x0a5d = 5839 MHz) or center frequency in kHz. */
     uint32_t lo_khz, nf, freq_mhz;
@@ -320,7 +320,7 @@ static void hop_poll(void)
     cm7_dsb();
 }
 
-static __attribute__((noinline, minsize)) uint32_t dispatch_cmd(uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2)
+static L1C_COLD uint32_t dispatch_cmd(uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2)
 {
     switch (op) {
     case FPVOS_L1C_CMD_QUERY:
