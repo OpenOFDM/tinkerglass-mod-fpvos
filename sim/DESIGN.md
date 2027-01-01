@@ -614,6 +614,12 @@ void sim_chan_push_dl_samples(uint64_t start_bb64, uint32_t n_samples,
                               const ar8030_ci16 *air_iq, uint32_t air_rate_hz,
                               bool air_active, bool goggle_tx_active);
 
+/* One burst pushed in pieces (sim_air_step()): level, multipath, sway, spurs and SFO are the whole burst's, whatever the pieces */
+void sim_chan_burst_begin(sim_chan_burst_t *b, uint64_t start_bb64, const ar8030_ci16 *iq,
+                          uint32_t n_samples, uint32_t rate_hz);
+void sim_chan_push_dl_piece(const sim_chan_burst_t *b, uint32_t from, uint32_t n_samples,
+                            bool goggle_tx_active);
+
 /* Compute SNR (dB) seen at air unit for a goggles UL TX burst */
 double sim_chan_eval_ul_snr_db(double goggle_tx_dbm, uint32_t bw_mhz);
 ```
@@ -670,6 +676,11 @@ const sim_air_stats_t *sim_air_stats(void);
 | Used tones (`m * 432`) | `432` (`m=1`) | `864` (`m=2`, note `contract.json` `tones_10m=866` incl. guards) | `1728` (`m=4`) | `1728` (`m=4`) |
 | TDD cycle (`fpvos_wide.h:35`) | **`5,633.96 us`** (`177,229,057` Q8) | **`5,633.96 us`** | **`5,633.96 us`** | **`4,233.64 us`** (`133,178,799` Q8) |
 | DL burst / UL offset | `~2.6 ms` / `3,298 us` | `~2.6 ms` (`+150 us` shift) | `~2.6 ms` (`+110 us` shift) | `~1.35 ms` (`-1,271 us` shift vs 5 MHz) |
+| Ahead of symbol 0 (`fpvos_wide_shape.before`) | symbol 0 goes on backwards for 31/16 of its FFT: `177 us` (the bridge looks for where that begins) | Same | Same | `88.6 us` |
+| Symbol 0's amplitude against the other symbols | `1` | `1.5` | `1.5` | `1.5` |
+| Change of width | `fpvos_wide_carry()`'s distance holds from symbol 0 to symbol 0, not from where the bursts begin | Same | Same | Same |
+| Control message without a hop (`fpvos_hop.h`) | command `1`; `5` in the last two bursts before another width | Same | Same | Same |
+| Carrier seen by the bridge | `SIM_RX_LO_CFO_HZ` (`-480,062 Hz`) as `sim_rf_params_t.cfo_hz`: the goggles' LO is that far off, and the bridge takes it out | Same | Same | Same |
 | Header angle (`FPVOS_BURST_SYM0_TURN`) | `0°` | `33.6°` (`401099233u`) | `33.6°` | `33.6°` |
 | Header control message | 96-bit rate-1/2 LDPC (`52` control bits, CRC-16/XMODEM); `o = 218` | `o = 2` | `o = 1617` | `o = 1617` |
 | MCS & LDPC (`n=2304, z=96`) | MCS `-1, 0, 3, 5, 6` (R1/2, R3/4) | MCS `-1..10` (R1/2, R3/4, R2/3) | MCS `-1..10` | MCS `-1..10` |

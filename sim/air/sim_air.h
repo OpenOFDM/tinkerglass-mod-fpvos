@@ -49,7 +49,7 @@ typedef struct sim_air_stats {
 int  sim_air_init(const sim_air_cfg_t *cfg, sim_rf_params_t *rf);
 
 /* Advance virtual air-unit time to now_bb64, emitting TDD DL bursts and inter-burst
- * silence into sim_chan_push_dl_samples(). */
+ * silence into sim_chan_push_dl_piece() / sim_chan_push_dl_samples(). */
 void sim_air_step(uint64_t now_bb64);
 
 /* Evaluate a goggles UL TX burst against reply timing, cold-switching, PA-OFF loopback,

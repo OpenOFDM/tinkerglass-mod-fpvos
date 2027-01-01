@@ -56,12 +56,33 @@ typedef struct sim_rf_params {
 int  sim_chan_init(uint64_t seed, s2_board_t board, const sim_rf_params_t *p);
 void sim_chan_update(const sim_rf_params_t *p);
 
+/* The goggles' oscillator is 480,062.5 Hz off the channel, and the bridge takes that out of every burst (fpvos_wide_step()):
+ * sim_rf_params_t.cfo_hz for a link that the bridge itself receives. */
+#define SIM_RX_LO_CFO_HZ (-480062)
+
 /* Synthesize 4-antenna complex int16 samples at active RXDFE rate (11.2/15.36/22.4/44.8 MS/s)
  * and write directly into Door 2 planar rings (0x732e0000 + l*286720) or DUMP_DMA interleaved ring. */
 void sim_chan_push_dl_samples(uint64_t start_bb64, uint32_t n_samples,
                               uint32_t sample_rate_hz,
                               const ar8030_ci16 *air_iq, uint32_t air_rate_hz,
                               bool air_active, bool goggle_tx_active);
+
+/* One burst that is pushed in pieces, as the air unit sends it. Level, multipath, sway, spurs and the sample clock's offset are those of
+ * the whole burst, whatever the pieces: with sim_chan_push_dl_samples() each piece would be a burst of its own. */
+typedef struct sim_chan_burst {
+    const ar8030_ci16 *iq;
+    uint32_t           n_samples;
+    uint32_t           rate_hz;
+    uint64_t           start_bb64;
+    double             mean_p;     /* of all its samples */
+    double             pa_renorm;  /* for pa_compression_k as it was at the beginning */
+} sim_chan_burst_t;
+
+void sim_chan_burst_begin(sim_chan_burst_t *b, uint64_t start_bb64, const ar8030_ci16 *iq,
+                          uint32_t n_samples, uint32_t rate_hz);
+/* Its samples from..from + n_samples - 1 */
+void sim_chan_push_dl_piece(const sim_chan_burst_t *b, uint32_t from, uint32_t n_samples,
+                            bool goggle_tx_active);
 
 /* Replay recorded 4-antenna planar complex int16 IQ buffers into Door 2 or DUMP_DMA ring.
  * `iq_per_ant[a]` points to `n_samples` complex int16 samples for antenna `a` (NULL -> zeros).
