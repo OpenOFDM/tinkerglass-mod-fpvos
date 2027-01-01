@@ -37,12 +37,7 @@ static int16_t g_pwr16[FPVOS_CP_MRC_MAX_TONES];
 __attribute__((noinline))
 static void cp_copy32(void *dst_p, const void *src_p, uint32_t nbytes)
 {
-#ifdef FPVOS_HOST_SIM
-    volatile uint32_t *d32 = (volatile uint32_t *)dst_p;
-    const volatile uint32_t *s32 = (const volatile uint32_t *)src_p;
-    uint32_t nwords = nbytes >> 2;
-    for (uint32_t i = 0u; i < nwords; i++) d32[i] = s32[i];
-#else
+#if defined(__arm__)
     uint32_t dst = (uint32_t)(uintptr_t)dst_p;
     uint32_t src = (uint32_t)(uintptr_t)src_p;
     uint32_t bulk = nbytes & ~31u;
@@ -62,8 +57,12 @@ static void cp_copy32(void *dst_p, const void *src_p, uint32_t nbytes)
     uint32_t rem = (nbytes - bulk) >> 2;
     uint32_t *d32 = (uint32_t *)(uintptr_t)dst;
     const uint32_t *s32 = (const uint32_t *)(uintptr_t)src;
-    while (rem--) *d32++ = *s32++;
+#else /* simulated: sim/, test/fpvos_twin.c */
+    uint32_t rem = nbytes >> 2;
+    uint32_t *d32 = (uint32_t *)dst_p;
+    const uint32_t *s32 = (const uint32_t *)src_p;
 #endif
+    while (rem--) *d32++ = *s32++;
 }
 
 static void pack_power_dup(uint32_t base, const int16_t *pwr16, uint32_t tones)
