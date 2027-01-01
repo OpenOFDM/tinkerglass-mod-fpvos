@@ -1,0 +1,639 @@
+/*
+ * fpvos_ar_render.c — Low-CPU 60 Hz AR race gates software rasterizer (fpvos_ar_render.h).
+ *
+ * Parts of the gate visual layout are derived from kestrel-gnd (https://github.com/gehee/kestrel-gnd, GPL-3.0):
+ * ar/scene.cpp.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only
+ */
+#include "fpvos_ar_render.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+#if defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
+#define AR_HAS_NEON 1
+#else
+#define AR_HAS_NEON 0
+#endif
+
+#define AR_NEAR_M       0.5
+#define AR_GHOST_NEAR_M 3.0
+#define AR_HOOP_STEPS   40
+#define AR_STREAK_S     0.4
+#define AR_LINE_BELOW_M 1.25
+
+static uint64_t render_now_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+
+static inline void tile_mark(uint64_t *bits, int tx, int ty) {
+    if (tx < 0 || tx >= FPVOS_AR_TILES_X || ty < 0 || ty >= FPVOS_AR_TILES_YH) return;
+    const int idx = ty * FPVOS_AR_TILES_X + tx;
+    bits[idx >> 6] |= 1ull << (idx & 63);
+}
+
+static inline void tile_mark_rect(uint64_t *bits, int x0, int y0, int x1, int y1) {
+    if (x1 < 0 || y1 < 0 || x0 >= FPVOS_AR_CANVAS_W || y0 >= FPVOS_AR_CANVAS_H) return;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 >= FPVOS_AR_CANVAS_W) x1 = FPVOS_AR_CANVAS_W - 1;
+    if (y1 >= FPVOS_AR_CANVAS_H) y1 = FPVOS_AR_CANVAS_H - 1;
+    const int tx0 = x0 >> 3, tx1 = x1 >> 3, ty0 = y0 >> 3, ty1 = y1 >> 3;
+    for (int ty = ty0; ty <= ty1; ty++)
+        for (int tx = tx0; tx <= tx1; tx++)
+            tile_mark(bits, tx, ty);
+}
+
+/* Straight-alpha ARGB8888 src-over dst (both 0xAARRGGBB). */
+static inline uint32_t blend_over_u32(uint32_t dst, uint8_t sr, uint8_t sg, uint8_t sb, uint8_t sa) {
+    if (sa == 0u) return dst;
+    if (sa == 255u || (dst >> 24) == 0u) {
+        return ((uint32_t)sa << 24) | ((uint32_t)sr << 16) | ((uint32_t)sg << 8) | (uint32_t)sb;
+    }
+    const uint32_t da = dst >> 24;
+    const uint32_t inv = 255u - sa;
+    const uint32_t out_a = sa + ((da * inv + 127u) / 255u);
+    if (out_a == 0u) return 0u;
+    const uint32_t dr = (dst >> 16) & 0xffu, dg = (dst >> 8) & 0xffu, db = dst & 0xffu;
+    const uint32_t r = (sr * sa + ((dr * da * inv) / 255u)) / out_a;
+    const uint32_t g = (sg * sa + ((dg * da * inv) / 255u)) / out_a;
+    const uint32_t b = (sb * sa + ((db * da * inv) / 255u)) / out_a;
+    return (out_a << 24) | ((r > 255u ? 255u : r) << 16) | ((g > 255u ? 255u : g) << 8) | (b > 255u ? 255u : b);
+}
+
+/* Additive-style glow into straight-alpha ARGB8888: lifts RGB and raises alpha by sa. */
+static inline uint32_t blend_glow_u32(uint32_t dst, uint8_t sr, uint8_t sg, uint8_t sb, uint8_t sa) {
+    if (sa == 0u) return dst;
+    const uint32_t da = dst >> 24;
+    if (da == 0u) {
+        return ((uint32_t)sa << 24) | ((uint32_t)sr << 16) | ((uint32_t)sg << 8) | (uint32_t)sb;
+    }
+    uint32_t out_a = da + sa;
+    if (out_a > 255u) out_a = 255u;
+    uint32_t dr = (dst >> 16) & 0xffu, dg = (dst >> 8) & 0xffu, db = dst & 0xffu;
+    dr += (sr * sa) >> 8; if (dr > 255u) dr = 255u;
+    dg += (sg * sa) >> 8; if (dg > 255u) dg = 255u;
+    db += (sb * sa) >> 8; if (db > 255u) db = 255u;
+    return (out_a << 24) | (dr << 16) | (dg << 8) | db;
+}
+
+/* Draw one anti-aliased capsule segment (x0,y0)-(x1,y1) with half-width `hw` (in 960x540 pixels). */
+static void draw_capsule(fpvos_ar_renderer *r, float x0, float y0, float x1, float y1,
+                         float hw, uint32_t rgb, float alpha, int is_glow) {
+    if (alpha <= 0.004f || hw < 0.4f) return;
+    const float pad = hw + 1.0f;
+    int minx = (int)floorf((x0 < x1 ? x0 : x1) - pad);
+    int maxx = (int)ceilf((x0 > x1 ? x0 : x1) + pad);
+    int miny = (int)floorf((y0 < y1 ? y0 : y1) - pad);
+    int maxy = (int)ceilf((y0 > y1 ? y0 : y1) + pad);
+    if (maxx < 0 || maxy < 0 || minx >= FPVOS_AR_CANVAS_W || miny >= FPVOS_AR_CANVAS_H) return;
+    if (minx < 0) minx = 0;
+    if (miny < 0) miny = 0;
+    if (maxx >= FPVOS_AR_CANVAS_W) maxx = FPVOS_AR_CANVAS_W - 1;
+    if (maxy >= FPVOS_AR_CANVAS_H) maxy = FPVOS_AR_CANVAS_H - 1;
+
+    tile_mark_rect(r->curr_dirty, minx, miny, maxx, maxy);
+
+    const float vx = x1 - x0, vy = y1 - y0;
+    const float len2 = vx * vx + vy * vy;
+    const float inv_len2 = len2 > 1e-6f ? 1.0f / len2 : 0.0f;
+    const float inv_hw = 1.0f / hw;
+    const float hw2 = hw * hw;
+    const uint8_t cr = (uint8_t)((rgb >> 16) & 0xffu);
+    const uint8_t cg = (uint8_t)((rgb >> 8) & 0xffu);
+    const uint8_t cb = (uint8_t)(rgb & 0xffu);
+    const float a_scale = alpha * 255.0f;
+
+    for (int y = miny; y <= maxy; y++) {
+        uint32_t *row = r->px + (size_t)y * FPVOS_AR_CANVAS_W;
+        const float py = (float)y + 0.5f - y0;
+        int x = minx;
+#if AR_HAS_NEON
+        const float32x4_t v_vx = vdupq_n_f32(vx), v_vy = vdupq_n_f32(vy);
+        const float32x4_t v_inv = vdupq_n_f32(inv_len2), v_hw2 = vdupq_n_f32(hw2);
+        const float32x4_t v_ihw = vdupq_n_f32(inv_hw), v_asc = vdupq_n_f32(a_scale);
+        const float32x4_t v_zero = vdupq_n_f32(0.0f), v_one = vdupq_n_f32(1.0f);
+        const float32x4_t v_py = vdupq_n_f32(py);
+        const float32x4_t v_pyvy = vmulq_n_f32(v_py, vy);
+        const float32x4_t v_step = { 0.5f, 1.5f, 2.5f, 3.5f };
+        for (; x + 3 <= maxx; x += 4) {
+            const float32x4_t v_px = vaddq_f32(vdupq_n_f32((float)x - x0), v_step);
+            float32x4_t v_t = vmulq_f32(vmlaq_f32(v_pyvy, v_px, v_vx), v_inv);
+            v_t = vminq_f32(v_one, vmaxq_f32(v_zero, v_t));
+            const float32x4_t v_dx = vmlsq_f32(v_px, v_t, v_vx);
+            const float32x4_t v_dy = vmlsq_f32(v_py, v_t, v_vy);
+            const float32x4_t v_d2 = vmlaq_f32(vmulq_f32(v_dx, v_dx), v_dy, v_dy);
+            const uint32x4_t mask = vcltq_f32(v_d2, v_hw2);
+            if (vmaxvq_u32(mask) == 0u) continue;
+            const float32x4_t v_cov = vsubq_f32(v_one, vmulq_f32(vsqrtq_f32(v_d2), v_ihw));
+            const int32x4_t v_ia = vcvtnq_s32_f32(vmulq_f32(v_cov, v_asc));
+            uint32_t m_arr[4];
+            int32_t ia_arr[4];
+            vst1q_u32(m_arr, mask);
+            vst1q_s32(ia_arr, v_ia);
+            for (int k = 0; k < 4; k++) {
+                if (!m_arr[k] || ia_arr[k] <= 0) continue;
+                const uint8_t sa = (uint8_t)(ia_arr[k] > 255 ? 255 : ia_arr[k]);
+                row[x + k] = is_glow ? blend_glow_u32(row[x + k], cr, cg, cb, sa)
+                                     : blend_over_u32(row[x + k], cr, cg, cb, sa);
+            }
+        }
+#endif
+        for (; x <= maxx; x++) {
+            const float px = (float)x + 0.5f - x0;
+            float t = (px * vx + py * vy) * inv_len2;
+            if (t < 0.0f) t = 0.0f;
+            else if (t > 1.0f) t = 1.0f;
+            const float dx = px - t * vx, dy = py - t * vy;
+            const float d2 = dx * dx + dy * dy;
+            if (d2 >= hw2) continue;
+            const float cov = 1.0f - sqrtf(d2) * inv_hw;
+            const int ia = (int)(cov * a_scale + 0.5f);
+            if (ia <= 0) continue;
+            const uint8_t sa = (uint8_t)(ia > 255 ? 255 : ia);
+            row[x] = is_glow ? blend_glow_u32(row[x], cr, cg, cb, sa)
+                             : blend_over_u32(row[x], cr, cg, cb, sa);
+        }
+    }
+}
+
+typedef struct {
+    float x, y, w;
+} ar_p2;
+
+static void draw_world_polyline(fpvos_ar_renderer *r, const fpvos_ar_lens *lens, const fpvos_ar_pose *pose,
+                                const fpvos_ar_vec3 *pts, int n, int closed,
+                                double width_m, float min_px, float max_px,
+                                uint32_t rgb, float alpha, int is_glow) {
+    if (n < 2 || alpha <= 0.004f) return;
+    ar_p2 p2[64];
+    uint8_t ok[64];
+    if (n > 64) n = 64;
+    const fpvos_ar_quat qc = ar_qconj(pose->q);
+    for (int i = 0; i < n; i++) {
+        const fpvos_ar_vec3 c = ar_rotate(qc, ar_vsub(pts[i], pose->p));
+        const double d = ar_vnorm(c);
+        double u = 0.0, v = 0.0;
+        if (d < AR_NEAR_M || !ar_lens_project(lens, c, &u, &v)) {
+            ok[i] = 0;
+            continue;
+        }
+        double w = lens->f * width_m / d;
+        if (w < min_px) w = min_px;
+        if (w > max_px) w = max_px;
+        p2[i].x = (float)u;
+        p2[i].y = (float)v;
+        p2[i].w = (float)w;
+        ok[i] = 1;
+    }
+    const int segs = closed ? n : n - 1;
+    for (int i = 0; i < segs; i++) {
+        const int j = (i + 1) % n;
+        if (!ok[i] || !ok[j]) continue;
+        /* Skip wrap-around jumps across the fisheye edge */
+        const float dx = p2[j].x - p2[i].x, dy = p2[j].y - p2[i].y;
+        if (dx * dx + dy * dy > (float)(FPVOS_AR_CANVAS_W * FPVOS_AR_CANVAS_W) * 0.36f) continue;
+        const float hw = 0.5f * (p2[i].w + p2[j].w);
+        draw_capsule(r, p2[i].x, p2[i].y, p2[j].x, p2[j].y, hw, rgb, alpha, is_glow);
+    }
+}
+
+static void make_hoop(const fpvos_ar_gate_ned *g, double scale, fpvos_ar_vec3 *out, int steps) {
+    const fpvos_ar_vec3 right = ar_gate_right(g);
+    const double rad = g->size * 0.5 * scale;
+    for (int i = 0; i < steps; i++) {
+        const double a = 2.0 * FPVOS_AR_PI * i / steps;
+        const double ca = cos(a) * rad, sa = sin(a) * rad;
+        out[i] = ar_v3(g->c.x + right.x * ca, g->c.y + right.y * ca, g->c.z - sa);
+    }
+}
+
+/* Compact 5x7 uppercase ASCII bitmap font for AR HUD labels, timers, and banners */
+static const uint8_t *ar_glyph_5x7(char c) {
+    static const uint8_t SP[7] = { 0, 0, 0, 0, 0, 0, 0 };
+    static const uint8_t DIG[10][7] = {
+        { 0x0e, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0e }, { 0x04, 0x0c, 0x04, 0x04, 0x04, 0x04, 0x0e },
+        { 0x0e, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1f }, { 0x1e, 0x01, 0x01, 0x0e, 0x01, 0x01, 0x1e },
+        { 0x02, 0x06, 0x0a, 0x12, 0x1f, 0x02, 0x02 }, { 0x1f, 0x10, 0x1e, 0x01, 0x01, 0x11, 0x0e },
+        { 0x06, 0x08, 0x10, 0x1e, 0x11, 0x11, 0x0e }, { 0x1f, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08 },
+        { 0x0e, 0x11, 0x11, 0x0e, 0x11, 0x11, 0x0e }, { 0x0e, 0x11, 0x11, 0x0f, 0x01, 0x02, 0x0c },
+    };
+    static const uint8_t AZ[26][7] = {
+        { 0x0e, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11 }, /* A */ { 0x1e, 0x11, 0x11, 0x1e, 0x11, 0x11, 0x1e }, /* B */
+        { 0x0e, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0e }, /* C */ { 0x1c, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1c }, /* D */
+        { 0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f }, /* E */ { 0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x10 }, /* F */
+        { 0x0e, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0f }, /* G */ { 0x11, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11 }, /* H */
+        { 0x0e, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0e }, /* I */ { 0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0c }, /* J */
+        { 0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11 }, /* K */ { 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1f }, /* L */
+        { 0x11, 0x1b, 0x15, 0x15, 0x11, 0x11, 0x11 }, /* M */ { 0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11 }, /* N */
+        { 0x0e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e }, /* O */ { 0x1e, 0x11, 0x11, 0x1e, 0x10, 0x10, 0x10 }, /* P */
+        { 0x0e, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0d }, /* Q */ { 0x1e, 0x11, 0x11, 0x1e, 0x14, 0x12, 0x11 }, /* R */
+        { 0x0f, 0x10, 0x10, 0x0e, 0x01, 0x01, 0x1e }, /* S */ { 0x1f, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04 }, /* T */
+        { 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e }, /* U */ { 0x11, 0x11, 0x11, 0x11, 0x11, 0x0a, 0x04 }, /* V */
+        { 0x11, 0x11, 0x11, 0x15, 0x15, 0x1b, 0x11 }, /* W */ { 0x11, 0x11, 0x0a, 0x04, 0x0a, 0x11, 0x11 }, /* X */
+        { 0x11, 0x11, 0x0a, 0x04, 0x04, 0x04, 0x04 }, /* Y */ { 0x1f, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1f }, /* Z */
+    };
+    static const uint8_t DOT[7]   = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x0c, 0x0c };
+    static const uint8_t COLON[7] = { 0x00, 0x0c, 0x0c, 0x00, 0x0c, 0x0c, 0x00 };
+    static const uint8_t PLUS[7]  = { 0x00, 0x04, 0x04, 0x1f, 0x04, 0x04, 0x00 };
+    static const uint8_t MINUS[7] = { 0x00, 0x00, 0x00, 0x1f, 0x00, 0x00, 0x00 };
+    static const uint8_t SLASH[7] = { 0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10 };
+    if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+    if (c >= '0' && c <= '9') return DIG[c - '0'];
+    if (c >= 'A' && c <= 'Z') return AZ[c - 'A'];
+    if (c == '.') return DOT;
+    if (c == ':') return COLON;
+    if (c == '+') return PLUS;
+    if (c == '-') return MINUS;
+    if (c == '/') return SLASH;
+    return SP;
+}
+
+/* Draw uppercase string into 960x540 canvas with dark pill backing; align: 0=left, 1=center, 2=right */
+static void draw_text_pill(fpvos_ar_renderer *r, const char *str, int x, int y, int scale, int align, uint32_t rgb, uint8_t bg_a) {
+    if (!str || !*str || scale < 1) return;
+    const int len = (int)strlen(str);
+    const int gw = len * 6 * scale - scale;
+    const int gh = 7 * scale;
+    int lx = align == 1 ? x - gw / 2 : align == 2 ? x - gw : x;
+    const int pad = 3 * scale / 2 + 2;
+    const int x0 = lx - pad, y0 = y - pad, x1 = lx + gw + pad, y1 = y + gh + pad;
+    if (x1 < 0 || y1 < 0 || x0 >= FPVOS_AR_CANVAS_W || y0 >= FPVOS_AR_CANVAS_H) return;
+    tile_mark_rect(r->curr_dirty, x0, y0, x1, y1);
+    if (bg_a > 0u) {
+        for (int py = y0; py <= y1; py++) {
+            if (py < 0 || py >= FPVOS_AR_CANVAS_H) continue;
+            uint32_t *row = r->px + (size_t)py * FPVOS_AR_CANVAS_W;
+            for (int px = x0; px <= x1; px++) {
+                if (px < 0 || px >= FPVOS_AR_CANVAS_W) continue;
+                row[px] = blend_over_u32(row[px], 4, 10, 18, bg_a);
+            }
+        }
+    }
+    const uint32_t fg = 0xff000000u | (rgb & 0x00ffffffu);
+    for (int k = 0; k < len; k++) {
+        const uint8_t *bm = ar_glyph_5x7(str[k]);
+        for (int gy = 0; gy < 7; gy++) {
+            for (int gx = 0; gx < 5; gx++) {
+                if (!(bm[gy] & (0x10u >> gx))) continue;
+                for (int sy = 0; sy < scale; sy++) {
+                    const int py = y + gy * scale + sy;
+                    if (py < 0 || py >= FPVOS_AR_CANVAS_H) continue;
+                    for (int sx = 0; sx < scale; sx++) {
+                        const int px = lx + gx * scale + sx;
+                        if (px < 0 || px >= FPVOS_AR_CANVAS_W) continue;
+                        r->px[(size_t)py * FPVOS_AR_CANVAS_W + (size_t)px] = fg;
+                    }
+                }
+            }
+        }
+        lx += 6 * scale;
+    }
+}
+
+static void draw_gate_number(fpvos_ar_renderer *r, int num, int cx, int cy, uint32_t rgb) {
+    char buf[8];
+    snprintf(buf, sizeof buf, "%d", num);
+    draw_text_pill(r, buf, cx, cy - 7, 2, 1, rgb, 165);
+}
+
+static void draw_race_hud(fpvos_ar_renderer *r, const fpvos_ar_race_text *rt, const fpvos_ar_look *look) {
+    if (!rt) return;
+    const int rx = FPVOS_AR_CANVAS_W - 18;
+    int ry = 16;
+
+    /* GPS satellite status pill (top-right): NO FIX / <8 red / <14 amber / >=14 plain */
+    char gbuf[24];
+    uint32_t gcol = look->text;
+    if (rt->gps_fix < 2 || rt->gps_sats <= 0) {
+        snprintf(gbuf, sizeof gbuf, "GPS NO FIX");
+        gcol = 0xff4d40u;
+    } else {
+        snprintf(gbuf, sizeof gbuf, "GPS %d", rt->gps_sats);
+        if (rt->gps_sats < 8) gcol = 0xff4d40u;
+        else if (rt->gps_sats < 14) gcol = look->warn;
+    }
+    draw_text_pill(r, gbuf, rx, ry, 1, 2, gcol, 150);
+    ry += 16;
+
+    /* Lap / recording panel (top-right) */
+    if (rt->recording) {
+        char buf[32];
+        snprintf(buf, sizeof buf, "REC %d GATES", rt->gates);
+        draw_text_pill(r, buf, rx, ry, 2, 2, look->accent, 170);
+        ry += 24;
+    } else if (rt->show) {
+        char buf[40], tb[20];
+        if (rt->in_lap) {
+            fpvos_ar_format_time(rt->lap_s, tb, sizeof tb);
+            snprintf(buf, sizeof buf, "L%d %s", rt->lap_num, tb);
+            draw_text_pill(r, buf, rx, ry, 2, 2, look->text, 170);
+            ry += 24;
+        } else if (rt->course[0]) {
+            draw_text_pill(r, rt->course, rx, ry, 1, 2, look->data, 150);
+            ry += 16;
+        }
+        if (rt->have_delta) {
+            snprintf(buf, sizeof buf, "%+.2f", rt->delta_s);
+            draw_text_pill(r, buf, rx, ry, 2, 2, rt->delta_s <= 0.0 ? look->accent : look->warn, 160);
+            ry += 24;
+        }
+        if (rt->best_s > 0.0) {
+            fpvos_ar_format_time(rt->best_s, tb, sizeof tb);
+            snprintf(buf, sizeof buf, "BEST %s", tb);
+            draw_text_pill(r, buf, rx, ry, 1, 2, look->data, 150);
+        }
+    }
+
+    /* Top-center warning / flash banner */
+    if (rt->no_heading) {
+        draw_text_pill(r, "NO HEADING YET - FLY FORWARD", FPVOS_AR_CANVAS_W / 2, 22, 2, 1, look->warn, 185);
+    } else if (rt->flash[0]) {
+        draw_text_pill(r, rt->flash, FPVOS_AR_CANVAS_W / 2, 26, 2, 1, rt->flash_best ? look->accent : look->text, 185);
+    }
+
+    /* 15 s post-landing race summary card */
+    if (rt->summary.show && rt->summary.n_laps > 0) {
+        const fpvos_ar_summary *m = &rt->summary;
+        char l1[48], l2[48], l3[48], b1[16], b2[16], b3[16];
+        fpvos_ar_format_time(m->best, b1, sizeof b1);
+        fpvos_ar_format_time(m->avg, b2, sizeof b2);
+        fpvos_ar_format_time(m->last, b3, sizeof b3);
+        snprintf(l1, sizeof l1, "%s  %d LAPS%s", m->course[0] ? m->course : "RACE", m->n_laps, m->new_best ? "  NEW BEST" : "");
+        snprintf(l2, sizeof l2, "BEST %s   AVG %s", b1, b2);
+        snprintf(l3, sizeof l3, "LAST %s", b3);
+        const int cx = FPVOS_AR_CANVAS_W / 2, cy = FPVOS_AR_CANVAS_H / 2 - 36;
+        draw_text_pill(r, l1, cx, cy, 2, 1, m->new_best ? look->accent : look->text, 200);
+        draw_text_pill(r, l2, cx, cy + 26, 2, 1, look->data, 190);
+        draw_text_pill(r, l3, cx, cy + 52, 2, 1, look->text, 185);
+    }
+}
+
+static void draw_offscreen_arrow(fpvos_ar_renderer *r, fpvos_ar_vec3 cdir, uint32_t rgb) {
+    const double h = hypot(cdir.x, cdir.y);
+    if (h < 1e-6) return;
+    const float ux = (float)(cdir.x / h), uy = (float)(cdir.y / h);
+    const float cx = FPVOS_AR_CANVAS_W * 0.5f, cy = FPVOS_AR_CANVAS_H * 0.5f;
+    const float rx = cx - 44.0f, ry = cy - 32.0f;
+    const float tx = fabsf(ux) > 1e-4f ? rx / fabsf(ux) : 1e9f;
+    const float ty = fabsf(uy) > 1e-4f ? ry / fabsf(uy) : 1e9f;
+    const float t = tx < ty ? tx : ty;
+    const float tipx = cx + ux * t, tipy = cy + uy * t;
+    const float px = -uy, py = ux;
+    const float bx = tipx - ux * 18.0f, by = tipy - uy * 18.0f;
+    draw_capsule(r, bx + px * 11.0f, by + py * 11.0f, tipx, tipy, 3.0f, 0x000000u, 0.7f, 0);
+    draw_capsule(r, bx - px * 11.0f, by - py * 11.0f, tipx, tipy, 3.0f, 0x000000u, 0.7f, 0);
+    draw_capsule(r, bx + px * 11.0f, by + py * 11.0f, tipx, tipy, 1.8f, rgb, 0.95f, 1);
+    draw_capsule(r, bx - px * 11.0f, by - py * 11.0f, tipx, tipy, 1.8f, rgb, 0.95f, 1);
+}
+
+void fpvos_ar_render_init(fpvos_ar_renderer *r) {
+    memset(r, 0, sizeof *r);
+}
+
+void fpvos_ar_render_clear(fpvos_ar_renderer *r) {
+    for (int w = 0; w < FPVOS_AR_TILE_WORDS; w++) {
+        uint64_t m = r->prev_dirty[w] | r->curr_dirty[w];
+        while (m) {
+            const int bit = __builtin_ctzll(m);
+            m &= m - 1ull;
+            const int idx = (w << 6) + bit;
+            const int tx = idx % FPVOS_AR_TILES_X, ty = idx / FPVOS_AR_TILES_X;
+            const int y0 = ty * FPVOS_AR_TILE_SZ;
+            const int y1 = (y0 + FPVOS_AR_TILE_SZ < FPVOS_AR_CANVAS_H) ? (y0 + FPVOS_AR_TILE_SZ) : FPVOS_AR_CANVAS_H;
+            for (int y = y0; y < y1; y++) {
+                memset(r->px + (size_t)y * FPVOS_AR_CANVAS_W + (size_t)(tx * FPVOS_AR_TILE_SZ), 0, FPVOS_AR_TILE_SZ * 4u);
+            }
+        }
+    }
+    memset(r->prev_dirty, 0, sizeof r->prev_dirty);
+    memset(r->curr_dirty, 0, sizeof r->curr_dirty);
+    memset(r->union_dirty, 0, sizeof r->union_dirty);
+}
+
+void fpvos_ar_look_from_theme(fpvos_ar_look *look, int theme_idx) {
+    static const struct { uint32_t text, data, accent, warn; } T[5] = {
+        { 0xffffffu, 0x00e6ffu, 0xb3ff00u, 0xffb826u }, /* KESTREL */
+        { 0xfff5e6u, 0xffb021u, 0xff6b1au, 0xffe838u }, /* EMBER */
+        { 0xffffffu, 0x8fd4ffu, 0x00e6ffu, 0xffb826u }, /* ICE */
+        { 0xffffffu, 0xcfd9deu, 0xffffffu, 0xffb826u }, /* MONO */
+        { 0xffffffu, 0x7dc4ffu, 0xd46bffu, 0xffc42eu }, /* VIOLET */
+    };
+    if (theme_idx < 0 || theme_idx >= 5) theme_idx = 0;
+    look->text = T[theme_idx].text;
+    look->data = T[theme_idx].data;
+    look->accent = T[theme_idx].accent;
+    look->ghost = 0x7dc4ffu;
+    look->warn = T[theme_idx].warn;
+    look->glow_alpha = 0.5f;
+    look->day_rim = 1;
+    look->low_detail = 0;
+}
+
+void fpvos_ar_render_draw(fpvos_ar_renderer *r, const fpvos_ar_session *s, const fpvos_ar_pose *pose,
+                          const fpvos_ar_race_text *rt, double t, const fpvos_ar_look *look) {
+    const uint64_t t0 = render_now_us();
+
+    /* Clear only tiles drawn on the previous frame */
+    for (int w = 0; w < FPVOS_AR_TILE_WORDS; w++) {
+        uint64_t m = r->prev_dirty[w];
+        while (m) {
+            const int bit = __builtin_ctzll(m);
+            m &= m - 1ull;
+            const int idx = (w << 6) + bit;
+            const int tx = idx % FPVOS_AR_TILES_X, ty = idx / FPVOS_AR_TILES_X;
+            const int y0 = ty * FPVOS_AR_TILE_SZ;
+            const int y1 = (y0 + FPVOS_AR_TILE_SZ < FPVOS_AR_CANVAS_H) ? (y0 + FPVOS_AR_TILE_SZ) : FPVOS_AR_CANVAS_H;
+            for (int y = y0; y < y1; y++) {
+                memset(r->px + (size_t)y * FPVOS_AR_CANVAS_W + (size_t)(tx * FPVOS_AR_TILE_SZ), 0, FPVOS_AR_TILE_SZ * 4u);
+            }
+        }
+    }
+    memset(r->curr_dirty, 0, sizeof r->curr_dirty);
+
+    if (s && pose && pose->att && pose->north && pose->pos && s->n_gates > 0) {
+        /* Half-res lens matching 960x540 canvas */
+        fpvos_ar_lens lens = s->cfg.lens;
+        const double sx = (double)FPVOS_AR_CANVAS_W / (double)(lens.w > 0 ? lens.w : 1920);
+        lens.w = FPVOS_AR_CANVAS_W;
+        lens.h = FPVOS_AR_CANVAS_H;
+        lens.f *= sx;
+        lens.cx *= sx;
+        lens.cy *= sx;
+
+        const float ga = look->glow_alpha > 0.05f ? look->glow_alpha : 0.5f;
+        const int next = s->race.next_gate;
+
+        /* Racing line between consecutive gates */
+        if (s->line_on && !s->recording && s->n_gates >= 2) {
+            fpvos_ar_vec3 line_pts[FPVOS_AR_MAX_GATES + 1];
+            for (int i = 0; i < s->n_gates; i++) {
+                line_pts[i] = ar_v3(s->gates[i].c.x, s->gates[i].c.y, s->gates[i].c.z + AR_LINE_BELOW_M);
+            }
+            line_pts[s->n_gates] = line_pts[0];
+            draw_world_polyline(r, &lens, pose, line_pts, s->n_gates + 1, 0,
+                                0.14, 1.0f, 3.0f, look->data, 0.35f * ga, 1);
+        }
+
+        /* Draw gates (farther/non-next first, next gate on top) */
+        fpvos_ar_vec3 hoop_pts[AR_HOOP_STEPS];
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; i < s->n_gates; i++) {
+                const int is_next = (!s->recording && i == next);
+                if ((pass == 0 && is_next) || (pass == 1 && !is_next)) continue;
+
+                const fpvos_ar_gate_ned *g = &s->gates[i];
+                const double dist = ar_vnorm(ar_vsub(g->c, pose->p));
+                const uint32_t col = is_next ? look->accent : look->data;
+                const float fade = is_next ? 1.0f : (dist > 150.0 ? 0.35f : 0.65f);
+
+                make_hoop(g, 1.0, hoop_pts, AR_HOOP_STEPS);
+
+                /* Dark contrast rim in day mode */
+                if (look->day_rim) {
+                    draw_world_polyline(r, &lens, pose, hoop_pts, AR_HOOP_STEPS, 1,
+                                        0.26, 2.2f, 10.0f, 0x000000u, 0.55f * fade, 0);
+                }
+                /* Soft glow halo (skipped in low_detail) */
+                if (!look->low_detail) {
+                    draw_world_polyline(r, &lens, pose, hoop_pts, AR_HOOP_STEPS, 1,
+                                        0.30, 2.5f, 11.0f, col, 0.45f * ga * fade, 1);
+                }
+                /* Bright hoop core */
+                draw_world_polyline(r, &lens, pose, hoop_pts, AR_HOOP_STEPS, 1,
+                                    0.10, 1.2f, 4.5f, is_next ? 0xffffffu : col, 0.92f * fade, 1);
+
+                /* Sliding inner ring on next gate */
+                if (is_next && !look->low_detail) {
+                    const double ph = fmod(t * 0.9, 1.0);
+                    const double sc = 0.92 - 0.55 * ph;
+                    make_hoop(g, sc, hoop_pts, 28);
+                    draw_world_polyline(r, &lens, pose, hoop_pts, 28, 1,
+                                        0.06, 0.8f, 2.5f, col, (float)(0.55 * (1.0 - ph)) * ga, 1);
+                }
+
+                /* Gate number badge above top of hoop */
+                const fpvos_ar_vec3 top = ar_v3(g->c.x, g->c.y, g->c.z - g->size * 0.58);
+                const fpvos_ar_vec3 ctop = ar_rotate(ar_qconj(pose->q), ar_vsub(top, pose->p));
+                double u = 0.0, v = 0.0;
+                if (ar_vnorm(ctop) > AR_NEAR_M && ar_lens_project(&lens, ctop, &u, &v) &&
+                    ar_lens_inside(&lens, u, v, 12.0)) {
+                    draw_gate_number(r, i + 1, (int)lround(u), (int)lround(v), col);
+                }
+
+                /* Off-screen arrow for next gate */
+                if (is_next) {
+                    const fpvos_ar_vec3 cc = ar_rotate(ar_qconj(pose->q), ar_vsub(g->c, pose->p));
+                    double cu = 0.0, cv = 0.0;
+                    if (!ar_lens_project(&lens, cc, &cu, &cv) || !ar_lens_inside(&lens, cu, cv, 16.0)) {
+                        draw_offscreen_arrow(r, cc, col);
+                    }
+                }
+
+                /* Pass flash ring */
+                const double age = t - s->pass_t[i];
+                if (age >= 0.0 && age < AR_STREAK_S) {
+                    const float pf = (float)(1.0 - age / AR_STREAK_S);
+                    make_hoop(g, 1.0 + 0.35 * (age / AR_STREAK_S), hoop_pts, 32);
+                    draw_world_polyline(r, &lens, pose, hoop_pts, 32, 1,
+                                        0.16, 1.5f, 7.0f, 0xffffffu, 0.85f * pf, 1);
+                }
+            }
+        }
+
+        /* Best-lap ghost beacon */
+        fpvos_ar_vec3 gp;
+        if (s->ghost_on && !s->recording && fpvos_ar_race_ghost_at(&s->race, t, &gp)) {
+            const fpvos_ar_vec3 gc = ar_rotate(ar_qconj(pose->q), ar_vsub(gp, pose->p));
+            const double gd = ar_vnorm(gc);
+            double gu = 0.0, gv = 0.0;
+            if (gd > AR_GHOST_NEAR_M && ar_lens_project(&lens, gc, &gu, &gv) && ar_lens_inside(&lens, gu, gv, 8.0)) {
+                const float rad = (float)(lens.f * 0.45 / gd);
+                const float rr = rad < 3.0f ? 3.0f : (rad > 14.0f ? 14.0f : rad);
+                draw_capsule(r, (float)gu - rr, (float)gv, (float)gu + rr, (float)gv, 2.0f, look->ghost, 0.85f, 1);
+                draw_capsule(r, (float)gu, (float)gv - rr, (float)gu, (float)gv + rr, 2.0f, look->ghost, 0.85f, 1);
+            }
+        }
+    }
+
+    draw_race_hud(r, rt, look);
+
+    uint32_t cnt = 0u;
+    for (int w = 0; w < FPVOS_AR_TILE_WORDS; w++) {
+        r->union_dirty[w] = r->prev_dirty[w] | r->curr_dirty[w];
+        r->prev_dirty[w] = r->curr_dirty[w];
+        cnt += (uint32_t)__builtin_popcountll(r->union_dirty[w]);
+    }
+    r->dirty_tiles = cnt;
+    r->last_render_us = (uint32_t)(render_now_us() - t0);
+}
+
+static inline uint32_t hud_over_ar(uint32_t ar_px, uint32_t hud_px) {
+    const uint8_t ha = (uint8_t)(hud_px >> 24);
+    if (ha == 0u) return ar_px;
+    if (ha == 255u || (ar_px >> 24) == 0u) return hud_px;
+    return blend_over_u32(ar_px, (uint8_t)(hud_px >> 16), (uint8_t)(hud_px >> 8), (uint8_t)hud_px, ha);
+}
+
+void fpvos_ar_render_blit_1080p(const fpvos_ar_renderer *r, uint32_t *dst_1080p,
+                                const uint32_t *hud_over_1080p, fpvos_ink *out_ink) {
+    if (!r || !dst_1080p) return;
+    for (int w = 0; w < FPVOS_AR_TILE_WORDS; w++) {
+        uint64_t m = r->union_dirty[w];
+        while (m) {
+            const int bit = __builtin_ctzll(m);
+            m &= m - 1ull;
+            const int idx = (w << 6) + bit;
+            const int tx = idx % FPVOS_AR_TILES_X, ty = idx / FPVOS_AR_TILES_X;
+            const int sx0 = tx * FPVOS_AR_TILE_SZ;
+            const int sy0 = ty * FPVOS_AR_TILE_SZ;
+            const int sy1 = (sy0 + FPVOS_AR_TILE_SZ < FPVOS_AR_CANVAS_H) ? (sy0 + FPVOS_AR_TILE_SZ) : FPVOS_AR_CANVAS_H;
+            const int dx0 = sx0 * 2;
+            const int dx1 = dx0 + FPVOS_AR_TILE_SZ * 2;
+
+            for (int sy = sy0; sy < sy1; sy++) {
+                const uint32_t *src = r->px + (size_t)sy * FPVOS_AR_CANVAS_W + (size_t)sx0;
+                const int dy0 = sy * 2;
+                uint32_t *d0 = dst_1080p + (size_t)dy0 * FPVOS_INK_W + (size_t)dx0;
+                uint32_t *d1 = d0 + FPVOS_INK_W;
+                if (out_ink) {
+                    fpvos_ink_add(out_ink, dy0, dx0, dx1);
+                    fpvos_ink_add(out_ink, dy0 + 1, dx0, dx1);
+                }
+
+                if (!hud_over_1080p) {
+#if AR_HAS_NEON
+                    uint32x4_t a = vld1q_u32(src);
+                    uint32x4_t b = vld1q_u32(src + 4);
+                    uint32x4_t a0 = vzip1q_u32(a, a), a1 = vzip2q_u32(a, a);
+                    uint32x4_t b0 = vzip1q_u32(b, b), b1 = vzip2q_u32(b, b);
+                    vst1q_u32(d0, a0); vst1q_u32(d0 + 4, a1); vst1q_u32(d0 + 8, b0); vst1q_u32(d0 + 12, b1);
+                    vst1q_u32(d1, a0); vst1q_u32(d1 + 4, a1); vst1q_u32(d1 + 8, b0); vst1q_u32(d1 + 12, b1);
+#else
+                    for (int k = 0; k < FPVOS_AR_TILE_SZ; k++) {
+                        const uint32_t v = src[k];
+                        d0[k * 2] = v; d0[k * 2 + 1] = v;
+                        d1[k * 2] = v; d1[k * 2 + 1] = v;
+                    }
+#endif
+                } else {
+                    const uint32_t *h0 = hud_over_1080p + (size_t)dy0 * FPVOS_INK_W + (size_t)dx0;
+                    const uint32_t *h1 = h0 + FPVOS_INK_W;
+                    for (int k = 0; k < FPVOS_AR_TILE_SZ; k++) {
+                        const uint32_t v = src[k];
+                        d0[k * 2]     = hud_over_ar(v, h0[k * 2]);
+                        d0[k * 2 + 1] = hud_over_ar(v, h0[k * 2 + 1]);
+                        d1[k * 2]     = hud_over_ar(v, h1[k * 2]);
+                        d1[k * 2 + 1] = hud_over_ar(v, h1[k * 2 + 1]);
+                    }
+                }
+            }
+        }
+    }
+}

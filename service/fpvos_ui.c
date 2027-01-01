@@ -31,6 +31,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "fpvos_ar.h"
 #include "fpvos_beep.h"
 #include "fpvos_bind.h"
 #include "fpvos_channels.h"
@@ -87,6 +88,7 @@ struct fpvos_ui {
     uint64_t motion_video_us; /* atomic: the last picture */
     fpvos_ui_cfg cfg;
     fpvos_ui_hud *hud;
+    fpvos_ar *ar;
     pthread_t thread;
     int done, gone; /* atomic: stop asked for; the screen layer takes no picture */
     int alerts_off; /* atomic: bit FPVOS_TONE_* */
@@ -112,6 +114,7 @@ struct fpvos_ui {
     int have_act;
     pid_t writer; /* the settings page's writer, 0: none */
     int fc_armed; /* -1: nothing says */
+    int ar_course_last;
     int tight;    /* atomic: LEAD TIGHT is chosen */
     int linked_was, armed_last, bound;
     uint64_t armed_at, flying_since, pairing_since, bound_at, heard_us[5];
@@ -194,6 +197,8 @@ static void ui_motion_picture(fpvos_ui *ui, const uint8_t *annexb, size_t len) {
 int fpvos_ui_au(fpvos_ui *ui, const uint8_t *annexb, size_t len, int keyframe, uint64_t time_us) {
     if (!ui) return 0;
     ui_motion_picture(ui, annexb, len);
+    const int cam = __atomic_load_n(&ui->motion_cam, __ATOMIC_RELAXED);
+    fpvos_ar_on_au(ui->ar, annexb, len, cam == 2, ui_now_us());
     if (!ui->srec) return 0;
     fpvos_srec_au(ui->srec, annexb, len, keyframe, time_us);
     return fpvos_srec_wants_key(ui->srec);
@@ -201,6 +206,7 @@ int fpvos_ui_au(fpvos_ui *ui, const uint8_t *annexb, size_t len, int keyframe, u
 
 void fpvos_ui_picture(fpvos_ui *ui, const fpvos_lat_one *one, uint64_t shown_us, uint32_t lost) {
     if (!ui) return;
+    if (one->capture) fpvos_ar_on_picture(ui->ar, one->capture, ui_now_us());
     uint32_t skipped = 0u;
     fpvos_video_stats(ui->cfg.video, NULL, NULL, &skipped, NULL);
     pthread_mutex_lock(&ui->history_mu);
@@ -487,6 +493,7 @@ static int ui_osd_armed(const ar8030_osd_screen *o) {
 int fpvos_ui_armed(const fpvos_ui *ui) { return ui ? __atomic_load_n(&ui->fc_armed, __ATOMIC_RELAXED) : -1; }
 
 int fpvos_ui_lead_tight(const fpvos_ui *ui) { return ui ? __atomic_load_n(&ui->tight, __ATOMIC_RELAXED) : 0; }
+int fpvos_ui_ar_wanted(const fpvos_ui *ui) { return ui ? fpvos_ar_enabled(ui->ar) : 0; }
 
 static fpvos_ui_menu_world ui_world(const fpvos_ui *ui, uint64_t now) {
     static uint8_t ch[FPVOS_NCH];
@@ -527,6 +534,7 @@ static void ui_values(fpvos_ui *ui, const ar8030_osd_screen *screen, uint64_t no
     ui->fc = ui->parser.fc;
     ui->parser.fc.heard = 0u;
     pthread_mutex_unlock(&ui->mu);
+    fpvos_ar_on_fc(ui->ar, &ui->fc, now);
     ui->linked_was = l->linked;
     /* no settings report: the mode is that of the pictures coming in */
     if (l->linked && !ui->air.have_settings && l->video_width)
@@ -647,22 +655,40 @@ static void *ui_mover(void *ctx) {
         const uint64_t at = ui_now_us();
         if (next <= at) next = at + FPVOS_MOTION_STEP_US;
         usleep((useconds_t)(next - at));
-        if (!__atomic_load_n(&ui->motion_on, __ATOMIC_RELAXED)) continue;
-        pthread_mutex_lock(&ui->motion_mu);
-        fpvos_motion_in in = ui->motion_in;
-        pthread_mutex_unlock(&ui->motion_mu);
+        const int motion_on = __atomic_load_n(&ui->motion_on, __ATOMIC_RELAXED);
+        const int ar_on = fpvos_ar_enabled(ui->ar);
+        if (!motion_on && !ar_on) continue;
+        const uint64_t now_tick = ui_now_us();
+        /* Preferred zero-lock path: render AR directly to dedicated hardware-scaled OSD0 plane */
+        const int ar_hw = ar_on && fpvos_ar_render_tick_hw(ui->ar, ui->cfg.video, now_tick);
+        if (!motion_on && ar_hw) continue;
+        fpvos_motion_in in;
+        if (motion_on) {
+            pthread_mutex_lock(&ui->motion_mu);
+            in = ui->motion_in;
+            pthread_mutex_unlock(&ui->motion_mu);
+        }
         pthread_mutex_lock(&s->mu);
-        if (s->live && s->scale > 0.0f) {
-            const uint64_t now = ui_now_us(), last = __atomic_load_n(&ui->motion_video_us, __ATOMIC_RELAXED);
-            if (!last || (now > last && now - last > 400000u)) in.cam_us = in.fc_us = 0u; /* no link: back to the middle */
-            int ox, oy;
-            fpvos_motion_step(&s->motion, &in, s->scale, now, &ox, &oy);
-            if (ox != s->ox || oy != s->oy) {
-                fpvos_ink dirty;
-                s->ox = ox, s->oy = oy;
-                fpvos_compose(&s->composed, s->px, &s->panels[s->front], s->fixed[s->front], &s->ink[s->front], ox, oy, 0, &dirty);
-                (void)fpvos_video_overlay_show_dirty(ui->cfg.video, s->px, &dirty);
+        if (s->live) {
+            const uint64_t now = ui_now_us();
+            fpvos_ink dirty;
+            fpvos_ink_reset(&dirty);
+            int push = 0;
+            if (motion_on && s->scale > 0.0f) {
+                const uint64_t last = __atomic_load_n(&ui->motion_video_us, __ATOMIC_RELAXED);
+                if (!last || (now > last && now - last > 400000u)) in.cam_us = in.fc_us = 0u; /* no link: back to the middle */
+                int ox, oy;
+                fpvos_motion_step(&s->motion, &in, s->scale, now, &ox, &oy);
+                if (ox != s->ox || oy != s->oy) {
+                    s->ox = ox, s->oy = oy;
+                    fpvos_compose(&s->composed, s->px, &s->panels[s->front], s->fixed[s->front], &s->ink[s->front], ox, oy, 0, &dirty);
+                    push = 1;
+                }
             }
+            if (ar_on && !ar_hw) {
+                if (fpvos_ar_render_tick(ui->ar, s->px, s->fixed[s->front], &dirty, now)) push = 1;
+            }
+            if (push) (void)fpvos_video_overlay_show_dirty(ui->cfg.video, s->px, &dirty);
         }
         pthread_mutex_unlock(&s->mu);
     }
@@ -773,6 +799,15 @@ static void *ui_thread(void *arg) {
         w = ui_world(ui, now);
         if (dji) fpvos_ui_menu_close(&ui->menu, &w);
         const int32_t *on = ui->menu.want;
+        fpvos_ar_set_enabled(ui->ar, on[FPVOS_ROW_AR_GATES] == 1);
+        fpvos_ar_set_ghost(ui->ar, on[FPVOS_ROW_AR_GHOST] == 1);
+        fpvos_ar_set_fov(ui->ar, (int)on[FPVOS_ROW_AR_FOV]);
+        fpvos_ar_set_record(ui->ar, on[FPVOS_ROW_AR_RECORD] == 1);
+        fpvos_ar_set_theme(ui->ar, (int)on[FPVOS_ROW_THEME]);
+        if (on[FPVOS_ROW_AR_COURSE] != ui->ar_course_last) {
+            ui->ar_course_last = (int)on[FPVOS_ROW_AR_COURSE];
+            fpvos_ar_menu_course(ui->ar, ui->ar_course_last);
+        }
 
         /* the tones: the receiver has those of the air unit's battery and of a pairing that worked */
         __atomic_store_n(&ui->alerts_off,
@@ -1057,6 +1092,8 @@ fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) {
     char request[320];
     snprintf(request, sizeof request, "%s/fpvos/" TG_FPVOS_STREAM_REC_FILE, cfg->run_root);
     ui->srec = fpvos_srec_new(request, TG_FPVOS_CARD_MEDIA_DIR, TG_FPVOS_CARD_MOUNT, TG_FPVOS_RECORD_MAX_BYTES);
+    ui->ar = fpvos_ar_create(cfg->data_dir);
+    if (ui->ar) fpvos_video_set_luma_tap(cfg->video, fpvos_ar_on_luma, ui->ar, 150000u);
     ui->picture_pct = fpvos_ui_picture_size(cfg->data_dir);
     const size_t bytes = (size_t)FPVOS_UI_HUD_W * FPVOS_UI_HUD_H * 4u;
     pthread_mutex_init(&ui->sc.mu, NULL);
@@ -1069,6 +1106,7 @@ fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) {
         fpvos_ui_hud_close(ui->hud);
         ui_screen_free(&ui->sc);
         fpvos_srec_free(ui->srec);
+        fpvos_ar_destroy(ui->ar);
         free(ui);
         return NULL;
     }
@@ -1083,7 +1121,9 @@ void fpvos_ui_stop(fpvos_ui *ui) {
     pthread_join(ui->thread, NULL);
     if (ui->mover) pthread_join(ui->mover, NULL);
     ui_screen_free(&ui->sc);
+    fpvos_video_set_luma_tap(ui->cfg.video, NULL, NULL, 0u);
     fpvos_srec_free(ui->srec); /* finishes the file */
+    fpvos_ar_destroy(ui->ar);
     if (ui->writer) (void)waitpid(ui->writer, NULL, 0);
     fpvos_ui_hud_close(ui->hud);
     pthread_mutex_destroy(&ui->mu);

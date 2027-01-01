@@ -38,11 +38,16 @@ static int le16s(const uint8_t *d) { return (int16_t)(uint16_t)(d[0] | (unsigned
 /* the flight mode from MSP_STATUS's flags, which are bits by position in the list MSP_BOXIDS answers with */
 static void fc_mode(fpvos_ui_fc *fc) {
     if (!fc->have_flags || !fc->n_boxes) return;
-    int angle = 0, horizon = 0, failsafe = 0, rescue = 0;
+    int angle = 0, horizon = 0, failsafe = 0, rescue = 0, user1 = 0;
     for (int i = 0; i < fc->n_boxes; i++) {
         if (!(fc->flags >> i & 1u)) continue;
-        angle |= fc->box[i] == 1, horizon |= fc->box[i] == 2, failsafe |= fc->box[i] == 27, rescue |= fc->box[i] == 46;
+        angle |= fc->box[i] == 1;
+        horizon |= fc->box[i] == 2;
+        failsafe |= fc->box[i] == 27;
+        user1 |= fc->box[i] == 40;
+        rescue |= fc->box[i] == 46;
     }
+    fc->user1 = user1;
     memcpy(fc->mode, rescue ? "RESC" : failsafe ? "FAIL" : angle ? "ANGL" : horizon ? "HOR\0" : "ACRO", 5u);
 }
 
@@ -56,20 +61,41 @@ static void take_fc(fpvos_ui_fc *fc, unsigned func, const uint8_t *d, size_t n) 
         fc->heard |= FPVOS_UI_FC_BATT;
     } else if (func == 109u && n >= 4u) { /* MSP_ALTITUDE, cm */
         const int32_t cm = (int32_t)((uint32_t)d[0] | (uint32_t)d[1] << 8 | (uint32_t)d[2] << 16 | (uint32_t)d[3] << 24);
+        fc->alt_cm = (int)cm;
         fc->alt_dm = cm / 10;
         fc->heard |= FPVOS_UI_FC_ALT;
-    } else if (func == 106u && n >= 14u) { /* MSP_RAW_GPS, speed in cm/s */
+    } else if (func == 106u && n >= 14u) { /* MSP_RAW_GPS */
+        fc->gps_fix = d[0];
         fc->sats = d[1];
-        fc->speed_kmh = (d[12] | d[13] << 8) * 36 / 1000;
+        fc->gps_lat_e7 = (int32_t)((uint32_t)d[2] | ((uint32_t)d[3] << 8) | ((uint32_t)d[4] << 16) | ((uint32_t)d[5] << 24));
+        fc->gps_lon_e7 = (int32_t)((uint32_t)d[6] | ((uint32_t)d[7] << 8) | ((uint32_t)d[8] << 16) | ((uint32_t)d[9] << 24));
+        fc->gps_alt_m = le16s(d + 10);
+        fc->gps_speed_cms = (int)(d[12] | (d[13] << 8));
+        fc->gps_course_cd = n >= 16u ? (int)(d[14] | (d[15] << 8)) : 0;
+        fc->speed_kmh = fc->gps_speed_cms * 36 / 1000;
         fc->heard |= FPVOS_UI_FC_GPS;
     } else if (func == 107u && n >= 4u) { /* MSP_COMP_GPS: distance home, m */
         fc->dist_m = d[0] | d[1] << 8;
         fc->heard |= FPVOS_UI_FC_HOME;
+    } else if (func == 108u && n >= 6u) { /* MSP_ATTITUDE: roll/pitch 0.1 deg, heading deg */
+        fc->att_roll_ddeg = le16s(d);
+        fc->att_pitch_ddeg = le16s(d + 2);
+        fc->att_heading_deg = le16s(d + 4);
+        fc->heard |= FPVOS_UI_FC_ATT;
+    } else if (func == 102u && n >= 18u) { /* MSP_RAW_IMU: accel, gyro, mag */
+        for (int i = 0; i < 3; i++) {
+            fc->raw_accel[i] = (int16_t)le16s(d + (size_t)i * 2u);
+            fc->raw_gyro[i] = (int16_t)le16s(d + 6u + (size_t)i * 2u);
+            fc->raw_mag[i] = (int16_t)le16s(d + 12u + (size_t)i * 2u);
+        }
+        fc->heard |= FPVOS_UI_FC_IMU;
     } else if (func == 119u && n) { /* MSP_BOXIDS */
         fc->n_boxes = (uint8_t)(n < sizeof fc->box ? n : sizeof fc->box);
         memcpy(fc->box, d, fc->n_boxes);
         fc_mode(fc);
-    } else if ((func == 101u || func == 150u) && n >= 10u) { /* MSP_STATUS; the first box is ARM */
+    } else if ((func == 101u || func == 150u) && n >= 10u) { /* MSP_STATUS / MSP_STATUS_EX; the first box is ARM */
+        const uint16_t sensors = (uint16_t)(d[4] | ((uint16_t)d[5] << 8));
+        fc->has_compass = (sensors & 4u) ? 1 : 0;
         fc->flags = (uint32_t)d[6] | (uint32_t)d[7] << 8 | (uint32_t)d[8] << 16 | (uint32_t)d[9] << 24;
         fc->have_flags = 1;
         fc->armed = (int)(fc->flags & 1u);
@@ -166,6 +192,7 @@ static void take_info(fpvos_ui_parser *p) {
     } flags[] = {
         { "864p144", FPVOS_UI_AIR_864P144 }, { "1080p120", FPVOS_UI_AIR_1080P120 }, { "720p90", FPVOS_UI_AIR_720P90 }, { "50fps", FPVOS_UI_AIR_50FPS },
         { "pwr400", FPVOS_UI_AIR_PWR400 },   { "maxexp", FPVOS_UI_AIR_MAXEXP },     { "antiflicker", FPVOS_UI_AIR_ANTIFLICKER },
+        { "ar", FPVOS_UI_AIR_AR },
     };
     fpvos_ui_air *a = &p->air;
     const char *s = p->info, *end = s + p->info_len, *v;
@@ -255,6 +282,7 @@ void fpvos_ui_air_init(fpvos_ui_parser *p) {
     p->air.temp_c = AR8030_NO_TEMP;
     p->air.low_power = p->air.camera_off = p->air.encoder = p->air.paused = -1;
     p->air.low_setting = -1;
+    p->fc.has_compass = -1;
 }
 
 void fpvos_ui_air_push(fpvos_ui_parser *p, const uint8_t *d, size_t n) {

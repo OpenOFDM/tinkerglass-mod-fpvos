@@ -58,6 +58,11 @@ typedef enum {
     FPVOS_ROW_PICTURE, /* percent */
     FPVOS_ROW_SYNC,    /* 1: the air unit's camera follows the screen (fpvos_lead.h), 2: LEAD TIGHT */
     FPVOS_ROW_DYNAMIC, /* Dynamic HUD: 0 off, 1 small, 2 medium, 3 extreme (fpvos_motion.h) */
+    FPVOS_ROW_AR_GATES,  /* AR Race Gates: 0 off, 1 on (fpvos_ar.h) */
+    FPVOS_ROW_AR_COURSE, /* AR Course action/select: 0 none, -1 record, -2 finish, -3 restart, 1..8 course-N */
+    FPVOS_ROW_AR_GHOST,  /* AR Best-lap ghost: 0 off, 1 on */
+    FPVOS_ROW_AR_FOV,    /* AR camera horizontal FOV, degrees (110..160, default 128) */
+    FPVOS_ROW_AR_RECORD, /* AR .kar flight recording: 0 off, 1 on */
     FPVOS_ROW_LICENCE, FPVOS_ROW_ZONE, /* fpvos_ui_region.h; the zone is kept by its name */
     FPVOS_ROW_AREA, FPVOS_ROW_COUNTRY,  /* the zone's: not kept */
     /* camera and encoder: sent once, kept here and sent again to an air unit that reports another value */

@@ -65,6 +65,11 @@ static const setting_t SETTINGS[] = {
     { FPVOS_ROW_ALERT_START, "Startup Tone", "alert_start", 0, 0, 0 },
     { FPVOS_ROW_SOURCE, "Source", "dvr_source", 0, 0, 0 },
     { FPVOS_ROW_DYNAMIC, "Dynamic HUD", "dynamic_hud", 0, 0, 0 },
+    { FPVOS_ROW_AR_GATES, "AR Gates", "ar_gates", 0, 0, 0 },
+    { FPVOS_ROW_AR_COURSE, "AR Course", "ar_course", 0, 0, 0 },
+    { FPVOS_ROW_AR_GHOST, "AR Ghost", "ar_ghost", 0, 0, 0 },
+    { FPVOS_ROW_AR_FOV, "AR Lens FOV", "ar_fov_deg", 0, 0, 0 },
+    { FPVOS_ROW_AR_RECORD, "AR Record (.kar)", "ar_record", 0, 0, 0 },
     { FPVOS_ROW_PICTURE, "Picture Size", "picture_size", 0, 0, 0 },
     { FPVOS_ROW_SYNC, "Refresh Sync", "refresh_sync", 0, 0, 0 },
     { FPVOS_ROW_LICENCE, "Amateur Licence", "amateur_licence", 0, 0, 0 },
@@ -260,7 +265,8 @@ static int32_t value_now(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, i
     case FPVOS_ROW_ALERT_AIR: case FPVOS_ROW_ALERT_REC: return w->no_buzzer ? m->want[id] & 2 : m->want[id];
     case FPVOS_ROW_WIDTH: return m->want[id] != FPVOS_UI_MENU_UNSET ? m->want[id] : m->width_default;
     case FPVOS_ROW_SOURCE: return m->want[id] != FPVOS_UI_MENU_UNSET ? m->want[id] : m->source_default;
-    case FPVOS_ROW_PICTURE: case FPVOS_ROW_LICENCE: case FPVOS_ROW_SYNC: case FPVOS_ROW_DYNAMIC: return m->want[id];
+    case FPVOS_ROW_PICTURE: case FPVOS_ROW_LICENCE: case FPVOS_ROW_SYNC: case FPVOS_ROW_DYNAMIC:
+    case FPVOS_ROW_AR_GATES: case FPVOS_ROW_AR_COURSE: case FPVOS_ROW_AR_GHOST: case FPVOS_ROW_AR_FOV: case FPVOS_ROW_AR_RECORD: return m->want[id];
     case FPVOS_ROW_ZONE: return zone_of(m);
     case FPVOS_ROW_AREA: return zone_of(m) < 0 ? -1 : fpvos_zones[zone_of(m)].area;
     case FPVOS_ROW_COUNTRY: return zone_of(m) < 0 ? -1 : fpvos_zones[zone_of(m)].country;
@@ -337,6 +343,16 @@ void fpvos_ui_menu_list(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, in
         break;
     }
     case FPVOS_ROW_DYNAMIC: add(c, 0, "OFF"); add(c, 1, "SMALL"); add(c, 2, "MEDIUM"); add(c, 3, "EXTREME"); break;
+    case FPVOS_ROW_AR_GATES:
+    case FPVOS_ROW_AR_GHOST:
+    case FPVOS_ROW_AR_RECORD: add(c, 0, "OFF"); add(c, 1, "ON"); break;
+    case FPVOS_ROW_AR_COURSE:
+        add(c, 0, "NONE"); add(c, -1, "RECORD NEW"); add(c, -2, "FINISH REC"); add(c, -3, "TO GATE 1");
+        for (int i = 1; i <= 8; i++) { char b[16]; snprintf(b, sizeof b, "COURSE %d", i); add(c, i, b); }
+        break;
+    case FPVOS_ROW_AR_FOV:
+        for (int f = 110; f <= 160; f += 2) { char b[12]; snprintf(b, sizeof b, "%d\xc2\xb0", f); add(c, f, b); }
+        break;
     case FPVOS_ROW_PICTURE:
         for (int v = 60; v <= 100; v += 5) {
             snprintf(t, sizeof t, "%d%%", v);
@@ -691,6 +707,11 @@ static void other_rows(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, int
         control(m, w, out, n, FPVOS_ROW_VOLTS, NULL);
         control(m, w, out, n, FPVOS_ROW_CLOCK, NULL);
         control(m, w, out, n, FPVOS_ROW_DYNAMIC, NULL);
+        control(m, w, out, n, FPVOS_ROW_AR_GATES, NULL);
+        control(m, w, out, n, FPVOS_ROW_AR_COURSE, NULL);
+        control(m, w, out, n, FPVOS_ROW_AR_GHOST, NULL);
+        control(m, w, out, n, FPVOS_ROW_AR_FOV, NULL);
+        control(m, w, out, n, FPVOS_ROW_AR_RECORD, NULL);
         LATER("Trick Score", "Trick Library");
         break;
     case FPVOS_TAB_DISPLAY:
@@ -984,6 +1005,7 @@ static void choose(fpvos_ui_menu *m, const fpvos_ui_menu_world *w, int id, int32
 
 int fpvos_ui_menu_live(int id) {
     return id == FPVOS_ROW_HUD || id == FPVOS_ROW_OSD || id == FPVOS_ROW_THEME || id == FPVOS_ROW_CROSSHAIR || id == FPVOS_ROW_DYNAMIC ||
+           id == FPVOS_ROW_AR_GATES || id == FPVOS_ROW_AR_GHOST || id == FPVOS_ROW_AR_FOV || id == FPVOS_ROW_AR_RECORD ||
            (id >= FPVOS_ROW_VOLTS && id <= FPVOS_ROW_ALERT_LINK);
 }
 
@@ -1159,6 +1181,11 @@ void fpvos_ui_menu_init(fpvos_ui_menu *m) {
     for (int id = FPVOS_ROW_VOLTS; id <= FPVOS_ROW_DEBUG; id++) m->want[id] = 0;
     m->want[FPVOS_ROW_HUD_SCALE] = 10;
     m->want[FPVOS_ROW_DYNAMIC] = 0;
+    m->want[FPVOS_ROW_AR_GATES] = 0;
+    m->want[FPVOS_ROW_AR_COURSE] = 0;
+    m->want[FPVOS_ROW_AR_GHOST] = 1;
+    m->want[FPVOS_ROW_AR_FOV] = 128;
+    m->want[FPVOS_ROW_AR_RECORD] = 1;
     m->want[FPVOS_ROW_PICTURE] = 100;
     m->want[FPVOS_ROW_SYNC] = 1;
     m->want[FPVOS_ROW_LICENCE] = 0;

@@ -56,6 +56,7 @@ extern "C" {
 #define AR8030_CMD_START_VID 0x28u
 #define AR8030_CMD_STRIPS    0x44u /* payload: u8, the strips a picture is sent in, 1: whole. kestrel-air with strips= in its info */
 #define AR8030_CMD_CAM_LOCK  0x46u /* payload: u8 on, u32 LE a frame in us x 256, u32 LE the low half of a capture time, both by its clock. With camlock= */
+#define AR8030_CMD_AR        0x47u /* payload: u8 1/0: AR gates raced (poll attitude/alt/GPS/IMU fast and send in SEI). With ar=1 */
 #define AR8030_CMD_CHAN_LIST 0x29u /* payload: u32 LE kHz each, the channels it may move to */
 /* the camera's and the encoder's are in fpvos_air_set.h */
 
@@ -74,6 +75,7 @@ extern "C" {
 #define AR8030_AIR_MAXEXP    0x400u
 #define AR8030_AIR_FLICKER   0x800u
 #define AR8030_AIR_PWR400    0x1000u
+#define AR8030_AIR_AR        0x2000u
 /* one that lists no camera settings has all of them but the lock */
 #define AR8030_CAM_UNLISTED  0x3efu
 

@@ -68,6 +68,8 @@ void fpvos_ui_stop(fpvos_ui *ui);
 int fpvos_ui_armed(const fpvos_ui *ui);
 /* 1: LEAD TIGHT is chosen in the menu */
 int fpvos_ui_lead_tight(const fpvos_ui *ui);
+/* 1: AR Gates is enabled in the menu */
+int fpvos_ui_ar_wanted(const fpvos_ui *ui);
 
 /* The flight controller's OSD, and the air unit's messages as they come on the OSD port */
 void fpvos_ui_osd(fpvos_ui *ui, const ar8030_osd_screen *screen);
