@@ -1062,7 +1062,7 @@ static uint32_t ring_next(uint32_t base, uint32_t *end_bb28) {
 #define DSP_UNTOUCHED       0x80008000u
 #define WIRE_WORDS          3072u
 #define WIRE_WORDS_TLM      2752u
-_Static_assert(64u + FPVOS_WORDS_END + 16u <= WIRE_WORDS_TLM && WIRE_WORDS_TLM + 172u <= WIRE_WORDS, "short slot");
+_Static_assert(64u + FPVOS_WORDS_END + 16u <= WIRE_WORDS_TLM && WIRE_WORDS_TLM + 180u + 4u <= WIRE_WORDS, "short slot");
 #define TRACK_SURE          32u
 #define TRACK_ANCHOR        128u
 #define TRACK_OFF           (3 * FPVOS_BINS_ONE)  /* the prefix leaves 16 samples either way */
@@ -1188,7 +1188,7 @@ static struct { uint32_t bursts, left[2], tried[2], came[2], took[2]; uint8_t se
 /* The looks at a first half before its reply goes out (burst_early()): how many correction jobs they were; first halves asked for before all their pairs were
  * through, and of those by what a pair still had wrong after its passes; replies whose header was taken away; bursts whose first half was not even
  * unpacked in the time; us from the burst's begin to the last look's end */
-static struct { uint32_t looks, asked, guessed, spoilt, short_of, us; } g_early;
+static struct { uint32_t looks, asked, guessed, spoilt, short_of, us; uint32_t not_asked, late_us; } g_early; /* (the last two: fpvos_again.h's, as they go out) */
 static uint32_t burst_taken(void);
 static uint32_t burst_ants_cur(void);
 static uint32_t burst_missed_cur(void);
@@ -1930,6 +1930,8 @@ static void stream_tlm(uint32_t at) {
     tw[40] = g_ant_inited ? fpvos_ant_sel_pack_status(&g_ant_sel) : 0u;
     tw[41] = g_ant_inited ? fpvos_ant_sel_pack_rssi(&g_ant_sel) : 0u;
     tw[42] = fpvos_rate_block_report(&g_loop.rate, g_loop.now);
+    tw[43] = g_early.not_asked;
+    tw[44] = g_early.late_us;
 }
 
 static void apply_turn_words(const volatile uint32_t *v, uint32_t nwords, uint32_t *off_bytes, uint32_t done) {
@@ -2500,7 +2502,8 @@ static void burst_job(uint32_t kind, uint32_t op, uint32_t a0, uint32_t a1, uint
 static uint32_t burst_bytes(void) { return g_b.ring * (g_b.ants == 4u ? 4u : 8u); }
 static uint32_t burst_ring(uint32_t x) { return IQ_RING_BASE + (x + g_b.place) % g_b.ring * (g_b.ants == 4u ? 4u : 8u); }
 static uint32_t burst_mask(void) { return g_b.ants == 4u ? 0x0fu : 0x03u; }
-/* The ring is shorter than a burst (four antennas: 2 ms against 2.6 at 20 MHz, 1 ms against 1.3 at 40 MHz). The first half's code words
+/* With the short ring only (four antennas: 2 ms against a burst of 2.6 at 20 MHz, 1 ms against 1.3 at 40 MHz; since 2026-12-31 the L1C gives both the long
+ * one, 3.2 and 1.6 ms, and at 20 MHz nothing is kept: the first half is corrected as soon as it is there, in time for its reply). The first half's code words
  * had to be done before it went over symbol 15: at 40 MHz that left them a third of the passes (tried with two antennas and that
  * little: 1 word in 100 wrong at MCS 10 in place of 1 in 5,000), and at 20 MHz a weak signal's long jobs let it go over (14 bursts
  * lost in 2 minutes). So the DSP only keeps the second half's samples, turned and added up, as they come, corrects the first half
@@ -2737,7 +2740,7 @@ static void burst_ants(uint32_t ants) {
     g_b.ants = ants;
     g_b.ring = ants == 4u ? DOOR2_RING_WORDS : FPVOS_WIDE_RING;
 }
-/* (the long ring: at 44.8 MS/s it holds a whole burst, FPVOS_L1C_DOOR2_RING_LONG; burst_captures() reads which one it is) */
+/* (the long ring: at 22.4 and 44.8 MS/s it holds a whole burst, FPVOS_L1C_DOOR2_RING_LONG; burst_captures() reads which one it is) */
 static uint32_t burst_capture(void) { return g_b.ants == 4u ? 0x0fu | FPVOS_L1C_FLAG_DOOR2 | FPVOS_L1C_FLAG_LONG : 0x03u; }
 /* No antenna's samples lie further on than the others' on a link (tried live at 20 and 40 MHz: any offset takes the antenna's weight
  * away. The bench's recorder saw antenna 0 a sample late at 22.4 MS/s: its own doing.) */
@@ -2917,6 +2920,8 @@ static void burst_again(void) {
     const int32_t sooner = ((int32_t)BURST_SHIFT(20u) - (int32_t)BURST_SHIFT(g_burst_mhz)) * 100 / 12288;
     for (uint32_t i = 0u; i < 2u; i++)
         if (g_b.again.bad[i]) due |= (uint32_t)fpvos_again_due(&g_b.again, i, sooner - burst_us_to(g_b.again.at[i]), sc->slot[k].state == FPVOS_SLOT_PLAYING);
+    g_early.not_asked = (g_b.again.late[0] & 0xffu) | (g_b.again.late[1] & 0xffu) << 8 | (g_b.again.same & 0xffu) << 16 | (g_b.again.rows & 0xffu) << 24;
+    g_early.late_us = g_b.again.late_us;
     if (!due) return;
     fpvos_loop_spoilt(&g_loop);
     g_early.spoilt++;

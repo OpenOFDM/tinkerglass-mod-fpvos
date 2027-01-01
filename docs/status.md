@@ -786,6 +786,23 @@ it; noting the wall time from press to press. Then `ffprobe -v error -show_entri
     which jobs, the CP's header as the bridge waits against the CP's count, the longest round). In the simulator the marks change nothing (times within 1 us).
     To check on the bench: `FPVOS_HURT=0` at 40 MHz, which now makes the first half unreadable before anything looks at it (the symbols transformed ahead are shifted down to nothing),
     and `made unreadable and come again`, `looks at the first half before its reply`, `over=`; then at 20 MHz, where nothing has changed but the blanking; then a flight.
+    **Halves that were not asked for again are in the log since 2026-12-31:** `join: wide: not asked for again: first halves known too late ..., the reply was spoilt already ...,
+    too many in a row ...`. In the first flight of this build one picture broke while armed: a first half at 20 MHz was lost in a fade, and no reply was spoilt for it.
+    **20 MHz has the long ring since 2026-12-31 (never on the goggles at that rate).** With the 2 ms ring the second half's samples were kept first there, and the first half was
+    corrected from 2.65 ms on: one that takes many passes was known after its reply's header (3.5 ms). The L1C now gives the 71,680 samples of 40 MHz at 22.4 MS/s too
+    (`fpvos_l1c_door2_words()`), 3.2 ms, more than a burst, so nothing is kept. Timing simulator, weak first halves known in time: MCS 8 240 -> 252 of 252, MCS 10 12 -> 18 of 18;
+    a burst is through some 600 us sooner (3,551 -> 2,964 at MCS 8), no overrun. The emulator has the four antennas straight out of the ring (`--cp-case 11` to `13`). At 10 MHz nothing
+    changes: there the whole burst was always in the ring. To check on the bench at 20 MHz, and over changes 20 <-> 40: `FPVOS_HURT=0`, `over=`, the line above.
+    **MCS 6 and 3 on wide links gave readable halves up: limit 440 -> 500, 2026-12-31 (never on the goggles).** A pair of code words of which both have more failing checks than that before the
+    first pass gets no pass at all (`RATES` in `build_fpvos_burst.py`, `ar8030_burst_decode()`). Of 1,152 checks noise fails 576, 17 more or less; words that come right begin with up to 546. In
+    the replayed halves of a weak signal 727 of 1,124 were given up that 12 passes read. Reference decoder at 20 MHz, one antenna, 9 dB: 54 of 60 halves lost with 440, none with 500; at 8 dB 60 and 55.
+    MCS 3 the same way: at 3 dB 60 of 60 lost with 440, none with 500; at 2 dB all with either.
+    Timing simulator, weak signal, lost first halves: 10 MHz 672 -> 198, 20 MHz 672 -> 264, 40 MHz 930 -> 360, of which 57 are known too late for their reply (0 before: they
+    were given up at once). MCS 8 and 10 have fitting limits. MCS 0 and -1 had 500 already.
+    **The 5 MHz program the same day** (`HOPELESS` in `words_kernel.py`, `ar8030_slot_words()`): MCS 3 and 6 had 440 there too, now 500. Reference decoder with that program's 20 passes a half
+    burst, one antenna, 400 halves: MCS 3 at 3 dB 291 lost -> 3, at 2.5 dB 397 -> 242; MCS 6 at 9 dB 282 -> 201, at 9.5 dB 13 -> 4; no level got worse, and other limits at MCS 5, 8 and 10 change
+    nothing. The job takes no longer than before: the passes of a half are capped as they were. **Open:** that cap is what MCS 6 fails by now: with passes enough it loses none at 9 dB and
+    1 at 8.5 (398 with 20), and MCS 8 at 12 dB 32 instead of 312. To check on the bench: `over=` and the passes of a weak link at MCS 6 and 3.
     **A pass of the error correction is over a fifth shorter: built 2026-12-29, timed on the goggles, no link tried.** The DSP's data memory is four blocks of 128 KiB
     (from 0, 0x20000, 0x40000, 0x60000), and a block takes one access a cycle: two vector loads of a packet from one block cost a packet time, and a store wants a cycle
     in which its block is not loaded from. The decoder had all but its columns between 0x20000 and 0x40000. Now the columns and state A are below 0x20000, what the rows said

@@ -359,6 +359,38 @@ static void test_reference(int m, int mcs) {
     }
 }
 
+/* MCS 6 and 3 near the least they take: pairs whose words both begin with more than 440 checks failing (the limit until 2026-12-31, over which they
+ * got no pass) come right */
+static void test_weak(int mcs, double snr_db) {
+    static ar8030_ci16 x[LEN][2], row[AR8030_BURST_TONES];
+    static uint8_t sent[2 * WORDS][L], packed[PACKED];
+    static ar8030_burst_state st;
+    uint32_t turns[FPVOS_BURST_TURN_WORDS], head[FPVOS_BURST_HEAD_WORDS], high = 0u;
+    if (g_tab.m != 4) assert(ar8030_burst_tables_make(&g_tab, 4) == 0);
+    const int32_t w[2][2] = { { 16384, 0 }, { 0, 0 } };
+    ar8030_ci16 dc[2];
+    for (uint32_t seed = 100u; seed < 104u; seed++) {
+        (void)burst_test_make(&g_tab, mcs, 0, snr_db, 0.3, 300.0, seed, x, sent);
+        burst_test_turns(0.3 / g_tab.fft, 300.0, w, g_tab.symbol, turns, dc);
+        memset(&st, 0, sizeof st);
+        st.follow = 1;
+        for (int k = 0; k < 27; k++) {
+            ar8030_burst_row(&g_tab, turns, dc, (const ar8030_ci16 (*)[2])x + LEAD + 8 + g_tab.fft / 32 + k * g_tab.symbol, row);
+            ar8030_burst_symbol(&g_tab, &st, turns, k, row);
+            if (k != 14 && k != 26) continue;
+            const uint32_t pairs = fpvos_burst_pairs((uint32_t)rate_of(mcs), 4u);
+            (void)ar8030_burst_decode(&g_tab, &st, k == 26, 0, head, packed);
+            for (uint32_t p = 0u; p < pairs; p++) {
+                const uint32_t f = head[FPVOS_BURST_H_FAILS + p];
+                high += (f & 0xfffu) > 440u && f >> 16 > 440u;
+            }
+            assert(ar8030_burst_decode(&g_tab, &st, k == 26, 12 * (int)pairs, head, packed) == 0);
+        }
+    }
+    printf("m 4, MCS %d, %.0f dB: %u pairs begin with more than 440 checks failing in both words, all come right\n", mcs, snr_db, high);
+    assert(high > 0u);
+}
+
 /* Returns the words left wrong */
 static int moving(int m, int mcs, double size, double snr_db, int follow) {
     static ar8030_ci16 x[LEN][2], row[AR8030_BURST_TONES];
@@ -487,6 +519,8 @@ int main(void) {
     test_burst(4, 10, 1, 19.0, -22.6, 300.0, 0);
     test_burst(4, 10, 0, 28.0, -22.6, 60.0, 7);
     test_follow();
+    test_weak(6, 9.0);
+    test_weak(3, 3.0);
     test_reference(2, 10);
     test_reference(4, 10);
     test_reference(2, 6);

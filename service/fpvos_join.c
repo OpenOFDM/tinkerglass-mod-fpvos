@@ -17,6 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "fpvos_again.h"
 #include "fpvos_ant_sel.h"
 #include "fpvos_cp_mrc.h"
 #include "fpvos_tx_cal.h"
@@ -206,6 +207,7 @@ typedef struct {
     uint32_t         correct[2];    /* S2_FIQ_CORRECT_OFF, for the log */
     uint32_t         hurt[2];       /* S2_FIQ_HURT_OFF */
     uint32_t         early[2];      /* S2_FIQ_EARLY_OFF */
+    uint32_t         not_asked[2];  /* S2_FIQ_NOT_ASKED_OFF */
     int              say_key;       /* the modem's count of keyframes for which it has a packet to ask with, -1: none; s_mu */
     uint64_t         width_since, width_halves, width_passes; /* when it last wanted another one, and the receiver's counters then */
     int              width_narrow;  /* it is at 5 MHz and wants no other: the image can be written to; atomic */
@@ -1600,6 +1602,7 @@ static int join_fiq_cb(const uint8_t *slot, void *ctx) {
     memcpy(c->correct, slot + S2_FIQ_CORRECT_OFF, sizeof c->correct);
     memcpy(c->hurt, slot + S2_FIQ_HURT_OFF, sizeof c->hurt);
     memcpy(c->early, slot + S2_FIQ_EARLY_OFF, sizeof c->early);
+    memcpy(c->not_asked, slot + S2_FIQ_NOT_ASKED_OFF, sizeof c->not_asked);
     memcpy(&say, slot + S2_FIQ_KEYS_OFF, sizeof say);
     __atomic_store_n(&c->keys_report, say, __ATOMIC_RELAXED);
     if (c->say_step == SAY_NEWS && c->say_done) c->packet = (uint8_t)(say >> 16);
@@ -2725,6 +2728,9 @@ static void *join_ctl_worker(void *arg) {
                 const uint32_t e0 = c->early[0], e1 = c->early[1]; /* (they wrap: 16 and 8 bits) */
                 if (e0 | e1) printf("join: wide: looks at the first half before its reply: %u jobs, the last over %u us after the burst's begin; asked for before it was through %u (%u by what a pair had left); "
                                     "headers taken away %u; no time to unpack %u\n", e0 & 0xffffu, (e1 >> 24) * 16u, e0 >> 16 & 0xffu, e0 >> 24, e1 & 0xffffu, e1 >> 16 & 0xffu);
+                const uint32_t na = c->not_asked[0]; /* (they wrap: 8 bits) */
+                if (na) printf("join: wide: not asked for again: first halves known too late %u, second halves %u (the last %u us after its burst's begin, the limit is %u); "
+                               "the reply was spoilt already %u; too many in a row %u\n", na & 0xffu, na >> 8 & 0xffu, c->not_asked[1], (unsigned)FPVOS_AGAIN_TO, na >> 16 & 0xffu, na >> 24);
                 const uint32_t hu = c->hurt[0], took = c->hurt[1];
                 if (hu) printf("join: bench: made unreadable and come again: first halves %u, %u (%.1f blocks later), second halves %u, %u (%.1f)\n", hu & 0xffu, hu >> 8 & 0xffu,
                                hu >> 8 & 0xffu ? (double)(took & 0xffffu) / (hu >> 8 & 0xffu) : 0.0, hu >> 16 & 0xffu, hu >> 24, hu >> 24 ? (double)(took >> 16) / (hu >> 24) : 0.0);
