@@ -571,7 +571,7 @@ twice at 5 MHz, over both symbols, 4 times at 10 and 8 times at 20 and 40. `fpvo
   has 2 dB less by the same name (two antennas). The lower of that and the setting is the highest level we count on (`fpvos_air_most()`). A model we do not know counts as having the setting, and the readings show if not.
 - **How strong it sends within that** (`fpvos_air_pwr.h`, on the AP, every 50 ms, after rate and width). At full power the amplifier
   squashes the signal's peaks. While the signal is strong we ask for less, at most 2 dB at once, down to 16 dBm; when it gets
-  weaker, or three half bursts are lost within 0.5 s, for the highest level at once. The measure is the signal over the noise before the burst, all antennas
+  weaker, or three half bursts are lost within 0.5 s (16 in a row of such while the signal has been 24 dB or more over the noise), for the highest level at once. The measure is the signal over the noise before the burst, all antennas
   together. How squashed it arrives is not used.
   - The request is control message 8 with TTL 1, sub-type 6: `6 | dBm << 4 | direction << 12`. Direction "up" to a level the air unit already has makes it go 1 dB
     further, so a repeated one would climb. "Down" takes the level as it is, also a higher one, so all of ours say that.
