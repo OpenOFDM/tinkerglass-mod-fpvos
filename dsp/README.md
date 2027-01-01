@@ -43,7 +43,7 @@ DJI Goggles 3 (`zv902`, fw `01.00.1600`) and Goggles N3 (`zv300`, fw `01.00.0900
      copy of what is the same in both: it calls the 5 MHz program's decoder, DMA waits and three of the transform's stages (`borrow()`, which
      compares them word by word; 23 KB less code, not measured on the goggles yet: the decoder may run at another speed from there). The build runs six cases against `ar8030_burst.c` in the simulator, bit for bit after the transform.
 2. **Cortex-M7 AP firmware, "the bridge" (`dsp/m7/ap_fpvos.c`):**
-   - Built via tinkerglass's `build.images` target (`fpvos_ap.bin`, at most 160 KiB, AP ITCM `0x00000400`). Runs in place of
+   - Built via tinkerglass's `build.images` target (`fpvos_ap.bin`, at most 300 KiB, AP ITCM `0x00000400`). Runs in place of
      DJI's ap.img. DJI's cp.img is not loaded; our own CP program is `fpvos_cp.bin` (`dsp/m7/cp_fpvos.c`), which combines the antennas on links of 10, 20 and 40 MHz.
    - USB 3.0 of its own (`s2/s2_dwc3.h`, 1209:5332, EP 0x01 / 0x81), which serves the `FPVS` protocol:
      - `CMD_READ_SHM`, `CMD_WRITE_SHM`, `CMD_DSP_CTL`: stages our DSP image and LDPC tables in SHARERAM and starts the DSP
@@ -57,7 +57,7 @@ DJI Goggles 3 (`zv902`, fw `01.00.1600`) and Goggles N3 (`zv300`, fw `01.00.0900
      wide link to know what to ask for again and when to ask for a keyframe (`fpvos_lost.h`), sets the gains (`fpvos_rx_gain.h`),
      follows wide links (`fpvos_wide.h`).
 3. **Cortex-M7 L1C firmware (`dsp/m7/l1c_fpvos.c`, `dsp/m7/l1c/`):**
-   - `fpvos_l1c_standalone.bin`, at most 64 KiB, L1C ITCM `0x71000000`. Runs in place of DJI's l1c.img.
+   - `fpvos_l1c_standalone.bin`, at most 300 KiB, L1C ITCM `0x71000000`. Runs in place of DJI's l1c.img.
    - Tuning, gains and rates of the RFIC (`rfic.c`), the receiver and the IQ dump ring (`rxdfe.c`), the replies at their time
      (`txdfe.c`). It takes orders from the AP through a mailbox (`include/fpvos_l1c_lite.h`).
 

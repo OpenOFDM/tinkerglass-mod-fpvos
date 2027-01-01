@@ -89,7 +89,6 @@ static void sched_tlm_parse(const uint32_t *w, size_t nwords, s2_sched_tlm *out)
 #define SET_DIR    TG_PATH_RADIO_FIRMWARE_SET "/"
 #define CALI_DIR   TG_PATH_RADIO_CALIBRATION "/"
 
-#define S2_L1C_MAX         65536u
 #define S2_DOWNLOAD_BUF    0x61128000u
 
 /* What DJI's bootloader and our two M7 images need of DJI's; not its l1c, cp, dsp and ap images. */
@@ -494,7 +493,7 @@ int s2_radio_stock(int wait) {
 
 int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
     if (!plan || !plan->ap || plan->ap_len < 256u || plan->ap_len > (size_t)TG_S2DSP_AP_STANDALONE_MAX ||
-        !plan->l1c || plan->l1c_len < 256u || plan->l1c_len > S2_L1C_MAX) {
+        !plan->l1c || plan->l1c_len < 256u || plan->l1c_len > (size_t)TG_S2DSP_L1C_STANDALONE_MAX) {
         return s2_fail("firmware image size invalid");
     }
     if (set_agent(0, AGENT_MS) < 0) return -1;
@@ -608,7 +607,7 @@ int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
     /* Optional standalone CP (624 MHz Cortex-M7) per-subcarrier 4-ant MRC/IRC coprocessor.
      * Non-fatal if omitted or unresponsive: AP detects magic/ready at 0x70200100 and falls back
      * seamlessly to wideband combining if CP is absent. */
-    if (plan->cp && plan->cp_len >= 256u && plan->cp_len <= 65536u) {
+    if (plan->cp && plan->cp_len >= 256u && plan->cp_len <= (size_t)TG_S2DSP_CP_STANDALONE_MAX) {
         const uint32_t cp_itcm = (uint32_t)TG_S2DSP_CP_ITCM_GLOBAL;
         const uint32_t cp_ctrl = (uint32_t)TG_S2DSP_CP_CTRL_GLOBAL;
         const size_t   cslen   = (plan->cp_len + 0xfffu) & ~(size_t)0xfffu;

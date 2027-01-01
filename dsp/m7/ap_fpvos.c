@@ -3,7 +3,7 @@
  * (DJI Goggles 3 zv902, fw 01.00.1600).
  *
  * Runs in place of the stock ap.img, next to our own L1C firmware (l1c_fpvos.c); no cp.img. Links directly at AP ITCM
- * 0x00000400 (up to 160 KiB), brings up Synopsys
+ * 0x00000400 (up to 300 KiB), brings up Synopsys
  * DWC3 USB 3.0 SuperSpeed (1209:5332, EP1 OUT 0x01 / EP1 IN 0x81) via polled zero-copy
  * AXI DMA, and serves the full FPVS command protocol + unlimited continuous CMD_STREAM_DUPLEX
  * with atomic single-packet bulk-OUT framing (eliminating stock f_bulk.c length corruption
