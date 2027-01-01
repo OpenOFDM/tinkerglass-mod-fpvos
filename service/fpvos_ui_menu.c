@@ -477,6 +477,7 @@ void fpvos_ui_menu_list(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, in
     case FPVOS_ROW_CHANNEL_MODE:
         add(c, FPVOS_UI_CH_FIXED, "FIXED");
         add(c, FPVOS_CH_AUTO, "AUTO");
+        add(c, FPVOS_CH_LEAVE, "AUTO LEAVE");
         add(c, FPVOS_CH_HOP, "AUTO HOP");
         break;
     default: break;
@@ -836,7 +837,7 @@ static const char *help_of(const char *name) {
         { "Bind", "Pairs these goggles with an air unit. Put it in pairing mode first: hold its bind button until the LED turns red." },
         { "Find Air Unit", "Listens on each channel for the paired air unit." },
         { "Channel", "Moves the air unit and the goggles to another channel." },
-        { "Channel Mode", "AUTO: a quiet channel when linking. AUTO HOP: the air unit chooses." },
+        { "Channel Mode", "AUTO: a quiet channel when linking. LEAVE: and away when jammed. AUTO HOP: the air unit chooses." },
         { "TX Power Mode", "FIXED stays at the level. The goggles do not steer AUTO yet." },
         { "Video Strategy", "RACE keeps delay low. WING gives video more of the link: sharper, less margin when weak." },
         { "Max MCS", "The fastest modulation to ask for. Lower holds further and carries less." },

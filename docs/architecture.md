@@ -62,10 +62,12 @@ not leave our firmware on the radio. `join` has a child of its own, the video de
   Choosing another aircraft writes `run/fpvos/leave`, on which the supervisor ends the session. Another mod's row is held back then, because that mod would take the radio before it is
   back: it has to be chosen again.
 - **Channels** (`fpvos_channels.h`), as fpvOS's own receiver has them. Where an air unit starts does not depend on us (a P1: 5805 MHz, then 5839 until told otherwise), so we look for it. What is chosen in the list
-  is in `fpvos.conf` in the data directory: one channel, `auto` (also without a file) or `hop`. The receiver reads it once a second, so the list
+  is in `fpvos.conf` in the data directory: one channel, `auto` (also without a file), `leave` or `hop`. The receiver reads it once a second, so the list
   only writes it. Once linked, and again after each new link because the air unit forgets it when it restarts, the air unit is told: the channels it may use
   (0x29), a second later where to go (0x21). Armed or not. One channel: there, up to three tries. AUTO: once, to the quietest of the four, if that is
   6 dB quieter than the present one; they are measured before the link (`join_levels()`). The air unit is mostly sending on the present one by then, so it stays there if the link then shows its signal 25 dB over the noise between its bursts. AUTO HOP: the air unit measures and changes by itself.
+  AUTO LEAVE (`fpvos_jam.h`): as AUTO, and it also leaves later, armed or not: when in three of four seconds three tenths of the bursts came with the gain 20 dB down on two antennas or more and still less than
+  25 dB over what is between them, and 2 % of the half bursts were lost. To the one that was quietest before the link, at most every 20 s, and not back for 2 minutes. Not at 5 MHz, where nothing is known of that time.
   The radio goes along by itself ("Changing the channel" below); the receiver sees it in the telemetry, puts the new channel into what our replies report, and
   notes it in `run/fpvos/channel`. A new link listens there first, then on 5839, then on the others.
 - **Settings.** The receiver reads them once a second (`fpvos_setting_*()`), so they apply as it runs; another video mode, or a bandwidth that takes another

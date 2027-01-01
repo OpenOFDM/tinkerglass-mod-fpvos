@@ -114,6 +114,8 @@ jobs:
           /tmp/fpvos_unit_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen test/fpvos_channels_test.c -o /tmp/fpvos_channels_test
           /tmp/fpvos_channels_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen test/fpvos_jam_test.c -o /tmp/fpvos_jam_test
+          /tmp/fpvos_jam_test
           cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude -Igen service/open8030_mac.c test/fpvos_hop_test.c -lm -o /tmp/fpvos_hop_test
           /tmp/fpvos_hop_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_width_test.c -o /tmp/fpvos_width_test

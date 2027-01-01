@@ -1,7 +1,7 @@
 /*
  * channels.c — the channel list: what the menu and the FPVOS row in Select Aircraft open.
  *
- * As in fpvOS: AUTO, AUTO HOP, or one channel to stay on (fpvos_channels.h). What is picked is kept, and a session that runs takes the link
+ * As in fpvOS: AUTO, AUTO HOP, or one channel to stay on, and AUTO LEAVE (fpvos_channels.h). What is picked is kept, and a session that runs takes the link
  * there by itself; else one starts. An air unit begins on 5839 MHz whatever is picked. `channels --last` starts a session without the list,
  * `channels --pair` pairs: a row of its own on the mod's page. `channels --power` and `channels --video` list the air unit's power and
  * its video modes, by what the last one that was linked can do.
@@ -58,18 +58,20 @@ static const char *status_text(int on) {
     return text;
 }
 
-/* Pick a channel, FPVOS_CH_AUTO or _HOP: DO_WATCH, and it in *ch. The status, the readings and "on air" are as in the Analog mod's list. */
+/* Pick a channel, FPVOS_CH_AUTO, _LEAVE or _HOP: DO_WATCH, and it in *ch. The status, the readings and "on air" are as in the Analog mod's list. */
 static int list(tg_ui *ui, int *ch) {
     int sel = 0;
     for (;;) {
         const int on = runs(), there = on ? fpvos_ch_file(g_channel) : -1, up = on && linked(); /* where the link is */
-        int pick[2 + FPVOS_NCH + 2] = { 0 }, n = 0;
+        int pick[3 + FPVOS_NCH + 2] = { 0 }, n = 0;
         char label[FPVOS_NCH][24], now[24];
-        tg_ui_item it[2 + FPVOS_NCH + 2];
+        tg_ui_item it[3 + FPVOS_NCH + 2];
         memset(it, 0, sizeof it);
         it[n++] = (tg_ui_item){ .label = "The air unit's channel", .kind = TG_ITEM_HEADER };
         pick[n] = FPVOS_CH_AUTO;
         it[n++] = (tg_ui_item){ .label = "AUTO   the quietest, chosen once", .kind = TG_ITEM_ACTION };
+        pick[n] = FPVOS_CH_LEAVE;
+        it[n++] = (tg_ui_item){ .label = "AUTO LEAVE   the same, and away when jammed", .kind = TG_ITEM_ACTION };
         pick[n] = FPVOS_CH_HOP;
         it[n++] = (tg_ui_item){ .label = "AUTO HOP   the air unit changes as it needs", .kind = TG_ITEM_ACTION };
         it[n++] = (tg_ui_item){ .label = "Stay on one", .kind = TG_ITEM_HEADER };
@@ -87,7 +89,7 @@ static int list(tg_ui *ui, int *ch) {
 
         if (there > 0) snprintf(now, sizeof now, "%d MHz", fpvos_ch_mhz(there));
         else if (*ch > 0) snprintf(now, sizeof now, "%d MHz", fpvos_ch_mhz(*ch));
-        else snprintf(now, sizeof now, "%s", *ch == FPVOS_CH_HOP ? "AUTO HOP" : "AUTO");
+        else snprintf(now, sizeof now, "%s", *ch == FPVOS_CH_HOP ? "AUTO HOP" : *ch == FPVOS_CH_LEAVE ? "AUTO LEAVE" : "AUTO");
         const uint32_t dot = on ? TG_UI_DOT_GREEN : TG_UI_DOT_GREY;
         const tg_ui_tab tab = { .label = "Channels", .icon = TG_ICON_PICTURE, .dot = on ? TG_UI_DOT_GREEN : 0 };
         const tg_ui_line live[2] = { { .label = "Mode", .value = on ? "fpvOS" : "O4", .dot = dot },

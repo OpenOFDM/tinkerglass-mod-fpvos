@@ -3,7 +3,7 @@
  *
  * As in fpvOS: where an air unit starts does not depend on what we want (a P1: 5805 MHz, then 5839 until told otherwise), and once linked the air unit is told where to
  * go. It announces the change in its bursts' headers and our radio goes along (fpvos_hop.h). What is chosen is one of the channels, AUTO:
- * the quietest one, once, when the link begins, or AUTO HOP: the air unit chooses, and changes as it sees fit. It forgets all that when it
+ * the quietest one, once, when the link begins, AUTO LEAVE: the same, and away from it when it is jammed (fpvos_jam.h), or AUTO HOP: the air unit chooses, and changes as it sees fit. It forgets all that when it
  * restarts, so it is told anew with every link.
  *
  * We transmit, so only fpvOS channels that lie wholly within 5725..5875 MHz: the transmit path was set up and measured in
@@ -27,6 +27,8 @@ static const struct { int index, mhz; } FPVOS_CH[] = { { 23, 5740 }, { 24, 5770 
 /* What is chosen: a channel's index, or */
 #define FPVOS_CH_AUTO 0
 #define FPVOS_CH_HOP  (-2)
+#define FPVOS_CH_LEAVE (-3)
+static inline int fpvos_ch_auto(int chosen) { return chosen == FPVOS_CH_AUTO || chosen == FPVOS_CH_LEAVE; }
 
 static inline int fpvos_ch_row(int index) {
     for (int i = 0; i < FPVOS_NCH; i++) if (FPVOS_CH[i].index == index) return i;
@@ -45,14 +47,14 @@ static inline int fpvos_ch_load(const char *data_dir) {
     FILE *f = fopen(path, "r");
     while (f && fgets(line, sizeof line, f)) {
         if (strncmp(line, "channel=", 8) != 0) continue;
-        ch = !strncmp(line + 8, "hop", 3) ? FPVOS_CH_HOP : fpvos_ch_row(atoi(line + 8)) >= 0 ? atoi(line + 8) : FPVOS_CH_AUTO;
+        ch = !strncmp(line + 8, "hop", 3) ? FPVOS_CH_HOP : !strncmp(line + 8, "leave", 5) ? FPVOS_CH_LEAVE : fpvos_ch_row(atoi(line + 8)) >= 0 ? atoi(line + 8) : FPVOS_CH_AUTO;
     }
     if (f) fclose(f);
     return ch;
 }
 static inline void fpvos_ch_text(int chosen, char *out, size_t cap) {
     if (chosen > 0) snprintf(out, cap, "channel=%d\n", chosen);
-    else snprintf(out, cap, "channel=%s\n", chosen == FPVOS_CH_HOP ? "hop" : "auto");
+    else snprintf(out, cap, "channel=%s\n", chosen == FPVOS_CH_HOP ? "hop" : chosen == FPVOS_CH_LEAVE ? "leave" : "auto");
 }
 
 /* The file of the run directory with the channel the link is on: -1 when there is none that the list has */
@@ -126,8 +128,8 @@ static inline int fpvos_place_step(fpvos_place *p, int chosen, uint32_t links, i
     p->links = links;
     switch (p->step) {
     case 1:
-        p->to = chosen > 0 ? chosen : chosen == FPVOS_CH_AUTO ? fpvos_ch_quietest(l, now) : now;
-        if (chosen == FPVOS_CH_AUTO && p->to != now) {
+        p->to = chosen > 0 ? chosen : fpvos_ch_auto(chosen) ? fpvos_ch_quietest(l, now) : now;
+        if (fpvos_ch_auto(chosen) && p->to != now) {
             if (!clean && p->looked++ < FPVOS_CH_LOOK_S) return FPVOS_PLACE_NOTHING;
             if (clean >= FPVOS_CH_CLEAN) p->to = now;
         }
@@ -151,6 +153,15 @@ static inline int fpvos_place_step(fpvos_place *p, int chosen, uint32_t links, i
     default:
         return FPVOS_PLACE_NOTHING;
     }
+}
+
+/* AUTO LEAVE, once it has settled: off to that one, as this is jammed (fpvos_jam.h). The air unit has the list already. Returns 1 if it goes */
+static inline int fpvos_place_leave(fpvos_place *p, int to) {
+    if (!p->begun || p->chosen != FPVOS_CH_LEAVE || p->step || fpvos_ch_row(to) < 0) return 0;
+    p->to = to;
+    p->step = 2;
+    p->failed = 0;
+    return 1;
 }
 
 #endif /* FPVOS_CHANNELS_H */
