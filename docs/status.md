@@ -984,6 +984,11 @@ it; noting the wall time from press to press. Then `ffprobe -v error -show_entri
 
     **The probe** (`FPVOS_JOIN_PROBE`) did not begin on 4e137c9 (the link stayed at MCS 0), likely since the AP makes the requests (c28af87). 293b44b has the host ask by itself again; not tried since.
     On the ground none of 6,045 failed. No overrun. The rate still changed 44 times in 50 s.
+    **The second half read with the power of its own weights** (2027-01-01, 20 MHz with four antennas; `fpvos_kept.h`). It is combined as it comes and read after the first half is
+    corrected. All twelve symbols got the power of the last set of weights, though the CP had made several meanwhile. Flown with an N3 and a Lite+ (firmware 01.00.1500, 1536x864 at 120, the N3 port this
+    comes from, which hands the CP pilots every two symbols: 5.3 updates a second half), lost of the half bursts, first / second half: before 0.064 / 0.560 % (20,177 each), after 0.289 / 0.326 % (24,575 each,
+    a worse signal: see the first halves); passes of a second half 17.1, then 9.9. This branch itself has not been on goggles, nor has any of it been on a Goggles 3.
+    Open: 40 MHz, where all 24 symbols are kept and read like that, and there are no free rows. There a second half took 12.2 passes and a first one 3.2 in the same flight.
     **The channel follows the pilots within a burst** (2026-12-25, 20 and 40 MHz; simulator, recordings and the DSP's simulator, not on the goggles yet). Half bursts
     lost at 20 MHz, MCS 8 with reflections 5 dB below the direct path, 35 dB, first / second half: at 20 m/s 73 / 83 % without, none with it; at 40 m/s 84 / 84 and 0 / 7 %. At 40 MHz, 20 m/s: 49 / 87 and 0 / 1 %.
     At the noise limit (8.5 dB) both lose about 3 %. Of the recording at 20 MHz whose signal changed within bursts 138 of 1,856 code words were wrong, now 6; the other
