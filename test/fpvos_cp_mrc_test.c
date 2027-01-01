@@ -533,7 +533,38 @@ static void test_timing_offset_mcs10(void) {
     }
 }
 
+/* The smoothing of the pilots' residuals is what it was when every tap's place was worked out: to the bit, for any values */
+static void test_even(void) {
+    static const int16_t kw[4] = { 8192, 6992, 4096, 1200 };
+    fpvos_cp_ci16 off[FPVOS_CP_MRC_MAX_PILOTS], even[FPVOS_CP_MRC_MAX_PILOTS];
+    uint32_t g = 1u;
+    for (int run = 0; run < 20000; run++) {
+        const uint32_t np = run % 2 ? 96u : 48u, down = (uint32_t)run % 9u;
+        for (uint32_t j = 0u; j < np; j++) {
+            g = g * 1664525u + 1013904223u;
+            off[j].i = (int16_t)((int16_t)(g >> 16) >> down);
+            g = g * 1664525u + 1013904223u;
+            off[j].q = run % 7 ? (int16_t)((int16_t)(g >> 16) >> down) : (int16_t)(g >> 31 ? 32767 : -32768);
+        }
+        const int32_t left = fpvos_cp_even(off, even, np);
+        int32_t sum = 0;
+        for (uint32_t j = 0u; j < np; j++) {
+            int32_t er = ((int32_t)off[j].i * kw[0]) >> 15, eq = ((int32_t)off[j].q * kw[0]) >> 15;
+            for (uint32_t k = 1u; k < 4u; k++) {
+                const uint32_t lo = (j >= k) ? (j - k) : (k - j), hi = (j + k < np) ? (j + k) : (2u * np - 2u - j - k);
+                er += (((int32_t)off[lo].i + (int32_t)off[hi].i) * kw[k]) >> 15;
+                eq += (((int32_t)off[lo].q + (int32_t)off[hi].q) * kw[k]) >> 15;
+            }
+            const int16_t i = fpvos_cp_sat16(er), q = fpvos_cp_sat16(eq);
+            CHECK(even[j].i == i && even[j].q == q);
+            sum += (i < 0 ? -i : i) + (q < 0 ? -q : q);
+        }
+        CHECK(left == sum);
+    }
+}
+
 int main(void) {
+    test_even();
     test_weights_end();
     test_smooth_ends();
     test_clean_mcs10();

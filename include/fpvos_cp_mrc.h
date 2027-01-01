@@ -2139,6 +2139,36 @@ static inline int32_t fpvos_cp_doubled(int32_t *re, int32_t *im) {
     return n;
 }
 
+static const int16_t k_fpvos_cp_even[4] = { 8192, 6992, 4096, 1200 }; /* raised cosine over 7 pilots, sum 1 */
+/* One of the residuals smoothed, three neighbours on both sides, mirrored at the band's ends */
+static inline fpvos_cp_ci16 fpvos_cp_even_end(const fpvos_cp_ci16 *off, uint32_t np, uint32_t j) {
+    int32_t er = ((int32_t)off[j].i * k_fpvos_cp_even[0]) >> 15, eq = ((int32_t)off[j].q * k_fpvos_cp_even[0]) >> 15;
+    for (uint32_t k = 1u; k < 4u; k++) {
+        const uint32_t lo = (j >= k) ? (j - k) : (k - j), hi = (j + k < np) ? (j + k) : (2u * np - 2u - j - k);
+        er += (((int32_t)off[lo].i + (int32_t)off[hi].i) * k_fpvos_cp_even[k]) >> 15;
+        eq += (((int32_t)off[lo].q + (int32_t)off[hi].q) * k_fpvos_cp_even[k]) >> 15;
+    }
+    const fpvos_cp_ci16 v = { fpvos_cp_sat16(er), fpvos_cp_sat16(eq) };
+    return v;
+}
+/* All of them; returns the sum of their sizes. Between the ends no place has to be worked out: 63 instructions a pilot and antenna, it was 98 (clang 19, -O2). The
+ * sooner the CP is through, the sooner the weights are used: they are for a channel that has moved on since */
+__attribute__((noinline, unused)) /* (within the rest its registers would not do) */
+static int32_t fpvos_cp_even(const fpvos_cp_ci16 *off, fpvos_cp_ci16 *even, uint32_t np) {
+    const int32_t k0 = k_fpvos_cp_even[0], k1 = k_fpvos_cp_even[1], k2 = k_fpvos_cp_even[2], k3 = k_fpvos_cp_even[3];
+    int32_t left = 0;
+    for (uint32_t j = 0u; j < 3u; j++) even[j] = fpvos_cp_even_end(off, np, j), even[np - 1u - j] = fpvos_cp_even_end(off, np, np - 1u - j);
+    fpvos_cp_ci16 *e = even + 3;
+    for (const fpvos_cp_ci16 *o = off + 3, *const end = off + np - 3u; o < end; o++, e++) {
+        const int32_t er = ((o[0].i * k0) >> 15) + (((o[-1].i + o[1].i) * k1) >> 15) + (((o[-2].i + o[2].i) * k2) >> 15) + (((o[-3].i + o[3].i) * k3) >> 15);
+        const int32_t eq = ((o[0].q * k0) >> 15) + (((o[-1].q + o[1].q) * k1) >> 15) + (((o[-2].q + o[2].q) * k2) >> 15) + (((o[-3].q + o[3].q) * k3) >> 15);
+        e->i = fpvos_cp_sat16(er);
+        e->q = fpvos_cp_sat16(eq);
+    }
+    for (uint32_t j = 0u; j < np; j++) left += (even[j].i < 0 ? -even[j].i : even[j].i) + (even[j].q < 0 ? -even[j].q : even[j].q);
+    return left;
+}
+
 /*
  * Update per-antenna channel estimates H[a][0..tones-1] from data symbol `d` (0..23)'s
  * scattered pilot bins `y_pilots[a][0..n_pilots-1]` (4x96 at 20/40 MHz, 4x48 at 10 MHz),
@@ -2155,7 +2185,6 @@ static inline int fpvos_cp_mrc_follow(struct fpvos_cp_mrc_state *st, uint32_t d,
                                       const fpvos_cp_ci16 *const w_in[FPVOS_CP_MRC_MAX_ANTS],
                                       fpvos_cp_ci16 *w_out[FPVOS_CP_MRC_MAX_ANTS],
                                       int16_t *power_out) {
-    static const int16_t kw[4] = { 8192, 6992, 4096, 1200 }; /* raised cosine over 7 pilots, sum 1 */
     if (d >= 24u || st->due <= 0) return 0;
     const uint32_t np = st->n_pilots, n = st->tones, ants = st->ants;
 
@@ -2206,7 +2235,7 @@ static inline int fpvos_cp_mrc_follow(struct fpvos_cp_mrc_state *st, uint32_t d,
     int any_updated = 0;
     for (uint32_t a = 0u; a < ants; a++) {
         if (st->excl_mask & (1u << a)) continue;
-        int32_t raw = 0, left = 0;
+        int32_t raw = 0;
         for (uint32_t j = 0u; j < np; j++) {
             uint32_t pt = st->pilots[d][j];
             int32_t sg = st->pilot_signs[d][j];
@@ -2244,19 +2273,7 @@ static inline int fpvos_cp_mrc_follow(struct fpvos_cp_mrc_state *st, uint32_t d,
             raw += (off[j].i < 0 ? -off[j].i : off[j].i) + (off[j].q < 0 ? -off[j].q : off[j].q);
         }
         if (raw <= 0) continue;
-        for (uint32_t j = 0u; j < np; j++) {
-            int32_t er = ((int32_t)off[j].i * kw[0]) >> 15;
-            int32_t eq = ((int32_t)off[j].q * kw[0]) >> 15;
-            for (uint32_t k = 1u; k < 4u; k++) {
-                uint32_t lo = (j >= k) ? (j - k) : (k - j);
-                uint32_t hi = (j + k < np) ? (j + k) : (2u * np - 2u - j - k);
-                er += (((int32_t)off[lo].i + (int32_t)off[hi].i) * kw[k]) >> 15;
-                eq += (((int32_t)off[lo].q + (int32_t)off[hi].q) * kw[k]) >> 15;
-            }
-            even[j].i = fpvos_cp_sat16(er);
-            even[j].q = fpvos_cp_sat16(eq);
-            left += (even[j].i < 0 ? -even[j].i : even[j].i) + (even[j].q < 0 ? -even[j].q : even[j].q);
-        }
+        const int32_t left = fpvos_cp_even(off, even, np);
         /* Adaptive step size (matches ar8030_burst.c FOLLOW_LITTLE=31, FOLLOW_SOME=36). */
         int32_t up = (64 * left < 31 * raw) ? -2 : (64 * left < 36 * raw) ? 0 : 1;
         if (fast4) {
