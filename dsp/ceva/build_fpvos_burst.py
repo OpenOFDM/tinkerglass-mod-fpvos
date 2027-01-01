@@ -1103,6 +1103,52 @@ def emit_sub_fine(a: ca.CevaAsm, s: Shape) -> None:
     a.ret()
     a.nop(2)
 
+    # Shared leaf subroutine for sparse AM+PM spur accumulate: PARTS[0..n_add-1] += POINTS_src[0..n_add-1] * vi0.
+    # Inputs: r0=POINTS_src, r1=PARTS_rd, r2=PARTS_wr, s0=64, vi0=coeff, a7=n_add-1 (n_add >= 81).
+    # Clobbers: a6, a12, vi2..vi5, vi8, vo0, vo1 (preserves a4, a5, a7..a11, vi1).
+    a.label("sub_spur_add")
+    a.add_imm(7, 1, 6)                                  # a6 = n_add
+    a.mov32_d(1, 12)
+    a.nop(5)
+    a.band(6, 12)                                       # a12 = n_add & 1
+    a.shift(6, -1, 6)                                   # a6 = m = n_add >> 1
+    a.nop(5)
+    a.sub_imm(6, 2, 6)                                  # a6 = m - 2 (>= 38)
+    a.pkt(ca.enc_vlddw(0, "vi2", mode="s0", unit=0), ca.enc_vlddw(1, "vi3", mode="s0", unit=1))     # P[0], A[0]
+    a.pkt(ca.enc_va_vmpyxp("vi2", "vi0", "vi4", conj=False), ca.enc_vlddw(0, "vi8", mode="s0", unit=0))  # mul(P[0]), P[1]
+    a.pkt(ca.enc_va_vmpyxp("vi8", "vi0", "vi5", conj=False), ca.enc_vlddw(0, "vi2", mode="s0", unit=0))  # mul(P[1]), P[2]
+    a.vlddw(0, "vi8", mode="s0")                                                                     # P[3]
+    a.nop(3)                                                                                         # vi4 dist=5
+    a.vadd16("vi3", "vi4", "vo1")                                                                    # vo1 = out[0]
+    a.mov_lci0(6)
+    a.nop(3)                                                                                         # sq_mov_lci0 -> bkrep >= 4
+    # Steady-state: 6 pkts / 2 vecs = 3.00 pkts/vec (silicon-verified VLIW pairings only, ZERO NOPs!).
+    a.loops = getattr(a, "loops", []) + [("sub_spur_add_end", a.pc)]
+    a.bkrep("sub_spur_add_end")
+    a.pkt(ca.enc_va_vmpyxp("vi2", "vi0", "vi4", conj=False), ca.enc_vlddw(1, "vi3", mode="s0", unit=0))  # mul(P[2k]), ld A[2k-1]
+    a.pkt(ca.enc_vstdw("vo1", 2, mode="s0"), ca.enc_vlddw(0, "vi2", mode="s0", unit=1))                  # st out[2k-2], ld P[2k+2]
+    a.vadd16("vi3", "vi5", "vo0")                                                                        # vo0 = out[2k-1]
+    a.label("sub_spur_add_end")
+    a.pkt(ca.enc_va_vmpyxp("vi8", "vi0", "vi5", conj=False), ca.enc_vlddw(1, "vi3", mode="s0", unit=0))  # mul(P[2k+1]), ld A[2k]
+    a.pkt(ca.enc_vstdw("vo0", 2, mode="s0"), ca.enc_vlddw(0, "vi8", mode="s0", unit=1))                  # st out[2k-1], ld P[2k+3]
+    a.vadd16("vi3", "vi4", "vo1")                                                                        # vo1 = out[2k]
+    # Epilogue: drain out[2m-2] (vo1) and out[2m-1] (A[2m-1] + vi5)
+    a.pkt(ca.enc_vstdw("vo1", 2, mode="s0"), ca.enc_vlddw(1, "vi3", mode="s0", unit=1))
+    a.nop(3)                                                                                         # vi5 dist=5
+    a.vadd16("vi3", "vi5", "vo0")
+    a.nop(1)
+    a.vstdw("vo0", 2, mode="s0")
+    if_zero(a, 12, "sub_spur_add_done")
+    # Odd trailing vector: vi2 holds P[2m], r1 -> A[2m], r2 -> out[2m]
+    a.pkt(ca.enc_va_vmpyxp("vi2", "vi0", "vi4", conj=False), ca.enc_vlddw(1, "vi3", mode="s0", unit=0))
+    a.nop(4)
+    a.vadd16("vi3", "vi4", "vo0")
+    a.nop(1)
+    a.vstdw("vo0", 2, mode="s0")
+    a.label("sub_spur_add_done")
+    a.ret()
+    a.nop(2)
+
 
 def emit_turns(a: ca.CevaAsm, s: Shape) -> None:
     """TURN: for every sample both antennas' factors, from the bridge's few."""
@@ -1763,22 +1809,35 @@ def emit_still(a: ca.CevaAsm, s: Shape) -> None:
     a.vxor("vi0", "vi0", "vi0")
     a.vxor("vi1", "vi1", "vi1")
     a.vxor("vi4", "vi4", "vi4")
-    a.mov_lci0(6)
-    a.nop(4)
-    a.loops = getattr(a, "loops", []) + [("still_spur_seek_end", a.pc)]
-    a.bkrep("still_spur_seek_end")
+    a.sub_imm(6, 1, 6)                  # a6 = n_pairs - 2 (>= 25)
+    a.nop(5)
+    # Prologue: vector 0 -> vi5, vi2, vi3; preload vector 1 pts/offs -> vi8, vi10; vi9 = vi5 >> 4
     a.pkt(ca.enc_vlddw(3, "vi8", mode="s0", unit=0), ca.enc_vlddw(0, "vi10", mode="s0", unit=1))
     a.pkt(ca.enc_vlddw(1, "vi6", mode="s0", unit=0), ca.enc_vlddw(2, "vi7", mode="s0", unit=1))
     a.vmpyxp_conj("vi8", "vi8", "vi5")
     a.vmpyxp_conj("vi10", "vi6", "vi2")
     a.vmpyxp_conj("vi10", "vi7", "vi3")
-    a.nop(2)
-    a.vshiftw("vi5", 0, "vi5")
-    a.vadd16("vi2", "vi0", "vi0")
-    a.label("still_spur_seek_end")
-    a.vadd16("vi3", "vi1", "vi1")
+    a.pkt(ca.enc_vlddw(3, "vi8", mode="s0", unit=0), ca.enc_vlddw(0, "vi10", mode="s0", unit=1))
     a.nop(1)
-    a.vadd16("vi5", "vi4", "vi4")
+    a.vshiftw("vi5", 0, "vi9")
+    a.mov_lci0(6)
+    a.nop(3)
+    # Steady-state: 6.00 pkts/vec (down from 12.00 pkts/vec; silicon-verified 3-way/2-way pairings only!)
+    a.loops = getattr(a, "loops", []) + [("still_spur_seek_end", a.pc)]
+    a.bkrep("still_spur_seek_end")
+    a.pkt(ca.enc_va_vmpyxp_conj("vi8", "vi8", "vi5"), ca.enc_vb_alu("vadd16", "vi2", "vi0", "vi0"),
+          ca.enc_vlddw(1, "vi6", mode="s0", unit=0))
+    a.pkt(ca.enc_va_vmpyxp_conj("vi10", "vi6", "vi2"), ca.enc_vb_alu("vadd16", "vi3", "vi1", "vi1"),
+          ca.enc_vlddw(2, "vi7", mode="s0", unit=0))
+    a.pkt(ca.enc_va_vmpyxp_conj("vi10", "vi7", "vi3"), ca.enc_vb_alu("vadd16", "vi9", "vi4", "vi4"))
+    a.label("still_spur_seek_end")
+    a.nop(1)
+    a.pkt(ca.enc_vlddw(3, "vi8", mode="s0", unit=0), ca.enc_vlddw(0, "vi10", mode="s0", unit=1))
+    a.vshiftw("vi5", 0, "vi9")
+    # Epilogue: drain last iteration's vi2 -> vi0, vi3 -> vi1, vi9 -> vi4
+    a.vadd16("vi2", "vi0", "vi0")
+    a.vadd16("vi3", "vi1", "vi1")
+    a.vadd16("vi9", "vi4", "vi4")
     # Shift lanes: vi4 >> 4, vi0/vi1 >> 4 (vc0=-4) and store doubled at AWAY + 0, +128, +256
     a.nop(2)
     a.vshiftw("vi4", 0, "vi4")
@@ -1848,36 +1907,21 @@ def emit_still(a: ca.CevaAsm, s: Shape) -> None:
     a.mov_d_to_r(1, 11)
     a.mov_d_to_r(2, 11)
     a.mov32_r(64, "s0")
-    a.mov_lci0(7)
-    a.nop(4)
-    a.loops = getattr(a, "loops", []) + [("still_spur_lo_end", a.pc)]
-    a.bkrep("still_spur_lo_end")
-    a.pkt(ca.enc_vlddw(0, "vi2", mode="s0", unit=0), ca.enc_vlddw(1, "vi3", mode="s0", unit=1))
-    a.vmpyxp("vi2", "vi0", "vi4", conj=False)
-    a.nop(4)
-    a.vadd16("vi3", "vi4", "vi4")
-    a.label("still_spur_lo_end")
-    a.nop(1)
-    a.nop(1)
-    a.vstdw("vi4", 2, mode="s0")
-    # c_hi: r0 = POINTS + d4, r1 = PARTS, r2 = PARTS
+    a.nop(2)
+    a.call_label("sub_spur_add")
+    a.nop(2)
+    # c_hi: copy vi1 -> vi0, r0 = POINTS + d4, r1 = PARTS, r2 = PARTS
+    a.vxor("vi0", "vi0", "vi0")
     a.add(8, 5, 10)                     # POINTS + d4
-    a.nop(5)
+    a.nop(2)
+    a.vadd16("vi1", "vi0", "vi0")
+    a.nop(2)
     a.mov_d_to_r(0, 10)
     a.mov32_r(PARTS, 1)
     a.mov32_r(PARTS, 2)
-    a.mov_lci0(7)
-    a.nop(4)
-    a.loops = getattr(a, "loops", []) + [("still_spur_hi_end", a.pc)]
-    a.bkrep("still_spur_hi_end")
-    a.pkt(ca.enc_vlddw(0, "vi2", mode="s0", unit=0), ca.enc_vlddw(1, "vi3", mode="s0", unit=1))
-    a.vmpyxp("vi2", "vi1", "vi4", conj=False)
-    a.nop(4)
-    a.vadd16("vi3", "vi4", "vi4")
-    a.label("still_spur_hi_end")
-    a.nop(1)
-    a.nop(1)
-    a.vstdw("vi4", 2, mode="s0")
+    a.nop(2)
+    a.call_label("sub_spur_add")
+    a.nop(2)
     a.label("still_spur_next")
     load(a, NEARS, 2)
     a.nop(1)

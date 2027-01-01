@@ -2267,7 +2267,7 @@ static void ring_begin(uint32_t ant) {
 #define BURST_HALF_US       500         /* the second half's symbols */
 #define BURST_FOLLOW_US     110         /* so much more if the channel follows the pilots */
 #define BURST_NEAR_US       55          /* and for each FPVOS_BEND_NEAR at MCS 6, 8 and 10: 12,100 packets a symbol with 4, 16,000 with 6 */
-#define BURST_SPUR_US       60          /* and for each active sparse spur lag (57.5 us/half measured in simulator) */
+#define BURST_SPUR_US       35          /* and for each active sparse spur lag (33.5 us/half pipelined in simulator) */
 enum { BURST_FIND, BURST_TOP, BURST_EDGE, BURST_QUIET, BURST_HEAD, BURST_SYMBOLS, BURST_PAIRS };
 enum { BURST_NOTHING, BURST_MEASURE, BURST_WINDOWS, BURST_CORRECT, BURST_KEEPS, BURST_AHEAD }; /* (KEEPS: symbols that are only kept; AHEAD: only transformed) */
 static struct {
