@@ -5,6 +5,12 @@
  * unit would send and calls DisplayPortProcess with them, which queues the picture for the UI thread itself. No O4
  * events come meanwhile: fpvos_view has the radio.
  *
+ * One screen at a time. DJI's UI takes one message a round from its queue (MwMsgProcess), a screen is several, and on a
+ * busy processor the rounds are few: open-avatar saw an OSD that was 8 s old and fell further behind. So the queue is
+ * counted at both ends (osd_queue.h), the newest screen goes in when it is empty, those in between are left out, and the
+ * UI thread takes all of a screen in one round. The way of open-avatar. On the Goggles 3 only: nobody has looked at the
+ * N3's queue, where every screen goes in at once as before.
+ *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #ifndef _GNU_SOURCE
@@ -15,6 +21,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <time.h>
@@ -24,6 +31,7 @@
 #include "fpvos_osd_link.h"
 #include "fpvos_sym.h"
 #include "osd.h"
+#include "osd_queue.h"
 #include "tg_fpvos_contract.h"
 
 #define TICK_MS 250
@@ -37,6 +45,53 @@ static int64_t mono_ms(void) {
     return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
+/* ---- DJI's queue: what is pushed (the feed thread, and DJI's timer) and what the UI thread has taken ---- */
+
+static osd_queue g_queue;               /* stays empty on the N3 */
+static int g_wake = -1;                 /* eventfd: it is empty again */
+static int (*g_take)(void);             /* MwMsgProcess: takes one */
+
+#if !TG_S2DSP_BOARD_N3
+#define EXPORT __attribute__((visibility("default")))
+#define QUEUE_ENDS(name, what) \
+    EXPORT int name##_Push(const void *data) { \
+        static int (*real)(const void *); \
+        if (!real) *(void **)&real = tg_sym_next(#name "_Push", NULL); \
+        if (!real) return -1; \
+        osd_queue_push(&g_queue, 1); \
+        const int r = real(data); \
+        if (r < 0) osd_queue_push(&g_queue, -1); \
+        return r; \
+    } \
+    EXPORT void name##_Update_##what(void *self) { /* the last thing it does with a message */ \
+        static void (*real)(void *); \
+        if (!real) *(void **)&real = tg_sym_next(#name "_Update_" #what, NULL); \
+        if (real) real(self); \
+        taken(); \
+    }
+
+static void taken(void) {
+    const uint64_t one = 1;
+    if (osd_queue_took(&g_queue) && g_wake >= 0) (void)!write(g_wake, &one, sizeof one);
+}
+QUEUE_ENDS(DeviceExternalFlycontrolDisplayPortRows, DisplayPortRows)
+QUEUE_ENDS(DeviceExternalFlycontrolDisplayPortCmd, DisplayPortCmd)
+#endif
+
+/* UI thread: the messages up to the end of the screen */
+#define TAKE_MAX 64
+static void take_all(void *arg) {
+    (void)arg;
+    for (int i = 0; i < TAKE_MAX && osd_queue_left(&g_queue) > 0; i++) (void)g_take();
+}
+
+static int queue_empty(int64_t now) {
+    int lost;
+    const int empty = osd_queue_empty(&g_queue, now, &lost);
+    if (lost) TG_LOG(H, TG_WARN, "OSD: %d of the UI's messages were not taken for %d ms%s", lost, OSD_QUEUE_STUCK_MS, g_queue.off ? ": not counted any more" : "");
+    return empty;
+}
+
 static void *feed_thread(void *arg) {
     (void)arg;
     static fpvos_osd_msg m;
@@ -44,10 +99,13 @@ static void *feed_thread(void *arg) {
     int on = 0, ui = 0, told = 0;
     int pending = 0;                    /* m holds a screen that is not drawn yet; short messages leave it alone */
     int64_t heard = 0, ticked = 0, began = 0;
+    unsigned came = 0, shown = 0;
     for (;;) {
-        struct pollfd p = { .fd = g_sock, .events = POLLIN };
+        struct pollfd p[2] = { { .fd = g_sock, .events = POLLIN }, { .fd = g_wake, .events = POLLIN } }; /* (-1: left out) */
         const int busy = on || (ui && !stock_osd_settled());
-        const int ready = poll(&p, 1, busy ? TICK_MS : -1);
+        const int ready = poll(p, 2, busy ? TICK_MS : -1);
+        uint64_t woken;
+        if (ready > 0 && p[1].revents) (void)!read(g_wake, &woken, sizeof woken);
         const int64_t now = mono_ms();
         int end = on && now - heard > FPVOS_OSD_LOST_MS;
         const ssize_t n = ready > 0 ? recv(g_sock, &m, sizeof m, MSG_DONTWAIT) : 0;
@@ -62,6 +120,9 @@ static void *feed_thread(void *arg) {
             if (screen && !on) {
                 if (!process) *(void **)&process = tg_sym("DisplayPortProcess");
                 if (!ui) ui = stock_osd_start(H) == 0;
+#if !TG_S2DSP_BOARD_N3
+                if (!g_take) *(void **)&g_take = tg_sym("MwMsgProcess");
+#endif
                 if (!process || !ui) {
                     if (!told) TG_LOG(H, TG_WARN, "no OSD: this UI lacks %s", process ? "its symbols" : "DisplayPortProcess");
                     told = 1;
@@ -70,16 +131,21 @@ static void *feed_thread(void *arg) {
                 on = 1;
                 told = 0;
                 began = now;
+                came = shown = 0;
                 TG_LOG(H, TG_INFO, "OSD: started");
             }
-            if (screen) pending = 1;
+            if (screen) { pending = 1; came++; }
         }
-        if (on && !end && pending) {
+        uint32_t next;
+        const int more = recv(g_sock, &next, sizeof next, MSG_DONTWAIT | MSG_PEEK) > 0; /* perhaps a newer one: that first */
+        if (on && !end && pending && !more && queue_empty(now)) {
             /* The UI asks for the canvas setting only when the overlay opens, which the first heartbeat does */
             const int layout = stock_osd_layout();
             if (layout == TG_OSD_UI_LAYOUT_HD) {
                 dp_screen(process, m.cell, m.page);
+                if (g_take) stock_osd_post(take_all);
                 pending = 0;
+                shown++;
             } else if (!layout) {
                 dp_command(process, DP_HEARTBEAT);
                 if (!told && now - began > FPVOS_OSD_LOST_MS) {
@@ -98,7 +164,7 @@ static void *feed_thread(void *arg) {
             dp_command(process, DP_CLEAR);
             dp_command(process, DP_DRAW);
             stock_osd_link(0, 0);
-            TG_LOG(H, TG_INFO, "OSD: ended");
+            TG_LOG(H, TG_INFO, "OSD: ended: %u screens came, %u shown", came, shown);
         }
         if (ui && (end || now - ticked >= TICK_MS)) {
             ticked = now;
@@ -117,6 +183,7 @@ void osd_feed_start(const tg_host *host) {
     if (n < 0 || (size_t)n >= sizeof a.sun_path) return;
     (void)unlink(a.sun_path);
     g_sock = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    g_wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     pthread_t t;
     if (g_sock < 0 || bind(g_sock, (struct sockaddr *)&a, sizeof a) < 0 || pthread_create(&t, NULL, feed_thread, NULL) != 0) {
         TG_LOG(H, TG_WARN, "no OSD: %s: %s", a.sun_path, strerror(errno));

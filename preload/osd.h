@@ -11,6 +11,7 @@ void osd_feed_start(const tg_host *host);
  * after the end; layout() is the overlay's canvas setting (TG_OSD_UI_LAYOUT_HD: 53x20), 0 until it is known. */
 int  stock_osd_start(const tg_host *host);
 void stock_osd_set(int on);
+void stock_osd_post(void (*fn)(void *)); /* run it once on the UI's thread, after start() */
 int  stock_osd_settled(void);
 int  stock_osd_layout(void);
 /* The link in DJI's own bitrate and signal elements, from any thread; they are shown from the first call on. */

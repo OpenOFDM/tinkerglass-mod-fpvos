@@ -353,6 +353,8 @@ static void update(void) {
     if (g_display->ui_post(apply, NULL) < 0) __atomic_store_n(&g_pending, 0, __ATOMIC_RELEASE);
 }
 
+void stock_osd_post(void (*fn)(void *)) { (void)g_display->ui_post(fn, NULL); }
+
 void stock_osd_set(int on) {
     __atomic_store_n(&g_feed, on, __ATOMIC_RELAXED);
     update();
