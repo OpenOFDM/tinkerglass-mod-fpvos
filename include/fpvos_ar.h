@@ -43,8 +43,25 @@ int  fpvos_ar_enabled(const fpvos_ar *ar);
 /* Returns 1 only when live optical-flow AR is active (AR enabled and not in DEMO mode). */
 int  fpvos_ar_needs_luma(const fpvos_ar *ar);
 
-/* Select or act on a course from the menu: 0=none, -1=record new, -2=finish rec, -3=restart gate 1, >=1=course-<N> */
+/* Select or act on a course from the menu: 0=none, -1=record new, -2=finish rec, -3=restart gate 1, -4=demo, >=1=course-<N> */
 void fpvos_ar_menu_course(fpvos_ar *ar, int action_val);
+
+typedef struct {
+    char   id[32];
+    char   name[32];
+    int    gates;
+    double best_s;
+    int    selected;
+} fpvos_ar_course_entry;
+
+/* List saved courses (gate count, best lap time, and whether currently selected). */
+int  fpvos_ar_list_courses(fpvos_ar *ar, fpvos_ar_course_entry *out, int max_out);
+
+/* Select a saved course by id (e.g. "course-1"), exiting DEMO mode. */
+void fpvos_ar_select_course(fpvos_ar *ar, const char *id);
+
+/* Query AR course runtime flags for the menu (recording, demo mode, active course name). */
+void fpvos_ar_status(fpvos_ar *ar, int *recording, int *demo_mode, char *course_name, size_t cap);
 
 /* Feed Annex-B picture SEI (IMU1 + MSP1) from receiver thread */
 void fpvos_ar_on_au(fpvos_ar *ar, const uint8_t *annexb, size_t len, int turned, uint64_t mono_us);

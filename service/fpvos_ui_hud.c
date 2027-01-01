@@ -2033,8 +2033,12 @@ void fpvos_ui_hud_menu(fpvos_ui_hud *h, uint32_t *px, const fpvos_ui_menu *m, co
     int tabs[FPVOS_UI_MENU_SIDE_TABS];
     const int n_tabs = fpvos_ui_menu_tabs(m, w, m->side, tabs);
     int tab = tabs[0];
-    for (int i = 0; i < n_tabs; i++)
-        if (tabs[i] == m->tab[m->side]) tab = tabs[i];
+    if (m->ar_courses_open) {
+        tab = FPVOS_TAB_AR_COURSES;
+    } else {
+        for (int i = 0; i < n_tabs; i++)
+            if (tabs[i] == m->tab[m->side]) tab = tabs[i];
+    }
     fpvos_ui_menu_row rows[FPVOS_UI_MENU_ROWS];
     const int n = fpvos_ui_menu_rows(m, w, tab, rows);
     const int sel = m->row < 0 ? 0 : m->row >= n ? n - 1 : m->row;
@@ -2061,12 +2065,19 @@ void fpvos_ui_hud_menu(fpvos_ui_hud *h, uint32_t *px, const fpvos_ui_menu *m, co
     rect(s, gx, gy, gw, 4, t->accent, (unsigned)(255.0f * u));
     if (u <= 0.5f) return;
     s.veil = 255u - (unsigned)(255.0f * fminf(1.0f, (u - 0.5f) * 2.0f));
-    text(s, fs, x + 24, PANEL_Y + 38, m->side ? "AIR UNIT" : "GROUND UNIT", t->accent);
-    for (int i = 0, at = x + 24; i < n_tabs; i++) {
-        const char *name = fpvos_ui_menu_tab_name(tabs[i]);
-        const int wide = text(s, fs, at, PANEL_Y + 82, name, tabs[i] == tab ? t->text : t->quiet);
-        if (tabs[i] == tab) rect(s, at, PANEL_Y + 92, wide, 4, t->data, 255);
-        at += wide + 30;
+    if (m->ar_courses_open) {
+        text(s, fs, x + 24, PANEL_Y + 38, "GROUND UNIT  >  HUD", t->accent);
+        const int wide = text(s, fs, x + 24, PANEL_Y + 82, "AR COURSES", t->text);
+        rect(s, x + 24, PANEL_Y + 92, wide, 4, t->data, 255);
+        text_right(s, fs, right, PANEL_Y + 82, "< BACK", t->quiet);
+    } else {
+        text(s, fs, x + 24, PANEL_Y + 38, m->side ? "AIR UNIT" : "GROUND UNIT", t->accent);
+        for (int i = 0, at = x + 24; i < n_tabs; i++) {
+            const char *name = fpvos_ui_menu_tab_name(tabs[i]);
+            const int wide = text(s, fs, at, PANEL_Y + 82, name, tabs[i] == tab ? t->text : t->quiet);
+            if (tabs[i] == tab) rect(s, at, PANEL_Y + 92, wide, 4, t->data, 255);
+            at += wide + 30;
+        }
     }
     int y = list;
     for (int i = 0; i < shown; i++) {

@@ -45,7 +45,8 @@ static inline int fpvos_ui_ch_number(int index) {
 typedef enum { FPVOS_KEY_UP, FPVOS_KEY_DOWN, FPVOS_KEY_LEFT, FPVOS_KEY_RIGHT, FPVOS_KEY_OK, FPVOS_KEY_BACK } fpvos_btn;
 typedef enum { FPVOS_UI_MENU_CLOSED, FPVOS_UI_MENU_PICK, FPVOS_UI_MENU_BROWSE, FPVOS_UI_MENU_EDIT } fpvos_ui_menu_stage;
 typedef enum { /* goggles */ FPVOS_TAB_HUD, FPVOS_TAB_DISPLAY, FPVOS_TAB_DVR, FPVOS_TAB_ALERTS, FPVOS_TAB_SYSTEM,
-               /* air unit */ FPVOS_TAB_VIDEO, FPVOS_TAB_RADIO, FPVOS_TAB_SERIAL, FPVOS_TAB_INFO } fpvos_ui_menu_tab;
+               /* air unit */ FPVOS_TAB_VIDEO, FPVOS_TAB_RADIO, FPVOS_TAB_SERIAL, FPVOS_TAB_INFO,
+               /* subpages */ FPVOS_TAB_AR_COURSES } fpvos_ui_menu_tab;
 
 /* The rows that hold a choice. The first FPVOS_ROW_KEPT are kept on the goggles and sent again. Mode, power and standby
  * are kept too, once chosen: they then count before tinkerglass's settings. */
@@ -74,16 +75,34 @@ typedef enum {
     /* kept by the air unit itself */
     FPVOS_ROW_MODE = FPVOS_ROW_KEPT, FPVOS_ROW_ASPECT, FPVOS_ROW_PWR_MODE, FPVOS_ROW_PWR, FPVOS_ROW_STANDBY,
     FPVOS_ROW_CHANNEL, FPVOS_ROW_CHANNEL_MODE, FPVOS_ROW_BIND, FPVOS_ROW_SEARCH, FPVOS_ROW_RECORD, FPVOS_ROW_STATS,
-    FPVOS_ROW_TRICK_LIBRARY,
+    FPVOS_ROW_TRICK_LIBRARY, FPVOS_ROW_AR_COURSES,
     FPVOS_ROW_COUNT,
     FPVOS_ROW_NONE = -1
 } fpvos_ui_menu_set;
 
+/* Row IDs inside the AR Courses subpage (outside 0..FPVOS_ROW_COUNT-1 so they need no want[] slots) */
+#define FPVOS_ROW_AR_ACT_DEMO    1000
+#define FPVOS_ROW_AR_ACT_RECORD  1001
+#define FPVOS_ROW_AR_ACT_FINISH  1002
+#define FPVOS_ROW_AR_ACT_CLEAR   1003
+#define FPVOS_ROW_AR_SAVED_BASE  1010
+
+#define FPVOS_UI_AR_COURSES_MAX  16
+
+typedef struct {
+    char   id[32];
+    char   name[32];
+    int    gates;
+    double best_s;
+    int    selected;
+} fpvos_ui_ar_course;
+
 /* What the menu asks of its owner */
-typedef enum { FPVOS_ACT_SEND, FPVOS_ACT_BIND, FPVOS_ACT_MOVE, FPVOS_ACT_SAVE, FPVOS_ACT_SEARCH, FPVOS_ACT_RECORD, FPVOS_ACT_CH_MODE, FPVOS_ACT_TRICK_RESET } fpvos_act_type;
+typedef enum { FPVOS_ACT_SEND, FPVOS_ACT_BIND, FPVOS_ACT_MOVE, FPVOS_ACT_SAVE, FPVOS_ACT_SEARCH, FPVOS_ACT_RECORD, FPVOS_ACT_CH_MODE, FPVOS_ACT_TRICK_RESET, FPVOS_ACT_AR_COURSE } fpvos_act_type;
 typedef struct {
     uint8_t type, cmd, len, data[6]; /* SEND: an air command */
-    int     channel;                 /* MOVE; CH_MODE: FPVOS_CH_AUTO, FPVOS_CH_HOP or FPVOS_UI_CH_FIXED */
+    int     channel;                 /* MOVE; CH_MODE; AR_COURSE: -4 demo, -1 record, -2 finish, 0 clear, >=1 saved course */
+    char    course_id[32];           /* AR_COURSE: saved course id when channel >= 1 */
 } fpvos_ui_menu_act;
 
 typedef struct {
@@ -120,6 +139,10 @@ typedef struct {
     const fpvos_ui_air *air;
     int strips_failed; /* a number of strips that is not tried again, 0: none */
     int trick_unlocked, trick_total, trick_best; /* Trick Library summary for the menu */
+    int ar_recording, ar_demo;                   /* AR Courses subpage status */
+    const char *ar_course_name;                  /* active AR course name, or NULL/"" */
+    const fpvos_ui_ar_course *ar_courses;        /* saved AR courses list */
+    int ar_course_count;
 } fpvos_ui_menu_world;
 
 typedef struct {
@@ -135,6 +158,8 @@ typedef struct {
     int     source_default; /* DVR Source until one is chosen here: tinkerglass's Recorder setting */
     int     stats_open;     /* fpvOS's Stats screen, over the menu: it takes the keys */
     int     stats_window;   /* its time span, fpvos_ui_stats_window_s() */
+    int     ar_courses_open; /* dedicated AR Courses subpage inside the menu panel */
+    int     ar_courses_ret_row; /* row in HUD tab to restore on BACK */
     fpvos_ui_menu_act act[FPVOS_UI_MENU_ACTS];
     unsigned act_head, act_tail;
 } fpvos_ui_menu;

@@ -58,6 +58,11 @@ struct fpvos_ar {
     /* Last FC values to detect new updates */
     int               armed_prev;
     double            cam_tilt_deg;
+    /* Cached saved course list (refreshed lazily when courses_dirty is set) */
+    fpvos_ar_course_info cached_courses[FPVOS_AR_MAX_COURSES];
+    int               cached_n;
+    int               courses_dirty;
+    double            last_seen_best;
     /* Low-priority background optical flow worker */
     pthread_mutex_t   vmu;
     pthread_cond_t    vcv;
@@ -148,6 +153,7 @@ fpvos_ar *fpvos_ar_create(const char *data_dir) {
     ar->record_kar = 1;
     ar->armed_prev = -1;
     ar->cam_tilt_deg = 20.0;
+    ar->courses_dirty = 1;
 
     if (data_dir && *data_dir) {
         snprintf(ar->courses_dir, sizeof ar->courses_dir, "%s/ar_courses", data_dir);
@@ -264,6 +270,7 @@ void fpvos_ar_menu_course(fpvos_ar *ar, int action_val) {
         snprintf(ar->session.course_name, sizeof ar->session.course_name, "DEMO OVAL");
         fpvos_ar_race_set_gates(&ar->session.race, g, 4);
         for (int i = 0; i < 4; i++) ar->session.pass_t[i] = -1e9;
+        ar->courses_dirty = 1;
         pthread_mutex_unlock(&ar->mu);
         printf("ar: DEMO (NO GPS) mode enabled\n");
         return;
@@ -279,6 +286,62 @@ void fpvos_ar_menu_course(fpvos_ar *ar, int action_val) {
     ar->demo_mode = 0;
     if (fpvos_ar_session_command(&ar->session, ar->last_t, cmd, rep, sizeof rep)) {
         if (action_val >= 0 || action_val == -2) ar_save_state_locked(ar);
+    }
+    ar->courses_dirty = 1;
+    pthread_mutex_unlock(&ar->mu);
+}
+
+int fpvos_ar_list_courses(fpvos_ar *ar, fpvos_ar_course_entry *out, int max_out) {
+    if (!ar || !out || max_out <= 0) return 0;
+    pthread_mutex_lock(&ar->mu);
+    if (ar->courses_dirty) {
+        ar->cached_n = fpvos_ar_lib_list(ar->session.cfg.library_dir, ar->cached_courses, FPVOS_AR_MAX_COURSES);
+        ar->courses_dirty = 0;
+    }
+    const int n = ar->cached_n < max_out ? ar->cached_n : max_out;
+    for (int i = 0; i < n; i++) {
+        const fpvos_ar_course_info *c = &ar->cached_courses[i];
+        fpvos_ar_course_entry *e = &out[i];
+        memset(e, 0, sizeof *e);
+        snprintf(e->id, sizeof e->id, "%s", c->id);
+        snprintf(e->name, sizeof e->name, "%s", c->name[0] ? c->name : c->id);
+        e->gates = c->gates;
+        e->best_s = c->best_s;
+        e->selected = (!ar->demo_mode && ar->session.course_id[0] && strcmp(c->id, ar->session.course_id) == 0) ? 1 : 0;
+        if (e->selected && ar->session.course_best > 0.0 &&
+            (e->best_s <= 0.0 || ar->session.course_best < e->best_s)) {
+            e->best_s = ar->session.course_best;
+        }
+    }
+    pthread_mutex_unlock(&ar->mu);
+    return n;
+}
+
+void fpvos_ar_select_course(fpvos_ar *ar, const char *id) {
+    if (!ar || !id || !*id) return;
+    char cmd[64], rep[80];
+    snprintf(cmd, sizeof cmd, "select %.47s", id);
+    pthread_mutex_lock(&ar->mu);
+    ar->demo_mode = 0;
+    if (fpvos_ar_session_command(&ar->session, ar->last_t, cmd, rep, sizeof rep)) {
+        ar_save_state_locked(ar);
+    }
+    ar->courses_dirty = 1;
+    pthread_mutex_unlock(&ar->mu);
+}
+
+void fpvos_ar_status(fpvos_ar *ar, int *recording, int *demo_mode, char *course_name, size_t cap) {
+    if (recording) *recording = 0;
+    if (demo_mode) *demo_mode = 0;
+    if (course_name && cap) course_name[0] = 0;
+    if (!ar) return;
+    pthread_mutex_lock(&ar->mu);
+    if (recording) *recording = ar->session.recording ? 1 : 0;
+    if (demo_mode) *demo_mode = ar->demo_mode ? 1 : 0;
+    if (course_name && cap) {
+        if (ar->demo_mode) snprintf(course_name, cap, "DEMO OVAL");
+        else if (ar->session.course_id[0]) snprintf(course_name, cap, "%s", ar->session.course_name[0] ? ar->session.course_name : ar->session.course_id);
+        else course_name[0] = 0;
     }
     pthread_mutex_unlock(&ar->mu);
 }
@@ -452,7 +515,10 @@ void fpvos_ar_on_fc(fpvos_ar *ar, const fpvos_ui_fc *fc, uint64_t wall_us) {
         } else if (fc->user1 && ar->user1 && !ar->user1_held && wall_us - ar->user1_down_us >= AR_USER1_HOLD_US) {
             ar->user1_held = 1;
             char rep[80];
-            if (fpvos_ar_session_command(&ar->session, t, "finish", rep, sizeof rep)) ar_save_state_locked(ar);
+            if (fpvos_ar_session_command(&ar->session, t, "finish", rep, sizeof rep)) {
+                ar_save_state_locked(ar);
+                ar->courses_dirty = 1;
+            }
         } else if (!fc->user1 && ar->user1) {
             ar->user1 = 0;
             if (!ar->user1_held && wall_us - ar->user1_down_us >= 100000u) {
@@ -510,6 +576,7 @@ int fpvos_ar_command(fpvos_ar *ar, const char *cmd, char *reply, size_t reply_ca
     if (!ar || !cmd) return 0;
     pthread_mutex_lock(&ar->mu);
     const int ok = fpvos_ar_session_command(&ar->session, ar->last_t, cmd, reply, reply_cap);
+    ar->courses_dirty = 1;
     pthread_mutex_unlock(&ar->mu);
     return ok;
 }
@@ -623,6 +690,10 @@ static int ar_render_step_locked(fpvos_ar *ar, uint64_t wall_us) {
         draw_t = use_t + fpvos_ar_lead_s(&ar->lead);
         ar->last_t = draw_t;
         fpvos_ar_session_step(&ar->session, draw_t, &pose, &rt);
+        if (ar->session.race.best_s > 0.0 && ar->session.race.best_s != ar->last_seen_best) {
+            ar->last_seen_best = ar->session.race.best_s;
+            ar->courses_dirty = 1;
+        }
     }
 
     fpvos_ar_look look;

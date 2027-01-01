@@ -378,6 +378,10 @@ static void ui_act(fpvos_ui *ui) {
             fpvos_trick_reset_library(&ui->trick);
             if (ui->trick.path[0]) (void)fpvos_trick_save(&ui->trick, ui->trick.path);
             break;
+        case FPVOS_ACT_AR_COURSE:
+            if (a->channel >= 1 && a->course_id[0]) fpvos_ar_select_course(ui->ar, a->course_id);
+            else fpvos_ar_menu_course(ui->ar, a->channel);
+            break;
         default: break;
         }
         ui->have_act = 0;
@@ -507,6 +511,8 @@ int fpvos_ui_ar_wanted(const fpvos_ui *ui) { return ui ? fpvos_ar_enabled(ui->ar
 static fpvos_ui_menu_world ui_world(const fpvos_ui *ui, uint64_t now) {
     static uint8_t ch[FPVOS_NCH];
     static uint16_t mhz[FPVOS_NCH];
+    static fpvos_ui_ar_course ar_list[FPVOS_UI_AR_COURSES_MAX];
+    static char ar_cname[48];
     for (int i = 0; i < FPVOS_NCH; i++) ch[i] = (uint8_t)FPVOS_CH[i].index, mhz[i] = (uint16_t)FPVOS_CH[i].mhz;
     const fpvos_ui_link *l = &ui->link;
     const int chosen = fpvos_ch_load(ui->cfg.data_dir);
@@ -514,10 +520,23 @@ static fpvos_ui_menu_world ui_world(const fpvos_ui *ui, uint64_t now) {
     const uint64_t window = now - ui->pairing_since;
     fpvos_trick_library tlib;
     fpvos_trick_library_summary(&ui->trick, &tlib);
+    int ar_rec = 0, ar_demo = 0;
+    fpvos_ar_status(ui->ar, &ar_rec, &ar_demo, ar_cname, sizeof ar_cname);
+    fpvos_ar_course_entry ar_entries[FPVOS_UI_AR_COURSES_MAX];
+    const int ar_n = fpvos_ar_list_courses(ui->ar, ar_entries, FPVOS_UI_AR_COURSES_MAX);
+    for (int i = 0; i < ar_n; i++) {
+        memcpy(ar_list[i].id, ar_entries[i].id, sizeof ar_list[i].id);
+        memcpy(ar_list[i].name, ar_entries[i].name, sizeof ar_list[i].name);
+        ar_list[i].gates = ar_entries[i].gates;
+        ar_list[i].best_s = ar_entries[i].best_s;
+        ar_list[i].selected = ar_entries[i].selected;
+    }
     const fpvos_ui_menu_world w = {
         .linked = l->linked, .can_send = l->can_send, .binding = binding,
         .strips_failed = l->strips_failed,
         .trick_unlocked = tlib.unlocked, .trick_total = tlib.total, .trick_best = tlib.best_score,
+        .ar_recording = ar_rec, .ar_demo = ar_demo, .ar_course_name = ar_cname,
+        .ar_courses = ar_list, .ar_course_count = ar_n,
         .bind_s = binding && window < FPVOS_BIND_WINDOW_US ? (int)((FPVOS_BIND_WINDOW_US - window) / 1000000u) : 0,
         .bind_state = binding ? FPVOS_BIND_RUNNING : ui->bound_at && now - ui->bound_at < FPVOS_BIND_RESULT_US ? FPVOS_BIND_OK : FPVOS_BIND_IDLE,
         /* the flight controller's word; without one, full power with low-until-armed set */

@@ -103,6 +103,7 @@ static const setting_t SETTINGS[] = {
     { FPVOS_ROW_RECORD, "Record", "", 0, 0, 0 },
     { FPVOS_ROW_STATS, "Stats", "", 0, 0, 0 },
     { FPVOS_ROW_TRICK_LIBRARY, "Trick Library", "", 0, 0, 0 },
+    { FPVOS_ROW_AR_COURSES, "AR Courses", "", 0, 0, 0 },
 };
 
 static const char *const R_NO_LINK = "Connect an air unit.";
@@ -712,7 +713,16 @@ static void other_rows(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, int
         control(m, w, out, n, FPVOS_ROW_CLOCK, NULL);
         control(m, w, out, n, FPVOS_ROW_DYNAMIC, NULL);
         control(m, w, out, n, FPVOS_ROW_AR_GATES, NULL);
-        control(m, w, out, n, FPVOS_ROW_AR_COURSE, NULL);
+        {
+            fpvos_ui_menu_row *r = row_new(out, n, "AR Courses");
+            r->id = FPVOS_ROW_AR_COURSES;
+            r->action = 1;
+            if (w->ar_recording) snprintf(r->value, sizeof r->value, "RECORDING");
+            else if (w->ar_demo) snprintf(r->value, sizeof r->value, "DEMO (NO GPS)");
+            else if (w->ar_course_name && w->ar_course_name[0]) snprintf(r->value, sizeof r->value, "%s", w->ar_course_name);
+            else if (w->ar_course_count > 0) snprintf(r->value, sizeof r->value, "%d SAVED", w->ar_course_count);
+            else snprintf(r->value, sizeof r->value, "OK: OPEN");
+        }
         control(m, w, out, n, FPVOS_ROW_AR_GHOST, NULL);
         control(m, w, out, n, FPVOS_ROW_AR_FOV, NULL);
         control(m, w, out, n, FPVOS_ROW_AR_RECORD, NULL);
@@ -813,6 +823,57 @@ static void other_rows(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, int
     }
 }
 
+static void ar_courses_rows(const fpvos_ui_menu_world *w, fpvos_ui_menu_row *out, int *n) {
+    row_new(out, n, "ACTIONS")->heading = 1;
+    {
+        fpvos_ui_menu_row *r = row_new(out, n, "DEMO (NO GPS)");
+        r->id = FPVOS_ROW_AR_ACT_DEMO;
+        r->action = 1;
+        snprintf(r->value, sizeof r->value, "%s", w->ar_demo ? "* ACTIVE" : "OK: START");
+    }
+    {
+        fpvos_ui_menu_row *r = row_new(out, n, "RECORD NEW");
+        r->id = FPVOS_ROW_AR_ACT_RECORD;
+        r->action = 1;
+        snprintf(r->value, sizeof r->value, "%s", w->ar_recording ? "* RECORDING" : "OK: START");
+    }
+    if (w->ar_recording) {
+        fpvos_ui_menu_row *r = row_new(out, n, "FINISH COURSE");
+        r->id = FPVOS_ROW_AR_ACT_FINISH;
+        r->action = 1;
+        snprintf(r->value, sizeof r->value, "OK: SAVE");
+    }
+    {
+        const int none = !w->ar_demo && !w->ar_recording && (!w->ar_course_name || !w->ar_course_name[0]);
+        fpvos_ui_menu_row *r = row_new(out, n, "CLEAR COURSE");
+        r->id = FPVOS_ROW_AR_ACT_CLEAR;
+        r->action = 1;
+        snprintf(r->value, sizeof r->value, "%s", none ? "* NONE" : "OK: CLEAR");
+    }
+    row_new(out, n, "SAVED COURSES")->heading = 1;
+    if (!w->ar_courses || w->ar_course_count <= 0) {
+        reading(out, n, "No saved courses", "RECORD NEW");
+        return;
+    }
+    const int lim = w->ar_course_count < FPVOS_UI_AR_COURSES_MAX ? w->ar_course_count : FPVOS_UI_AR_COURSES_MAX;
+    for (int i = 0; i < lim && *n < FPVOS_UI_MENU_ROWS; i++) {
+        const fpvos_ui_ar_course *c = &w->ar_courses[i];
+        char label[24];
+        snprintf(label, sizeof label, "%s%.21s", c->selected ? "* " : "", c->name[0] ? c->name : c->id);
+        fpvos_ui_menu_row *r = row_new(out, n, label);
+        r->id = FPVOS_ROW_AR_SAVED_BASE + i;
+        r->action = 1;
+        if (c->best_s > 0.0) {
+            const int mins = (int)(c->best_s / 60.0);
+            const double rem = c->best_s - (double)mins * 60.0;
+            snprintf(r->value, sizeof r->value, "%dG  BEST %d:%05.2f", c->gates, mins, rem);
+        } else {
+            snprintf(r->value, sizeof r->value, "%dG  NO LAP", c->gates);
+        }
+        r->help = "Press OK to select and race this course.";
+    }
+}
+
 /* What each row does, shown at the foot of the panel */
 static const char *help_of(const char *name) {
     static const struct {
@@ -876,6 +937,11 @@ static const char *help_of(const char *name) {
         { "Auto Standby", "The air unit sends at low power until you arm." },
         { "Trick Score", "Detects freestyle flips, rolls, yaw spins, split-S, powerloops and inverted hangs in flight." },
         { "Trick Library", "Unlocked freestyle tricks and best session score. Press OK to reset." },
+        { "AR Courses", "Select, record or demo AR race courses and view best lap times." },
+        { "DEMO (NO GPS)", "Run a 4-gate synthetic oval course with no GPS required." },
+        { "RECORD NEW", "Start recording a new AR course. Tap USER1 to drop gates." },
+        { "FINISH COURSE", "Save the recorded gates as a new course and start racing." },
+        { "CLEAR COURSE", "Unload the current AR course." },
     };
     for (int i = 0; i < COUNT(help); i++)
         if (!strcmp(help[i].name, name)) return help[i].text;
@@ -888,10 +954,11 @@ int fpvos_ui_menu_rows(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, int
     case FPVOS_TAB_VIDEO: video_rows(m, w, out, &n); break;
     case FPVOS_TAB_RADIO: radio_rows(m, w, out, &n); break;
     case FPVOS_TAB_INFO: info_rows(w, out, &n); break;
+    case FPVOS_TAB_AR_COURSES: ar_courses_rows(w, out, &n); break;
     default: other_rows(m, w, tab, out, &n); break;
     }
     for (int i = 0; i < n; i++)
-        if (!out[i].heading) out[i].help = help_of(out[i].name);
+        if (!out[i].heading && !out[i].help) out[i].help = help_of(out[i].name);
     return n;
 }
 
@@ -906,7 +973,7 @@ int fpvos_ui_menu_tabs(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, int
 }
 
 const char *fpvos_ui_menu_tab_name(int tab) {
-    static const char *const names[] = { "HUD", "DISPLAY", "DVR", "ALERTS", "SYSTEM", "VIDEO", "RADIO", "SERIAL", "INFO" };
+    static const char *const names[] = { "HUD", "DISPLAY", "DVR", "ALERTS", "SYSTEM", "VIDEO", "RADIO", "SERIAL", "INFO", "AR COURSES" };
     return tab >= 0 && tab < COUNT(names) ? names[tab] : "";
 }
 
@@ -938,7 +1005,10 @@ static void send_value(fpvos_ui_menu *m, int id, int32_t value) {
 
 static void send_mode(fpvos_ui_menu *m, int32_t value) {
     const mode_t_ v = mode_of(value);
-    const fpvos_ui_menu_act a = { FPVOS_ACT_SEND, CMD_MODE, 6, { 0, (uint8_t)v.w, (uint8_t)(v.w >> 8), (uint8_t)v.h, (uint8_t)(v.h >> 8), (uint8_t)v.fps }, 0 };
+    const fpvos_ui_menu_act a = {
+        .type = FPVOS_ACT_SEND, .cmd = CMD_MODE, .len = 6,
+        .data = { 0, (uint8_t)v.w, (uint8_t)(v.w >> 8), (uint8_t)v.h, (uint8_t)(v.h >> 8), (uint8_t)v.fps },
+    };
     m->want[FPVOS_ROW_MODE] = value;
     act(m, &a);
     const fpvos_ui_menu_act save = { .type = FPVOS_ACT_SAVE };
@@ -1034,6 +1104,7 @@ static void undo(fpvos_ui_menu *m, const fpvos_ui_menu_world *w) {
 void fpvos_ui_menu_close(fpvos_ui_menu *m, const fpvos_ui_menu_world *w) {
     undo(m, w);
     m->stats_open = 0;
+    m->ar_courses_open = 0;
     m->stage = FPVOS_UI_MENU_CLOSED;
 }
 
@@ -1061,6 +1132,39 @@ void fpvos_ui_menu_key(fpvos_ui_menu *m, const fpvos_ui_menu_world *w, fpvos_btn
         if (key == FPVOS_KEY_BACK || key == FPVOS_KEY_LEFT) m->stats_open = 0;
         else if (key == FPVOS_KEY_UP && m->stats_window > 0) m->stats_window--;
         else if (key == FPVOS_KEY_DOWN && m->stats_window < FPVOS_UI_STATS_WINDOWS - 1) m->stats_window++;
+        return;
+    }
+    if (m->ar_courses_open) {
+        fpvos_ui_menu_row rows[FPVOS_UI_MENU_ROWS];
+        const int n = fpvos_ui_menu_rows(m, w, FPVOS_TAB_AR_COURSES, rows);
+        m->row = row_step(rows, n, m->row, 0);
+        const fpvos_ui_menu_row *r = n ? &rows[m->row] : NULL;
+        if (key == FPVOS_KEY_UP) m->row = row_step(rows, n, m->row, -1);
+        else if (key == FPVOS_KEY_DOWN) m->row = row_step(rows, n, m->row, 1);
+        else if (key == FPVOS_KEY_BACK || key == FPVOS_KEY_LEFT) {
+            m->ar_courses_open = 0;
+            m->row = m->ar_courses_ret_row;
+        } else if (key == FPVOS_KEY_OK && r && r->action) {
+            fpvos_ui_menu_act a;
+            memset(&a, 0, sizeof a);
+            a.type = FPVOS_ACT_AR_COURSE;
+            if (r->id == FPVOS_ROW_AR_ACT_DEMO) a.channel = -4;
+            else if (r->id == FPVOS_ROW_AR_ACT_RECORD) a.channel = -1;
+            else if (r->id == FPVOS_ROW_AR_ACT_FINISH) a.channel = -2;
+            else if (r->id == FPVOS_ROW_AR_ACT_CLEAR) a.channel = 0;
+            else if (r->id >= FPVOS_ROW_AR_SAVED_BASE) {
+                const int idx = r->id - FPVOS_ROW_AR_SAVED_BASE;
+                if (w->ar_courses && idx >= 0 && idx < w->ar_course_count) {
+                    a.channel = 1 + idx;
+                    snprintf(a.course_id, sizeof a.course_id, "%s", w->ar_courses[idx].id);
+                } else {
+                    return;
+                }
+            } else {
+                return;
+            }
+            act(m, &a);
+        }
         return;
     }
     if (m->stage == FPVOS_UI_MENU_CLOSED) {
@@ -1145,6 +1249,12 @@ void fpvos_ui_menu_key(fpvos_ui_menu *m, const fpvos_ui_menu_world *w, fpvos_btn
         } else if (r && r->action && r->id == FPVOS_ROW_TRICK_LIBRARY) {
             const fpvos_ui_menu_act a = { .type = FPVOS_ACT_TRICK_RESET };
             act(m, &a);
+        } else if (r && r->action && r->id == FPVOS_ROW_AR_COURSES) {
+            fpvos_ui_menu_row ar_rows[FPVOS_UI_MENU_ROWS];
+            const int an = fpvos_ui_menu_rows(m, w, FPVOS_TAB_AR_COURSES, ar_rows);
+            m->ar_courses_ret_row = m->row;
+            m->ar_courses_open = 1;
+            m->row = row_step(ar_rows, an, 0, 0);
         } else if (r && r->editable) {
             fpvos_ui_menu_choices c;
             fpvos_ui_menu_list(m, w, r->id, &c);
