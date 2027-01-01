@@ -563,12 +563,405 @@ static void test_even(void) {
     }
 }
 
+static void apply_sfo(const ar8030_cf *src, int len, int anchor, double ppm, ar8030_cf *dst) {
+    const int taps = 32;
+    const double pi = 3.14159265358979323846;
+    const double rate = 1.0 + ppm * 1e-6;
+    for (int n = 0; n < len; n++) {
+        const double pos = (double)anchor + (double)(n - anchor) * rate;
+        const int base = (int)floor(pos);
+        const double frac = pos - (double)base;
+        double re = 0.0, im = 0.0, wsum = 0.0;
+        for (int k = -(taps / 2) + 1; k <= taps / 2; k++) {
+            const int idx = base + k;
+            const double x = (double)k - frac;
+            const double sinc = (fabs(x) < 1e-9) ? 1.0 : sin(pi * x) / (pi * x);
+            const double win = 0.5 + 0.5 * cos(2.0 * pi * x / (double)taps);
+            const double w = sinc * win;
+            wsum += w;
+            if (idx >= 0 && idx < len) {
+                re += w * src[idx].re;
+                im += w * src[idx].im;
+            }
+        }
+        if (wsum > 1e-9) { re /= wsum; im /= wsum; }
+        dst[n].re = (float)re;
+        dst[n].im = (float)im;
+    }
+}
+
+static int decode_burst_per_tone_sfo(const ar8030_burst_tables *bt,
+                                     const ar8030_ci16 x[4][LEN],
+                                     const fpvos_comb_cov *quiet,
+                                     uint32_t ants, uint32_t clip_mask,
+                                     int irc_en, int follow_en, int follow_step,
+                                     int32_t sfo_q32_in, int32_t sfo_lead,
+                                     double loud,
+                                     uint32_t *out_passes,
+                                     int32_t *out_sfo_q32) {
+    static struct fpvos_cp_mrc_state cp;
+    static ar8030_burst_state st;
+    static fpvos_cp_ci16 y_head[3][4][AR8030_BURST_TONES];
+    static fpvos_cp_ci16 w_buf[4][AR8030_BURST_TONES];
+    static fpvos_cp_ci16 y_sym[4][AR8030_BURST_TONES];
+    static fpvos_cp_ci16 y_pil[4][AR8030_BURST_PILOTS];
+    static ar8030_ci16 z_row[AR8030_BURST_TONES];
+    static uint8_t packed[FPVOS_BURST_PAIRS * 7 * 64];
+    uint32_t head[FPVOS_BURST_HEAD_WORDS];
+
+    fpvos_cp_mark marks[56];
+    for (int i = 0; i < bt->marks; i++) {
+        marks[i].at = bt->mark[i].at;
+        marks[i].positive = bt->mark[i].positive;
+        marks[i].pad = 0u;
+    }
+    fpvos_cp_mrc_init_tables(&cp, (uint32_t)bt->m, FPVOS_BURST_ID_BUILT, marks, (uint32_t)bt->marks);
+    fpvos_cp_mrc_set_sfo(&cp, sfo_q32_in, sfo_lead);
+    memset(&st, 0, sizeof st);
+
+    const int32_t unity_w[4][2] = { { 32767, 0 }, { 32767, 0 }, { 32767, 0 }, { 32767, 0 } };
+    uint32_t turns[FPVOS_BURST_TURN_WORDS4];
+    ar8030_ci16 dc[4];
+    burst_test_turns_n(0.0, loud, unity_w, (int)ants, bt->symbol, turns, dc);
+    for (uint32_t a = 0u; a < ants; a++) dc[a] = (ar8030_ci16){ 0, 0 };
+
+    int up = 0;
+    for (int k = 0; k < 3; k++) {
+        for (uint32_t a = 0u; a < ants; a++) {
+            const ar8030_ci16 *from = x[a] + LEAD + 8 + bt->fft / 32 + k * bt->symbol;
+            ar8030_burst_row_ant(bt, turns, dc[a], from, 1, (ar8030_ci16 *)y_head[k][a]);
+        }
+        if (k == 0) {
+            int seen = 0;
+            for (uint32_t a = 0u; a < ants; a++) {
+                if (clip_mask & (1u << a)) continue;
+                for (int i = 0; i < bt->tones; i++) {
+                    seen |= (y_head[0][a][i].i ^ (y_head[0][a][i].i >> 15))
+                          | (y_head[0][a][i].q ^ (y_head[0][a][i].q >> 15));
+                }
+            }
+            up = seen >= 16384 ? -2 : seen >= 8192 ? -1 : 0;
+            for (; up < 6 && seen < 4096; up++) seen *= 2;
+            st.num[FPVOS_BURST_UP] = up;
+        }
+        for (uint32_t a = 0u; a < ants; a++) {
+            for (int i = 0; i < bt->tones; i++) {
+                y_head[k][a][i].i = up < 0 ? (int16_t)(y_head[k][a][i].i >> -up) : (int16_t)((uint32_t)y_head[k][a][i].i << up);
+                y_head[k][a][i].q = up < 0 ? (int16_t)(y_head[k][a][i].q >> -up) : (int16_t)((uint32_t)y_head[k][a][i].q << up);
+            }
+        }
+    }
+
+    const fpvos_cp_ci16 *yh_ptr[3][4];
+    fpvos_cp_ci16 *w_ptr[4];
+    for (int s = 0; s < 3; s++) for (int a = 0; a < 4; a++) yh_ptr[s][a] = y_head[s][a];
+    for (int a = 0; a < 4; a++) w_ptr[a] = w_buf[a];
+    struct fpvos_cp_header_out hout;
+    fpvos_cp_mrc_header(&cp, yh_ptr, &turns[FPVOS_BURST_LEAD], quiet, ants, clip_mask, irc_en,
+                        0u, bt->rates, w_ptr, st.power, NULL, &hout);
+    st.num[FPVOS_BURST_SIGNS]     = hout.signs;
+    st.num[FPVOS_BURST_SLOPE]     = hout.slope[0];
+    st.num[FPVOS_BURST_SLOPE + 1] = hout.slope[1];
+    st.num[FPVOS_BURST_POWER]     = hout.power_sum;
+    st.num[FPVOS_BURST_ALONG]     = hout.along;
+    st.num[FPVOS_BURST_ALL]       = hout.all;
+    st.num[FPVOS_BURST_RATE]      = hout.rate;
+    st.num[FPVOS_BURST_LESS]      = hout.less;
+    st.num[FPVOS_BURST_SHIFT]     = hout.shift;
+    st.num[FPVOS_BURST_DUE]       = hout.due;
+
+    int failed_words = 0;
+    uint32_t total_passes = 0u;
+    const fpvos_cp_ci16 *ys_ptr[4] = { y_sym[0], y_sym[1], y_sym[2], y_sym[3] };
+    const fpvos_cp_ci16 *wc_ptr[4] = { w_buf[0], w_buf[1], w_buf[2], w_buf[3] };
+    const fpvos_cp_ci16 *yp_ptr[4] = { y_pil[0], y_pil[1], y_pil[2], y_pil[3] };
+    for (int k = 3; k < 27; k++) {
+        const int d = k - 3;
+        for (uint32_t a = 0u; a < ants; a++) {
+            const ar8030_ci16 *from = x[a] + LEAD + 8 + bt->fft / 32 + k * bt->symbol;
+            ar8030_burst_row_ant(bt, turns, dc[a], from, 1, (ar8030_ci16 *)y_sym[a]);
+            for (int i = 0; i < bt->tones; i++) {
+                y_sym[a][i].i = up < 0 ? (int16_t)(y_sym[a][i].i >> -up) : (int16_t)((uint32_t)y_sym[a][i].i << up);
+                y_sym[a][i].q = up < 0 ? (int16_t)(y_sym[a][i].q >> -up) : (int16_t)((uint32_t)y_sym[a][i].q << up);
+            }
+            if (follow_en) {
+                for (uint32_t j = 0u; j < cp.n_pilots; j++) y_pil[a][j] = y_sym[a][cp.pilots[d][j]];
+            }
+        }
+        if (follow_en && follow_step <= 1) {
+            (void)fpvos_cp_mrc_follow(&cp, (uint32_t)d, yp_ptr, wc_ptr, w_ptr, st.power);
+        }
+        fpvos_cp_mrc_combine_row(ys_ptr, wc_ptr, ants, (uint32_t)bt->tones, (fpvos_cp_ci16 *)z_row);
+        if (follow_en && follow_step > 1 && ((d + 1) % follow_step) == 0 && d < 23) {
+            (void)fpvos_cp_mrc_follow(&cp, (uint32_t)d, yp_ptr, wc_ptr, w_ptr, st.power);
+        }
+        ar8030_burst_symbol_eq(bt, &st, k, z_row);
+        if (k == 14 || k == 26) {
+            int pairs = (int)fpvos_burst_pairs((uint32_t)st.num[FPVOS_BURST_RATE], (uint32_t)bt->m);
+            failed_words += ar8030_burst_decode(bt, &st, k == 26, 6 * pairs, head, packed);
+            for (int p = 0; p < pairs; p++) total_passes += fpvos_burst_took(head[FPVOS_BURST_H_FAILS + p]);
+        }
+    }
+    if (out_passes) *out_passes = total_passes;
+    if (out_sfo_q32) *out_sfo_q32 = cp.sfo_q32;
+    return failed_words;
+}
+
+static void test_sfo_mcs10(void) {
+    static ar8030_burst_tables bt;
+    static ar8030_cf air[LEN], drifted[LEN];
+    static uint8_t sent[2 * WORDS][L];
+    static ar8030_ci16 x[4][LEN];
+    CHECK(ar8030_burst_tables_make(&bt, 4) == 0);
+    const int len = burst_test_air(&bt, 10, 0, 0, 1234u, air, sent);
+    double sum = 0.0;
+    for (int i = LEAD; i < LEAD + 27 * bt.symbol; i++) sum += air[i].re * air[i].re + air[i].im * air[i].im;
+    const double scale = 450.0 / sqrt(sum / (27.0 * bt.symbol));
+    const double noise = 450.0 * pow(10.0, -40.0 / 20.0) * sqrt((double)bt.fft / bt.tones / 2.0);
+    const double ant_gain[4] = { 0.90, 0.70, 1.00, 0.85 };
+    const double ant_ph[4]   = { 0.0, 1.1, -1.8, 0.5 };
+    const double ppms[3] = { 10.0, -10.0, 25.0 };
+    for (int pi = 0; pi < 3; pi++) {
+        const double ppm = ppms[pi];
+        apply_sfo(air, len, LEAD + bt.symbol, ppm, drifted);
+        for (int a = 0; a < 4; a++) {
+            const double c = cos(ant_ph[a]), s = sin(ant_ph[a]);
+            for (int i = 0; i < len; i++) {
+                const double sr = drifted[i].re * scale * ant_gain[a], si_v = drifted[i].im * scale * ant_gain[a];
+                x[a][i].i = (int16_t)lround(fmax(-2048.0, fmin(2047.0, sr * c - si_v * s + noise * nrand())));
+                x[a][i].q = (int16_t)lround(fmax(-2048.0, fmin(2047.0, sr * s + si_v * c + noise * nrand())));
+            }
+        }
+        fpvos_comb_cov quiet;
+        measure_quiet(x, 256, &quiet);
+        const int32_t sfo_q32 = (int32_t)llround(ppm * 1e-6 * (17.0 / 16.0) * 4294967296.0);
+        int f_lead[2] = { 0, 0 };
+        uint32_t p_lead[2] = { 0u, 0u };
+        for (int li = 0; li < 2; li++) {
+            const int32_t lead = li ? 2 : 0;
+            uint32_t passes = 0u;
+            int32_t out_sfo = 0;
+            const int fail = decode_burst_per_tone_sfo(&bt, x, &quiet, 4u, 0u, 1, 1, 3, sfo_q32, lead, 450.0, &passes, &out_sfo);
+            f_lead[li] = fail;
+            p_lead[li] = passes;
+            printf("cp_mrc_test: MCS 10 sfo=%+5.1fppm lead=%d -> failed=%d passes=%u out_sfo=%+.1fppm\n",
+                   ppm, lead, fail, passes, out_sfo / 4563.402752);
+            if (fabs(ppm) <= 10.0) {
+                CHECK(fail == 0);
+                if (lead == 2) CHECK(passes <= 8u);
+            } else if (lead == 2) {
+                CHECK(fail == 0 && passes <= 80u);
+            }
+        }
+        if (fabs(ppm) <= 10.0) {
+            CHECK(p_lead[1] < p_lead[0]);
+        }
+        if (ppm == 25.0) {
+            CHECK(f_lead[1] < f_lead[0] || (f_lead[1] == f_lead[0] && p_lead[1] < p_lead[0]));
+            uint32_t bad_passes = 0u;
+            const int bad_fail = decode_burst_per_tone_sfo(&bt, x, &quiet, 4u, 0u, 1, 0, 3, 0, 0, 450.0, &bad_passes, NULL);
+            printf("cp_mrc_test: MCS 10 sfo=+25.0ppm UNCOMP -> failed=%d passes=%u\n", bad_fail, bad_passes);
+            CHECK(bad_fail > 0 || bad_passes > 40u);
+        }
+    }
+}
+
+static void test_sfo_self_lock(void) {
+    static ar8030_burst_tables bt;
+    static ar8030_cf air[LEN], drifted[LEN];
+    static uint8_t sent[2 * WORDS][L];
+    static ar8030_ci16 x[4][LEN];
+    CHECK(ar8030_burst_tables_make(&bt, 4) == 0);
+    const int len = burst_test_air(&bt, 10, 0, 0, 5678u, air, sent);
+    double sum = 0.0;
+    for (int i = LEAD; i < LEAD + 27 * bt.symbol; i++) sum += air[i].re * air[i].re + air[i].im * air[i].im;
+    const double scale = 450.0 / sqrt(sum / (27.0 * bt.symbol));
+    const double noise = 450.0 * pow(10.0, -40.0 / 20.0) * sqrt((double)bt.fft / bt.tones / 2.0);
+    apply_sfo(air, len, LEAD + bt.symbol, 15.0, drifted);
+    for (int a = 0; a < 4; a++) {
+        for (int i = 0; i < len; i++) {
+            x[a][i].i = (int16_t)lround(fmax(-2048.0, fmin(2047.0, drifted[i].re * scale + noise * nrand())));
+            x[a][i].q = (int16_t)lround(fmax(-2048.0, fmin(2047.0, drifted[i].im * scale + noise * nrand())));
+        }
+    }
+    fpvos_comb_cov quiet;
+    measure_quiet(x, 256, &quiet);
+    uint32_t passes = 0u;
+    int32_t out_sfo = 0;
+    const int fail = decode_burst_per_tone_sfo(&bt, x, &quiet, 4u, 0u, 1, 1, 1, 0, 0, 450.0, &passes, &out_sfo);
+    const double lock_ppm = out_sfo / 4563.402752;
+    printf("cp_mrc_test: MCS 10 self-lock +15.0ppm (seed=0) -> failed=%d passes=%u locked=%+.1fppm\n",
+           fail, passes, lock_ppm);
+    CHECK(fail == 0 && passes <= 60u && lock_ppm > 10.0 && lock_ppm < 20.0);
+}
+
+static void test_sfo_and_multipath(void) {
+    static ar8030_burst_tables bt;
+    static ar8030_cf air[LEN], drifted[LEN];
+    static uint8_t sent[2 * WORDS][L];
+    static ar8030_ci16 x[4][LEN];
+    CHECK(ar8030_burst_tables_make(&bt, 4) == 0);
+    const int len = burst_test_air(&bt, 10, 0, 0, 9999u, air, sent);
+    double sum = 0.0;
+    for (int i = LEAD; i < LEAD + 27 * bt.symbol; i++) sum += air[i].re * air[i].re + air[i].im * air[i].im;
+    const double scale = 450.0 / sqrt(sum / (27.0 * bt.symbol));
+    const double noise = 450.0 * pow(10.0, -40.0 / 20.0) * sqrt((double)bt.fft / bt.tones / 2.0);
+    const double ant_gain[4] = { 0.85, 0.45, 1.00, 0.80 };
+    const double ant_ph[4]   = { 0.0, 1.4, -2.0, 0.8 };
+    const int mp_delay[4]    = { 0, 3, 7, 11 };
+    apply_sfo(air, len, LEAD + bt.symbol, 12.0, drifted);
+    for (int a = 0; a < 4; a++) {
+        const double c = cos(ant_ph[a]), s = sin(ant_ph[a]);
+        for (int i = 0; i < len; i++) {
+            const int j0 = i + 12, j1 = j0 - mp_delay[a];
+            double sr = (j0 >= 0 && j0 < len) ? drifted[j0].re * scale * ant_gain[a] : 0.0;
+            double si_v = (j0 >= 0 && j0 < len) ? drifted[j0].im * scale * ant_gain[a] : 0.0;
+            if (a > 0 && j1 >= 0 && j1 < len) {
+                sr += 0.35 * drifted[j1].re * scale * ant_gain[a];
+                si_v += 0.35 * drifted[j1].im * scale * ant_gain[a];
+            }
+            x[a][i].i = (int16_t)lround(fmax(-2048.0, fmin(2047.0, sr * c - si_v * s + noise * nrand())));
+            x[a][i].q = (int16_t)lround(fmax(-2048.0, fmin(2047.0, sr * s + si_v * c + noise * nrand())));
+        }
+    }
+    fpvos_comb_cov quiet;
+    measure_quiet(x, 256, &quiet);
+    const int32_t sfo_q32 = (int32_t)llround(12.0 * 1e-6 * (17.0 / 16.0) * 4294967296.0);
+    uint32_t passes = 0u;
+    const int fail = decode_burst_per_tone_sfo(&bt, x, &quiet, 4u, 0u, 1, 1, 3, sfo_q32, 2, 450.0, &passes, NULL);
+    printf("cp_mrc_test: MCS 10 sfo=+12.0ppm + multipath + STO=12 -> failed=%d passes=%u\n", fail, passes);
+    CHECK(fail == 0 && passes <= 24u);
+}
+
+static void test_spur_scan_and_outlier(void) {
+    static struct fpvos_cp_mrc_state st;
+    static fpvos_cp_ci16 y0[4][FPVOS_CP_MRC_MAX_TONES], y1[4][FPVOS_CP_MRC_MAX_TONES];
+    static fpvos_cp_ci16 y0_clean[4][FPVOS_CP_MRC_MAX_TONES], y1_clean[4][FPVOS_CP_MRC_MAX_TONES];
+    static fpvos_cp_ci16 w_buf[4][FPVOS_CP_MRC_MAX_TONES], w_out[4][FPVOS_CP_MRC_MAX_TONES];
+    static int16_t pwr[FPVOS_CP_MRC_MAX_TONES];
+    const uint32_t n = 1728u;
+    const uint32_t lead = 0x00007fffu;
+
+    memset(&st, 0, sizeof st);
+    fpvos_cp_mrc_init_wide(&st, 4u, 0x25u);
+    st.ants = 4u;
+    st.sure = 1u;
+    st.signs = 0u;
+    st.irc_active = 0u;
+    for (uint32_t a = 0u; a < 4u; a++) {
+        for (uint32_t b = 0u; b < 4u; b++) st.q_re[a][b] = (a == b) ? 1.0f : 0.0f;
+        for (uint32_t k = 0u; k < n; k++) {
+            w_buf[a][k].i = 8192; w_buf[a][k].q = 0;
+            st.h[a][k].i = 4000; st.h[a][k].q = 0;
+        }
+    }
+    st.q_max = 1.0f;
+    fpvos_cp_quantize_q(&st);
+
+    /* Clean sym0 + BPSK sym1 with tiny odd-tone noise floor. */
+    g_rng = 0x13579bdfu;
+    for (uint32_t k = 0u; k < n; k++) {
+        int32_t s0 = st.sym0[0][k];
+        int32_t s1 = (int32_t)(g_rng & 1u) ? 1 : -1;
+        g_rng = g_rng * 1664525u + 1013904223u;
+        for (uint32_t a = 0u; a < 4u; a++) {
+            int16_t nr = (int16_t)(nrand() * 40.0);
+            int16_t ni = (int16_t)(nrand() * 40.0);
+            y0_clean[a][k].i = (int16_t)(s0 * 4000 + nr);
+            y0_clean[a][k].q = ni;
+            y1_clean[a][k].i = (int16_t)(s1 * 4000 + nr);
+            y1_clean[a][k].q = ni;
+        }
+    }
+
+    const fpvos_cp_ci16 *yp0c[4] = { y0_clean[0], y0_clean[1], y0_clean[2], y0_clean[3] };
+    const fpvos_cp_ci16 *yp1c[4] = { y1_clean[0], y1_clean[1], y1_clean[2], y1_clean[3] };
+    const fpvos_cp_ci16 *wp[4]   = { w_buf[0], w_buf[1], w_buf[2], w_buf[3] };
+    fpvos_cp_ci16 *wop[4]        = { w_out[0], w_out[1], w_out[2], w_out[3] };
+
+    /* 1. Clean burst: spur=(0,0), bad_grps=0. */
+    fpvos_cp_scan_spur(&st, yp0c, yp1c, lead, lead, wp);
+    fpvos_cp_scan_spur(&st, yp0c, yp1c, lead, lead, wp);
+    CHECK(st.spur_active[0] == 0u && st.spur_active[1] == 0u);
+    CHECK(st.bad_grps == 0u);
+
+    /* 2. Cold 598.6 kHz AM+PM spur at lags 54 and 55 (|55| > |54| by ~+5 dB). */
+    for (uint32_t a = 0u; a < 4u; a++) {
+        for (uint32_t k = 0u; k < n; k++) {
+            double r0 = y0_clean[a][k].i, i0 = y0_clean[a][k].q;
+            double r1 = y1_clean[a][k].i, i1 = y1_clean[a][k].q;
+            if (k >= 54u) {
+                r0 += -0.04 * y0_clean[a][k - 54u].q + 0.02 * y0_clean[a][k - 54u].i;
+                i0 +=  0.04 * y0_clean[a][k - 54u].i + 0.02 * y0_clean[a][k - 54u].q;
+                r1 += -0.04 * y1_clean[a][k - 54u].q + 0.02 * y1_clean[a][k - 54u].i;
+                i1 +=  0.04 * y1_clean[a][k - 54u].i + 0.02 * y1_clean[a][k - 54u].q;
+            }
+            if (k + 54u < n) {
+                r0 +=  0.04 * y0_clean[a][k + 54u].q + 0.02 * y0_clean[a][k + 54u].i;
+                i0 += -0.04 * y0_clean[a][k + 54u].i + 0.02 * y0_clean[a][k + 54u].q;
+                r1 +=  0.04 * y1_clean[a][k + 54u].q + 0.02 * y1_clean[a][k + 54u].i;
+                i1 += -0.04 * y1_clean[a][k + 54u].i + 0.02 * y1_clean[a][k + 54u].q;
+            }
+            if (k >= 55u) {
+                r0 += -0.10 * y0_clean[a][k - 55u].q + 0.03 * y0_clean[a][k - 55u].i;
+                i0 +=  0.10 * y0_clean[a][k - 55u].i + 0.03 * y0_clean[a][k - 55u].q;
+                r1 += -0.10 * y1_clean[a][k - 55u].q + 0.03 * y1_clean[a][k - 55u].i;
+                i1 +=  0.10 * y1_clean[a][k - 55u].i + 0.03 * y1_clean[a][k - 55u].q;
+            }
+            if (k + 55u < n) {
+                r0 +=  0.10 * y0_clean[a][k + 55u].q + 0.03 * y0_clean[a][k + 55u].i;
+                i0 += -0.10 * y0_clean[a][k + 55u].i + 0.03 * y0_clean[a][k + 55u].q;
+                r1 +=  0.10 * y1_clean[a][k + 55u].q + 0.03 * y1_clean[a][k + 55u].i;
+                i1 += -0.10 * y1_clean[a][k + 55u].i + 0.03 * y1_clean[a][k + 55u].q;
+            }
+            y0[a][k].i = fpvos_cp_sat16((int32_t)lround(r0));
+            y0[a][k].q = fpvos_cp_sat16((int32_t)lround(i0));
+            y1[a][k].i = fpvos_cp_sat16((int32_t)lround(r1));
+            y1[a][k].q = fpvos_cp_sat16((int32_t)lround(i1));
+        }
+    }
+    const fpvos_cp_ci16 *yp0[4] = { y0[0], y0[1], y0[2], y0[3] };
+    const fpvos_cp_ci16 *yp1[4] = { y1[0], y1[1], y1[2], y1[3] };
+    fpvos_cp_scan_spur(&st, yp0, yp1, lead, lead, wp);
+    CHECK(st.spur_active[0] == 0u && st.spur_active[1] == 0u); /* 2-scan hysteresis */
+    fpvos_cp_scan_spur(&st, yp0, yp1, lead, lead, wp);
+    printf("cp_mrc_test: spur scan cold -> (%u, %u) eo_q8=%u bad=%u\n",
+           st.spur_active[0], st.spur_active[1], st.sym0_eo_q8, st.bad_grps);
+    CHECK(st.spur_active[0] == 54u && st.spur_active[1] == 55u);
+    CHECK(st.bad_grps == 0u); /* broadband spur must NOT trip localized outlier weight */
+
+    /* 2 clean scans clear hysteresis back to (0, 0). */
+    fpvos_cp_scan_spur(&st, yp0c, yp1c, lead, lead, wp);
+    CHECK(st.spur_active[0] == 54u && st.spur_active[1] == 55u);
+    fpvos_cp_scan_spur(&st, yp0c, yp1c, lead, lead, wp);
+    CHECK(st.spur_active[0] == 0u && st.spur_active[1] == 0u);
+
+    /* 3. Localized CW jammer on group 100 (tones 800..807) downweights ONLY group 100. */
+    memcpy(y0, y0_clean, sizeof y0);
+    for (uint32_t a = 0u; a < 4u; a++) {
+        for (uint32_t k = 800u; k < 808u; k++) y0[a][k].i = fpvos_cp_sat16(y0[a][k].i + 1500);
+    }
+    fpvos_cp_scan_spur(&st, yp0, yp1c, lead, lead, wp);
+    printf("cp_mrc_test: outlier CW grp100 -> bad=%u r_g[100]=%u r_g[0]=%u\n",
+           st.bad_grps, st.grp_w_q8[100], st.grp_w_q8[0]);
+    CHECK(st.bad_grps == 1u);
+    CHECK(st.grp_w_q8[100] >= 32u && st.grp_w_q8[100] < 256u);
+    CHECK(st.grp_w_q8[0] == 256u);
+    (void)fpvos_cp_synth_weights(&st, 1, wop, pwr, NULL);
+    CHECK(pwr[800] < pwr[0]);
+    CHECK(w_out[0][800].i < w_out[0][0].i);
+}
+
 int main(void) {
+    test_spur_scan_and_outlier();
     test_even();
     test_weights_end();
     test_smooth_ends();
     test_clean_mcs10();
     test_timing_offset_mcs10();
+    test_sfo_mcs10();
+    test_sfo_self_lock();
+    test_sfo_and_multipath();
     test_tables_match();
     test_precision_matrix();
     test_end_to_end_multipath_and_irc();

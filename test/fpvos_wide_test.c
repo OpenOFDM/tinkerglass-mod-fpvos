@@ -301,7 +301,75 @@ static void test_share(void) {
     assert(fpvos_wide_passes(-500, 16u, 192u, 12, 20) == 0u && fpvos_wide_passes(100000, 16u, 192u, 12, 20) == 192u);
 }
 
+static void test_sfo_and_sub8(void) {
+    const uint32_t mhzs[3] = { 10u, 20u, 40u };
+    for (int i = 0; i < 3; i++) {
+        fpvos_wide_track t;
+        assert(fpvos_wide_shape_of(mhzs[i], &t.s) == 0);
+        fpvos_wide_start(&t, 0u, 0);
+        /* taken < 4 => returns 0 */
+        assert(fpvos_wide_sfo_q32(&t) == 0);
+        t.taken = 4u;
+        assert(fpvos_wide_sfo_q32(&t) == 0);
+        /* Simulate +10 ppm and -10 ppm TX clocks (shorter / longer period) */
+        const int64_t nom_q8 = (int64_t)fpvos_wide_period_nom_q8(&t.s);
+        for (int ppm = -50; ppm <= 50; ppm += 25) {
+            if (ppm == 0) continue;
+            const int64_t p_q8 = nom_q8 - (int64_t)llround((double)nom_q8 * ppm * 1e-6);
+            t.period = (uint32_t)(p_q8 >> 8);
+            t.period_q8 = (uint32_t)(p_q8 & 255);
+            const int32_t sfo = fpvos_wide_sfo_q32(&t);
+            const int32_t ppm10 = fpvos_wide_sfo_ppm10(sfo);
+            assert(abs(ppm10 - ppm * 10) <= 2);
+        }
+        /* Clamp at +-80 ppm */
+        t.period -= 5000u;
+        assert(fpvos_wide_sfo_q32(&t) == 365072);
+        t.period += 10000u;
+        assert(fpvos_wide_sfo_q32(&t) == -365072);
+
+        /* sub-8-sample alignment and late_ex */
+        fpvos_wide_start(&t, 0u, 0);
+        for (uint32_t sub = 0u; sub < 8u; sub++) {
+            t.at = (104u * 16u + sub * 16u + 5u) - t.s.fft / 2u;
+            assert(fpvos_wide_sub(&t) == sub);
+            uint32_t num[FPVOS_BURST_NUM_WORDS];
+            memset(num, 0, sizeof num);
+            num[FPVOS_BURST_SLOPE] = 1000u;
+            const int32_t late0 = fpvos_wide_late_ex(&t, num, 0);
+            const int32_t late1 = fpvos_wide_late_ex(&t, num, 1);
+            assert(late0 == -(int32_t)(sub * 16u + 5u));
+            assert(late1 == -5);
+            /* look_ex matches late_ex */
+            const fpvos_wide_found f0 = fpvos_wide_look_ex(&t, num, 0, 0);
+            const fpvos_wide_found f1 = fpvos_wide_look_ex(&t, num, 0, 1);
+            assert(f0.late == late0 && f1.late == late1);
+        }
+    }
+
+    /* fpvos_sway_heard_pair across 4-symbol spacing */
+    fpvos_wide_shape s;
+    assert(fpvos_wide_shape_of(20u, &s) == 0);
+    fpvos_sway w;
+    const int32_t base = -100000;
+    const int32_t drift = 5000; /* offset above base */
+    fpvos_sway_begin(&w, base);
+    for (uint32_t i = 0u; i < FPVOS_SWAY_SYMS; i++) w.step[i] = base;
+    const double ang = (double)(4u * s.symbol) * (double)(base + drift) * (2.0 * 3.14159265358979323846 / 4294967296.0);
+    const int32_t pr = 40000, pi = 0;
+    const int32_t qr = (int32_t)llround(40000.0 * cos(ang)), qi = (int32_t)llround(40000.0 * sin(ang));
+    fpvos_sway_heard_pair(&w, &s, 0u, pr, pi, 4u, qr, qi);
+    assert(w.points == 1u);
+    assert(w.x[0] == 10);
+    assert(abs(w.f[0] - drift) <= 50);
+    /* Out-of-range spans are ignored */
+    fpvos_sway_heard_pair(&w, &s, 4u, pr, pi, 4u, qr, qi);
+    fpvos_sway_heard_pair(&w, &s, 0u, pr, pi, 15u, qr, qi);
+    assert(w.points == 1u);
+}
+
 int main(void) {
+    test_sfo_and_sub8();
     test_share();
     test_only5(10u);
     test_only5(20u);

@@ -204,6 +204,10 @@ static void receive_per_tone(const ar8030_burst_tables *t, const ar8030_ci16 x[M
     for (int s = 0; s < 3; s++) for (int a = 0; a < MOST; a++) yh_ptr[s][a] = y_head[s][a];
     for (int a = 0; a < MOST; a++) w_ptr[a] = w_buf[a];
     struct fpvos_cp_header_out hout;
+    const char *sfo_env = getenv("FADE_SFO_PPM");
+    const double sfo_ppm = sfo_env ? atof(sfo_env) : 0.0;
+    const int32_t sfo_q32 = (int32_t)llround(sfo_ppm * 1e-6 * (17.0 / 16.0) * 4294967296.0);
+    fpvos_cp_mrc_set_sfo(&cp, sfo_q32, sfo_q32 ? 3 : 0);
     fpvos_cp_mrc_header(&cp, yh_ptr, &turns[FPVOS_BURST_LEAD], quiet, (uint32_t)g_ants, 0u, 1,
                         0u, t->rates, w_ptr, st.power, NULL, &hout);
     st.num[FPVOS_BURST_SIGNS]     = hout.signs;
@@ -305,6 +309,33 @@ int main(int argc, char **argv) {
             for (int i = LEAD; i < LEAD + 27 * t.symbol; i++) sum += air[i].re * air[i].re + air[i].im * air[i].im;
             const double size = 1.0 / sqrt(sum / (27.0 * t.symbol));
             for (int i = 0; i < len; i++) air[i].re = (float)(air[i].re * size), air[i].im = (float)(air[i].im * size);
+            const char *sfo_env = getenv("FADE_SFO_PPM");
+            const double sfo_ppm = sfo_env ? atof(sfo_env) : 0.0;
+            if (sfo_ppm != 0.0) {
+                static ar8030_cf drifted[LEN];
+                const double srate = 1.0 + sfo_ppm * 1e-6;
+                const int anchor = LEAD + t.symbol;
+                const int sfo_taps = 32;
+                for (int n = 0; n < len; n++) {
+                    const double pos = (double)anchor + (double)(n - anchor) * srate;
+                    const int base = (int)floor(pos);
+                    const double frac = pos - (double)base;
+                    double re = 0.0, im = 0.0, wsum = 0.0;
+                    for (int k = -(sfo_taps / 2) + 1; k <= sfo_taps / 2; k++) {
+                        const int idx = base + k;
+                        const double dx = (double)k - frac;
+                        const double sinc = (fabs(dx) < 1e-9) ? 1.0 : sin(PI_D * dx) / (PI_D * dx);
+                        const double win = 0.5 + 0.5 * cos(2.0 * PI_D * dx / (double)sfo_taps);
+                        const double wt = sinc * win;
+                        wsum += wt;
+                        if (idx >= 0 && idx < len) re += wt * air[idx].re, im += wt * air[idx].im;
+                    }
+                    if (wsum > 1e-9) re /= wsum, im /= wsum;
+                    drifted[n].re = (float)re;
+                    drifted[n].im = (float)im;
+                }
+                memcpy(air, drifted, (size_t)len * sizeof air[0]);
+            }
             paths_make(p, k_db, spread * 1e-9 * rate, speed);
             for (int a = 0; a < g_ants; a++) {
                 double all = 0.0;

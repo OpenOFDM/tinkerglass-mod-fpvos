@@ -165,14 +165,36 @@ static void handle_reset(void)
     }
     g_mrc.cur_slot = 0u;
     g_mrc.sure     = 0u;
-    g_ctrl.w_slot  = 0u;
-    g_ctrl.w_gen   = 0u;
+    fpvos_cp_mrc_reset_spur(&g_mrc);
+    g_ctrl.w_slot        = 0u;
+    g_ctrl.w_gen         = 0u;
+    g_ctrl.out_spur      = 0u;
+    g_ctrl.out_sym0_eo_q8 = 0u;
+    g_ctrl.out_bad_tones = 0u;
 }
 
 /* A hop's message in full is 208 tones, 0.09 ms: at 40 MHz more than there is to spare before the data's symbols have to be taken. So there the header says
  * only that it is one, and this comes after it. The samples and the weights are still the header's: nothing else is done in between. (Until 2026-12-28 it
  * was done in the header, and every burst was late from the first announcement to the move: 75 ms without a picture) */
 static struct { uint32_t due, y1, said1, lead1; } g_hop_rest;
+static struct { uint32_t due, y0, y1, lead0, lead1; } g_spur_scan;
+static void spur_scan_after_header(void)
+{
+    if (!g_spur_scan.due) return;
+    g_spur_scan.due = 0u;
+    const uint32_t row_bytes = g_mrc.tones * (uint32_t)sizeof(fpvos_cp_ci16);
+    const fpvos_cp_ci16 *y0[4], *y1[4], *w[4];
+    for (uint32_t a = 0u; a < 4u; a++) {
+        y0[a] = (const fpvos_cp_ci16 *)(uintptr_t)(g_spur_scan.y0 + a * row_bytes);
+        y1[a] = (const fpvos_cp_ci16 *)(uintptr_t)(g_spur_scan.y1 + a * row_bytes);
+        w[a]  = g_mrc.w_local[a];
+    }
+    fpvos_cp_scan_spur(&g_mrc, y0, y1, g_spur_scan.lead0, g_spur_scan.lead1, w);
+    cm7_dsb();
+    g_ctrl.out_spur       = (uint32_t)g_mrc.spur_active[0] | ((uint32_t)g_mrc.spur_active[1] << 16);
+    g_ctrl.out_sym0_eo_q8 = g_mrc.sym0_eo_q8;
+    g_ctrl.out_bad_tones  = (uint32_t)g_mrc.bad_grps;
+}
 static void hop_rest(uint32_t seq)
 {
     if (!g_hop_rest.due) return;
@@ -275,6 +297,7 @@ static void handle_header(uint32_t flags)
     }
 
     struct fpvos_cp_header_out hout;
+    fpvos_cp_mrc_set_sfo(&g_mrc, g_ctrl.req_sfo_q32, g_ctrl.req_sfo_lead);
     fpvos_cp_mrc_header_ex(&g_mrc, y_head, lead, &quiet, ants, clip_mask,
                            (flags & FPVOS_CP_F_IRC) ? 1 : 0,
                            signs_hint, rates_mask, said_mask, w_local, g_pwr16,
@@ -285,6 +308,13 @@ static void handle_header(uint32_t flags)
         g_hop_rest.said1 = said_addr + row_bytes;
         g_hop_rest.lead1 = lead[1];
         g_hop_rest.due   = 1u;
+    } else if (m == 4u && ants == 4u && g_mrc.sure &&
+               ((g_ctrl.header_cnt + 1u) <= 2u || ((g_ctrl.header_cnt + 1u) & 7u) == 0u)) {
+        g_spur_scan.y0    = y_addr;
+        g_spur_scan.y1    = y_addr + ants * row_bytes;
+        g_spur_scan.lead0 = lead[0];
+        g_spur_scan.lead1 = lead[1];
+        g_spur_scan.due   = 1u;
     }
 
     /* Burst-copy finished W_BUF[0] sequentially to SHARERAM (32B STMIA bursts + DSB). */
@@ -303,6 +333,7 @@ static void handle_header(uint32_t flags)
     g_ctrl.out_shift       = hout.shift;
     g_ctrl.out_due         = hout.due;
     g_ctrl.out_irc_active  = hout.irc_active;
+    g_ctrl.out_sfo_q32     = g_mrc.sfo_q32;
     for (uint32_t a = 0u; a < 4u; a++) g_ctrl.out_share_q8[a] = hout.share_q8[a];
 
     g_ctrl.w_slot          = slot;
@@ -358,6 +389,10 @@ static void handle_pilots(uint32_t flags)
         g_ctrl.w_slot  = nxt;
         g_ctrl.w_gen   = g_ctrl.w_gen + 1u;
     }
+    g_ctrl.out_pil_sum[0] = g_mrc.last_pil_sum[0];
+    g_ctrl.out_pil_sum[1] = g_mrc.last_pil_sum[1];
+    g_ctrl.out_pil_sym_d  = d;
+    g_ctrl.out_sfo_q32    = g_mrc.sfo_q32;
     const uint32_t cyc = (uint32_t)(cm7_cycles() - t0);
     g_ctrl.pilot_cnt      = g_ctrl.pilot_cnt + 1u;
     g_ctrl.last_pilot_cyc = cyc;
@@ -452,6 +487,7 @@ int main(void)
             g_ctrl.ack_seq = seen_seq;
             cm7_dsb();
             hop_rest(seen_seq);
+            spur_scan_after_header();
         }
         if ((++spin & 0x3fffu) == 0u) {
             g_ctrl.heartbeat = g_ctrl.heartbeat + 1u;

@@ -119,7 +119,7 @@ int s2_bridge_tx_stage(const void *iq_ci16, size_t n_samples, int timeout_ms);
 /* On USB such a slot is short: up to these words, then the telemetry and the last word */
 #define S2_WIRE_WORDS        3072u
 #define S2_WIRE_WORDS_TLM    2752u
-#define S2_WIRE_TLM_BYTES    172u
+#define S2_WIRE_TLM_BYTES    176u
 #define S2_FIQ_RAW2_BYTES    44800u      /* payload of a slot at 11.2 MS/s: the radio's rate once our DSP image runs */
 #define S2_FIQ_DDC_BYTES     22400u      /* payload of a slot our DSP image has resampled (ar8030_slot_ddc) */
 #define S2_FIQ_MAX_FRAMES    4096u       /* max continuous frames per CMD_STREAM_FIQ call */
@@ -218,6 +218,7 @@ int s2_bridge_stream_fiq(uint32_t ant_select, uint32_t n_frames,
 #define S2_FIQ_ANT_DIV_OFF   61664u /* 1 word: 6R/4T diversity status (fpvos_ant_sel_pack_status) */
 #define S2_FIQ_ANT_RSSI_OFF  61668u /* 1 word: 4x uint8 calibrated dBm+128 for ANT0..3 (fpvos_ant_sel_pack_rssi) */
 #define S2_FIQ_RATE_BLK_OFF  61672u /* 1 word: next-rate backoff cooldown telemetry (fpvos_rate_block_report) */
+#define S2_FIQ_SFO_OFF       61676u /* 1 word: signed sfo_q32 (Q32 turns/tone/sym, + TX clock faster) */
 #define S2_FIQ_PWR_OFF       61596u /* 1 word: FPVOS_PWR_REPORT */
 #define S2_FIQ_CORRECT_OFF   61580u /* 2 words: a wide link's correction jobs so far: their time in ticks of 122.88 MHz; their passes (20 bits) and how many (12) */
 #define S2_DUPLEX_MAX_FRAMES 65535u

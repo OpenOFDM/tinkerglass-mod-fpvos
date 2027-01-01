@@ -28,10 +28,14 @@
 #define FPVOS_BEND_LIMIT      5      /* from this |v|^2 / 2^15 on there is no curve; 1 << 16 | that */
 #define FPVOS_BEND_NEAR       6      /* the phase within a symbol: from the tones up to twice so many away, 0: left as it is */
 #define FPVOS_BEND_SIZE       8      /* [2][2]: the sums of p and of p^2 / 2^15 */
-#define FPVOS_BEND_WORDS      12
+#define FPVOS_BEND_SPUR0      12     /* sparse complex AM+PM lag 0 (0=off, 13..431 tones) */
+#define FPVOS_BEND_SPUR1      13     /* sparse complex AM+PM lag 1 (0=off, 13..431 tones) */
+#define FPVOS_BEND_WORDS      14
 
 #define FPVOS_BEND_NEAR_20    6      /* 131 kHz, tones being 10.9 apart */
 #define FPVOS_BEND_NEAR_40    4      /* 175 kHz, 21.9 */
+#define FPVOS_BEND_SPUR_MIN   13u
+#define FPVOS_BEND_SPUR_MAX   431u
 #define FPVOS_BEND_CLEAN      7987       /* 1.95, 2^12 is 1 */
 #define FPVOS_BEND_LEAST      410        /* 0.1: less squashed is left as it is */
 #define FPVOS_BEND_MOST       1843       /* 0.45: nothing more squashed has been seen */
@@ -43,6 +47,7 @@ typedef struct {
     uint32_t ratio;             /* a data symbol's size to what the antennas' sums say, 2^12 is 1 */
     uint32_t size_due, up_sums; /* what the DSP has been told for this burst */
     uint32_t on, near;          /* the curve is; FPVOS_BEND_NEAR */
+    uint16_t spur[2];           /* CP-discovered sparse AM+PM TX spur lags (0=off, 13..431) */
 } fpvos_bend;
 
 static inline uint32_t fpvos_bend_word(int32_t re, int32_t im) { return ((uint32_t)re & 0xffffu) | (uint32_t)im << 16; }
@@ -51,6 +56,8 @@ static inline uint32_t fpvos_bend_word(int32_t re, int32_t im) { return ((uint32
 static inline void fpvos_bend_width(fpvos_bend *b, const fpvos_wide_shape *s) {
     b->mhz = s->mhz;
     b->on = 0u;
+    b->spur[0] = 0u;
+    b->spur[1] = 0u;
     if (b->ratio == 0u) b->ratio = 4096u;
 }
 
@@ -92,6 +99,8 @@ static inline void fpvos_bend_due(fpvos_bend *b, uint32_t power, volatile uint32
     }
     b->near = power == 0u ? 0u : b->mhz == 40u ? FPVOS_BEND_NEAR_40 : b->mhz == 20u ? FPVOS_BEND_NEAR_20 : 0u;
     to[FPVOS_BEND_NEAR] = b->near;
+    to[FPVOS_BEND_SPUR0] = (power && b->mhz >= 20u && b->spur[0] >= FPVOS_BEND_SPUR_MIN && b->spur[0] <= FPVOS_BEND_SPUR_MAX) ? b->spur[0] : 0u;
+    to[FPVOS_BEND_SPUR1] = (power && b->mhz >= 20u && b->spur[1] >= FPVOS_BEND_SPUR_MIN && b->spur[1] <= FPVOS_BEND_SPUR_MAX) ? b->spur[1] : 0u;
     to[FPVOS_BEND_HOW] = how | (b->on ? FPVOS_BEND_ON : 0u);
 }
 
