@@ -502,14 +502,9 @@ void fpvos_video_set_luma_tap(fpvos_video_out *v, fpvos_video_luma_cb cb, void *
             void *f = calloc(1, FRM_DESC_SZ);
             if (f && H.mem_alloc(v->ion, (void **)((uint8_t *)f + FRM_MEM), total_sz, 0x80, 0, 0) == 0 &&
                 H.mem_map(PTR(f, FRM_MEM), &v->luma_va) == 0 && v->luma_va) {
-                U32(f, FRM_FMT) = 20003u; /* NV12 */
-                U32(f, FRM_W) = AR_LUMA_W;
-                U32(f, FRM_H) = AR_LUMA_H;
-                U32(f, FRM_STRIDE) = AR_LUMA_STRIDE;
-                U32(f, FRM_LUMA_H) = AR_LUMA_H;
+                hal_frame_describe(f, AR_LUMA_W, AR_LUMA_H, AR_LUMA_STRIDE);
                 U32(f, FRM_VALID_A) = y_sz;
                 U32(f, FRM_VALID_B) = y_sz / 2u;
-                U32(f, FRM_PLANES) = 2u;
                 v->luma_desc = f;
                 v->luma_c2d_open = 1;
             } else {
@@ -521,16 +516,21 @@ void fpvos_video_set_luma_tap(fpvos_video_out *v, fpvos_video_luma_cb cb, void *
 }
 
 int fpvos_video_ar_plane_open(fpvos_video_out *v, int w, int h) {
-    if (!v || !v->ion || !H.scale_set || !H.dispwin_set || v->ar_plane >= 0) return -1;
+    if (!v || !v->ion || !H.scale_set || v->ar_plane >= 0) return -1;
     int8_t plane = PLANE_OSD0;
-    if (H.aquire_plane(v->disp, ACQUIRE_MODE, &plane) != 0) return -1;
+    int rc = H.aquire_plane(v->disp, ACQUIRE_MODE, &plane);
+    if (rc != 0) {
+        printf("video_out: AR plane OSD0 aquire failed (rc=%d), falling back to GFX1\n", rc);
+        return -1;
+    }
     disp_blend_t b = { .enable = 1, .glb_alpha_val = 255, .order = 1 };
     disp_scale_t sc = { .enable = 1, .type = 1, .w = PANEL_W, .h = PANEL_H };
     disp_win_t win = { .x = 0, .y = 0, .w = PANEL_W, .h = PANEL_H };
-    if (H.blending_set(v->disp, plane, &b) != 0 ||
-        H.scale_set(v->disp, plane, &sc) != 0 ||
-        H.dispwin_set(v->disp, plane, &win) != 0 ||
-        H.reg_pop_cb(v->disp, plane, on_over_pop, NULL) != 0) {
+    if ((rc = H.blending_set(v->disp, plane, &b)) != 0 ||
+        (rc = H.scale_set(v->disp, plane, &sc)) != 0 ||
+        (H.dispwin_set && (rc = H.dispwin_set(v->disp, plane, &win)) != 0) ||
+        (rc = H.reg_pop_cb(v->disp, plane, on_over_pop, NULL)) != 0) {
+        printf("video_out: AR plane OSD%d setup failed (rc=%d), falling back to GFX1\n", plane, rc);
         goto fail;
     }
     const uint32_t size = (uint32_t)(w * h * 4);
@@ -829,11 +829,18 @@ static void show_picture(fpvos_video_out *v, void *desc, uint64_t pts, uint64_t 
     pthread_mutex_unlock(&v->mu);
 
     if (luma_cb && luma_va) {
-        if (v->luma_c2d_open && v->luma_desc && v->luma_va &&
-            fpvos_enlarge_scaled(&v->luma_c2d, v->luma_desc, desc, AR_LUMA_W, AR_LUMA_H) == 0) {
-            if (H.mem_sync) (void)H.mem_sync(PTR(v->luma_desc, FRM_MEM), 0);
-            luma_cb((const uint8_t *)v->luma_va, AR_LUMA_W, AR_LUMA_H, AR_LUMA_STRIDE, cap_us, luma_ctx);
-        } else {
+        int c2d_ok = 0;
+        if (v->luma_c2d_open && v->luma_desc && v->luma_va) {
+            if (fpvos_enlarge_scaled(&v->luma_c2d, v->luma_desc, desc, AR_LUMA_W, AR_LUMA_H) == 0) {
+                if (H.mem_sync) (void)H.mem_sync(PTR(v->luma_desc, FRM_MEM), 0);
+                luma_cb((const uint8_t *)v->luma_va, AR_LUMA_W, AR_LUMA_H, AR_LUMA_STRIDE, cap_us, luma_ctx);
+                c2d_ok = 1;
+            } else {
+                printf("video_out: luma c2d downscale failed, falling back to CPU shrink\n");
+                v->luma_c2d_open = 0;
+            }
+        }
+        if (!c2d_ok) {
             if (H.mem_sync) (void)H.mem_sync(PTR(desc, FRM_MEM), 0);
             luma_cb((const uint8_t *)luma_va, (int)U32(desc, FRM_W), (int)U32(desc, FRM_H), (int)U32(desc, FRM_STRIDE), cap_us, luma_ctx);
         }
