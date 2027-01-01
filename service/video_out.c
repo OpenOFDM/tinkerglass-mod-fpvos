@@ -516,90 +516,20 @@ void fpvos_video_set_luma_tap(fpvos_video_out *v, fpvos_video_luma_cb cb, void *
 }
 
 int fpvos_video_ar_plane_open(fpvos_video_out *v, int w, int h) {
-    if (TG_S2DSP_BOARD_N3) return -1;
-    if (!v || !v->ion || !H.scale_set || v->ar_plane >= 0) return -1;
-    int8_t plane = PLANE_OSD0;
-    int rc = H.aquire_plane(v->disp, ACQUIRE_MODE, &plane);
-    if (rc != 0) {
-        printf("video_out: AR plane OSD0 aquire failed (rc=%d), falling back to GFX1\n", rc);
-        return -1;
-    }
-    disp_blend_t b = { .enable = 1, .glb_alpha_val = 255, .order = 1 };
-    disp_scale_t sc = { .enable = 1, .type = 1, .w = PANEL_W, .h = PANEL_H };
-    disp_win_t win = { .x = 0, .y = 0, .w = PANEL_W, .h = PANEL_H };
-    if ((rc = H.blending_set(v->disp, plane, &b)) != 0 ||
-        (rc = H.scale_set(v->disp, plane, &sc)) != 0 ||
-        (H.dispwin_set && (rc = H.dispwin_set(v->disp, plane, &win)) != 0) ||
-        (rc = H.reg_pop_cb(v->disp, plane, on_over_pop, NULL)) != 0) {
-        printf("video_out: AR plane OSD%d setup failed (rc=%d), falling back to GFX1\n", plane, rc);
-        goto fail;
-    }
-    const uint32_t size = (uint32_t)(w * h * 4);
-    for (int i = 0; i < N_OVER_BUFS; i++) {
-        void *f = calloc(1, FRM_DESC_SZ);
-        if (!f || H.mem_alloc(v->ion, (void **)((uint8_t *)f + FRM_MEM), size, 0x80, 0, 0) != 0 ||
-            H.mem_map(PTR(f, FRM_MEM), &v->ar_va[i]) != 0 || !v->ar_va[i]) {
-            free(f);
-            goto fail;
-        }
-        memset(v->ar_va[i], 0, size);
-        U32(f, FRM_FMT) = PIXFMT_ARGB8;
-        U32(f, FRM_W) = (uint32_t)w;
-        U32(f, FRM_H) = (uint32_t)h;
-        U32(f, FRM_STRIDE) = (uint32_t)(w * 4);
-        U32(f, FRM_LUMA_H) = (uint32_t)h;
-        U32(f, FRM_VALID_A) = size;
-        U32(f, FRM_PLANES) = 1u;
-        v->ar_fb[i] = f;
-        memset(v->ar_stale[i], 0, sizeof v->ar_stale[i]);
-    }
-    v->ar_w = w;
-    v->ar_h = h;
-    v->ar_next = 0;
-    v->ar_plane = plane;
-    printf("video_out: AR plane OSD%d open (%dx%d -> %dx%d hardware-scaled)\n", plane, w, h, PANEL_W, PANEL_H);
-    return 0;
-fail:
-    (void)H.release_plane(v->disp, plane);
+    /* Both G3 (zv902) and N3 (zv300) share the unified GFX1 HUD-over-AR compositor path. */
+    (void)v; (void)w; (void)h;
     return -1;
 }
 
 int fpvos_video_ar_plane_push(fpvos_video_out *v, const uint32_t *argb, int w, int h,
                               const uint64_t *dirty_tiles, int tiles_x, int tiles_y, int tile_sz) {
-    if (!v || v->ar_plane < 0 || !argb || w != v->ar_w || h != v->ar_h) return -1;
-    const int words = (tiles_x * tiles_y + 63) / 64;
-    if (words > 128) return -1;
-    const int i = v->ar_next;
-    v->ar_next = (i + 1) % N_OVER_BUFS;
-    for (int k = 0; k < N_OVER_BUFS; k++)
-        for (int wi = 0; wi < words; wi++)
-            v->ar_stale[k][wi] |= dirty_tiles[wi];
-
-    uint32_t *dst = (uint32_t *)v->ar_va[i];
-    for (int wi = 0; wi < words; wi++) {
-        uint64_t m = v->ar_stale[i][wi];
-        v->ar_stale[i][wi] = 0ull;
-        while (m) {
-            const int bit = __builtin_ctzll(m);
-            m &= m - 1ull;
-            const int idx = (wi << 6) + bit;
-            const int tx = idx % tiles_x, ty = idx / tiles_x;
-            const int x0 = tx * tile_sz, y0 = ty * tile_sz;
-            const int y1 = (y0 + tile_sz < h) ? (y0 + tile_sz) : h;
-            for (int y = y0; y < y1; y++) {
-                memcpy(dst + (size_t)y * (size_t)w + (size_t)x0,
-                       argb + (size_t)y * (size_t)w + (size_t)x0, (size_t)tile_sz * 4u);
-            }
-        }
-    }
-    if (H.mem_sync && H.mem_sync(PTR(v->ar_fb[i], FRM_MEM), 1) != 0) return -1;
-    return H.push_frame(v->disp, v->ar_plane, v->ar_fb[i]) == 0 ? 0 : -1;
+    (void)v; (void)argb; (void)w; (void)h;
+    (void)dirty_tiles; (void)tiles_x; (void)tiles_y; (void)tile_sz;
+    return -1;
 }
 
 void fpvos_video_ar_plane_close(fpvos_video_out *v) {
-    if (!v || v->ar_plane < 0) return;
-    (void)H.release_plane(v->disp, v->ar_plane);
-    v->ar_plane = -1;
+    (void)v;
 }
 
 static void gui_hide_end(int fd) {

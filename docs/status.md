@@ -1022,7 +1022,7 @@ Added 2027-01-01 (`feat/ar-gates`; how it works: [architecture.md](architecture.
 - **Verified on Goggles N3 (`zv300`, Demo Mode over live video):** sustained **60 fps** video with **0 dropped frames** and **1.5–3.5 ms** AR render time on `GFX1` (dirty-tile NEON fallback, staying within the 4 ms budget guard).
 - **Open items:**
   1. Live GPS flight verification: pose EKF convergence, optical-flow travel updates, gate pass & lap timing, and `USER1` in-flight course recording.
-  2. Goggles 3 (`zv902`) `OSD0` hardware-scaled plane verification (`960×540 → 1920×1080` zero-lock path).
+  2. Goggles 3 (`zv902`) on-device hardware check of the unified `GFX1` AR compositor.
 
 ## Bench rules
 
