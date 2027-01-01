@@ -6,6 +6,7 @@
 #ifndef FPVOS_S2_CRT0_H
 #define FPVOS_S2_CRT0_H
 
+#ifndef FPVOS_HOST_SIM
 #include <stddef.h>
 #include <stdint.h>
 
@@ -106,5 +107,6 @@ void Default_Handler(void)
 {
     for (;;) __asm__ volatile("wfi" ::: "memory");
 }
+#endif /* !FPVOS_HOST_SIM */
 
 #endif /* FPVOS_S2_CRT0_H */

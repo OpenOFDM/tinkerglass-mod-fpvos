@@ -282,7 +282,7 @@ static inline int s2_dwc3_ep0_start_trb(struct s2_dwc3_dev *d, uint32_t phys_ep,
     t->ctrl = DWC3_TRB_HWO | DWC3_TRB_LST | DWC3_TRB_IOC | DWC3_TRB_TRBCTL(trbctl);
     cm7_dsb();
 
-    uint32_t trb_addr = (uint32_t)(uintptr_t)t;
+    uint32_t trb_addr = S2_HOST_TO_PHYS(t);
     uint32_t reg = 0u;
     int rc = s2_dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_STARTTRANSFER, 0u, trb_addr, 0u, &reg);
     if (rc == 0) {
@@ -294,7 +294,7 @@ static inline int s2_dwc3_ep0_start_trb(struct s2_dwc3_dev *d, uint32_t phys_ep,
 static inline void s2_dwc3_ep0_arm_setup(struct s2_dwc3_dev *d)
 {
     d->ep0_state = S2_EP0_SETUP;
-    uint32_t setup_addr = (uint32_t)(uintptr_t)&d->dma->setup_pkt;
+    uint32_t setup_addr = S2_HOST_TO_PHYS(&d->dma->setup_pkt);
     (void)s2_dwc3_ep0_start_trb(d, 0u, setup_addr, 8u, DWC3_TRBCTL_CONTROL_SETUP);
 }
 
@@ -387,7 +387,7 @@ static inline int s2_dwc3_bulk_rx_start(struct s2_dwc3_dev *d, uint32_t axi_addr
     d->ep1_out_done = 0u;
     d->ep1_out_len  = max_len;
     uint32_t reg = 0u;
-    int rc = s2_dwc3_ep_cmd(2u, DWC3_DEPCMD_STARTTRANSFER, 0u, (uint32_t)(uintptr_t)t, 0u, &reg);
+    int rc = s2_dwc3_ep_cmd(2u, DWC3_DEPCMD_STARTTRANSFER, 0u, S2_HOST_TO_PHYS(t), 0u, &reg);
     if (rc != 0) {
         d->ep1_out_busy = 0u;
         return rc;
@@ -405,7 +405,7 @@ static inline int s2_dwc3_bulk_rx_arm(struct s2_dwc3_dev *d, uint32_t max_len)
     uint32_t mps = d->bulk_mps ? d->bulk_mps : 1024u;
     max_len = (max_len + mps - 1u) & ~(mps - 1u);
     if (max_len > S2_DWC3_BULK_RX_CAP) max_len = S2_DWC3_BULK_RX_CAP;
-    return s2_dwc3_bulk_rx_start(d, (uint32_t)(uintptr_t)d->dma->bulk_rx_buf, max_len);
+    return s2_dwc3_bulk_rx_start(d, S2_HOST_TO_PHYS(d->dma->bulk_rx_buf), max_len);
 }
 
 /* Start a zero-copy bulk IN DMA transfer on EP1 IN (0x81) from ANY AXI-visible address.
@@ -431,7 +431,7 @@ static inline int s2_dwc3_bulk_tx_start_zlp(struct s2_dwc3_dev *d, uint32_t axi_
     d->ep1_in_req_len  = len;
     d->ep1_in_rem      = len;
     uint32_t reg = 0u;
-    int rc = s2_dwc3_ep_cmd(3u, DWC3_DEPCMD_STARTTRANSFER, 0u, (uint32_t)(uintptr_t)t, 0u, &reg);
+    int rc = s2_dwc3_ep_cmd(3u, DWC3_DEPCMD_STARTTRANSFER, 0u, S2_HOST_TO_PHYS(t), 0u, &reg);
     if (rc != 0) {
         d->ep1_in_busy     = 0u;
         d->ep1_in_need_zlp = 0u;
@@ -535,7 +535,7 @@ static inline void s2_dwc3_handle_setup(struct s2_dwc3_dev *d)
         case 0x00u: /* GET_STATUS */
             buf[0] = 0u; buf[1] = 0u;
             d->ep0_state = S2_EP0_DATA_IN;
-            (void)s2_dwc3_ep0_start_trb(d, 1u, (uint32_t)(uintptr_t)buf,
+            (void)s2_dwc3_ep0_start_trb(d, 1u, S2_HOST_TO_PHYS(buf),
                                         (s.wLength < 2u) ? s.wLength : 2u,
                                         DWC3_TRBCTL_CONTROL_DATA);
             return;
@@ -578,7 +578,7 @@ static inline void s2_dwc3_handle_setup(struct s2_dwc3_dev *d)
             if (len > s.wLength) len = s.wLength;
             cm7_dsb();
             d->ep0_state = S2_EP0_DATA_IN;
-            (void)s2_dwc3_ep0_start_trb(d, 1u, (uint32_t)(uintptr_t)buf, len,
+            (void)s2_dwc3_ep0_start_trb(d, 1u, S2_HOST_TO_PHYS(buf), len,
                                         DWC3_TRBCTL_CONTROL_DATA);
             return;
         }
@@ -586,7 +586,7 @@ static inline void s2_dwc3_handle_setup(struct s2_dwc3_dev *d)
         case 0x08u: /* GET_CONFIGURATION */
             buf[0] = (uint8_t)(d->configured ? 1u : 0u);
             d->ep0_state = S2_EP0_DATA_IN;
-            (void)s2_dwc3_ep0_start_trb(d, 1u, (uint32_t)(uintptr_t)buf, 1u,
+            (void)s2_dwc3_ep0_start_trb(d, 1u, S2_HOST_TO_PHYS(buf), 1u,
                                         DWC3_TRBCTL_CONTROL_DATA);
             return;
 
@@ -611,7 +611,7 @@ static inline void s2_dwc3_handle_setup(struct s2_dwc3_dev *d)
         case 0x0au: /* GET_INTERFACE */
             buf[0] = 0u;
             d->ep0_state = S2_EP0_DATA_IN;
-            (void)s2_dwc3_ep0_start_trb(d, 1u, (uint32_t)(uintptr_t)buf, 1u,
+            (void)s2_dwc3_ep0_start_trb(d, 1u, S2_HOST_TO_PHYS(buf), 1u,
                                         DWC3_TRBCTL_CONTROL_DATA);
             return;
 
@@ -634,7 +634,7 @@ static inline void s2_dwc3_handle_setup(struct s2_dwc3_dev *d)
         case 0x30u: { /* SET_SEL (USB 3.0 mandatory 6-byte OUT data stage) */
             uint32_t rxlen = d->ep0_mps ? d->ep0_mps : 512u;
             d->ep0_state = S2_EP0_DATA_OUT;
-            (void)s2_dwc3_ep0_start_trb(d, 0u, (uint32_t)(uintptr_t)buf, rxlen,
+            (void)s2_dwc3_ep0_start_trb(d, 0u, S2_HOST_TO_PHYS(buf), rxlen,
                                         DWC3_TRBCTL_CONTROL_DATA);
             return;
         }
@@ -665,7 +665,7 @@ static inline void s2_dwc3_handle_ep0_event(struct s2_dwc3_dev *d, uint32_t ep, 
             s2_dwc3_ep0_arm_setup(d);
         }
     } else if (etype == DWC3_DEPEVT_XFERNOTREADY) {
-        uint32_t addr = (uint32_t)(uintptr_t)d->dma->ep0_buf;
+        uint32_t addr = S2_HOST_TO_PHYS(d->dma->ep0_buf);
         if (d->ep0_state == S2_EP0_STATUS_2 && ep == 1u) {
             (void)s2_dwc3_ep0_start_trb(d, 1u, addr, 0u, DWC3_TRBCTL_CONTROL_STATUS2);
         } else if (d->ep0_state == S2_EP0_STATUS_3_IN && ep == 1u) {
@@ -757,7 +757,7 @@ static inline uint32_t s2_dwc3_poll(struct s2_dwc3_dev *d)
                 if (d->ep1_in_need_zlp) {
                     d->ep1_in_need_zlp = 0u;
                     volatile struct s2_dwc3_trb *t = &d->dma->ep1_in_trb[0];
-                    t->bpl  = (uint32_t)(uintptr_t)d->dma->bulk_tx_buf;
+                    t->bpl  = S2_HOST_TO_PHYS(d->dma->bulk_tx_buf);
                     t->bph  = 0u;
                     t->size = 0u;
                     t->ctrl = DWC3_TRB_HWO | DWC3_TRB_LST | DWC3_TRB_IOC |
@@ -765,7 +765,7 @@ static inline uint32_t s2_dwc3_poll(struct s2_dwc3_dev *d)
                     cm7_dsb();
                     uint32_t reg = 0u;
                     if (s2_dwc3_ep_cmd(3u, DWC3_DEPCMD_STARTTRANSFER, 0u,
-                                       (uint32_t)(uintptr_t)t, 0u, &reg) == 0) {
+                                       S2_HOST_TO_PHYS(t), 0u, &reg) == 0) {
                         d->ep1_in_rsc = DWC3_DEPCMD_GET_RSC_IDX(reg);
                     } else {
                         d->ep1_in_busy = 0u;
@@ -787,8 +787,8 @@ static inline int s2_dwc3_init(struct s2_dwc3_dev *d, uint32_t dma_pool_addr)
     uint8_t *zp = (uint8_t *)d;
     for (uint32_t i = 0u; i < sizeof(*d); i++) zp[i] = 0u;
 
-    d->dma = (volatile struct s2_dwc3_dma_area *)(uintptr_t)dma_pool_addr;
-    volatile uint32_t *dp = (volatile uint32_t *)(uintptr_t)dma_pool_addr;
+    d->dma = S2_PHYS_PTR(volatile struct s2_dwc3_dma_area, dma_pool_addr);
+    volatile uint32_t *dp = S2_PHYS_PTR(volatile uint32_t, dma_pool_addr);
     for (uint32_t i = 0u; i < sizeof(struct s2_dwc3_dma_area) / 4u; i++) dp[i] = 0u;
     cm7_dsb();
 
@@ -839,7 +839,7 @@ static inline int s2_dwc3_init(struct s2_dwc3_dev *d, uint32_t dma_pool_addr)
     cm7_dsb();
 
     /* 6. Set up 1024 B event ring 0 in AXI SRAM (polled: keep INTMASK bit 31 = 1) */
-    uint32_t ev_addr = (uint32_t)(uintptr_t)d->dma->evbuf;
+    uint32_t ev_addr = S2_HOST_TO_PHYS(d->dma->evbuf);
     S2_REG32(DWC3_GEVNTADRLO0) = ev_addr;
     S2_REG32(DWC3_GEVNTADRHI0) = 0u;
     S2_REG32(DWC3_GEVNTSIZ0)   = (1u << 31) | (S2_DWC3_EVBUF_WORDS * 4u);
