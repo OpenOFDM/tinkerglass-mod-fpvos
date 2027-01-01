@@ -190,6 +190,7 @@ typedef struct {
     uint32_t         say_pwrs;      /* and for the air unit's power */
     int              policy_want, say_policy; /* FPVOS_POLICY() without `linked`, s_mu; the whole one it has, -1: none */
     uint32_t         rate_report;   /* FPVOS_RATE_REPORT, atomic */
+    uint32_t         rate_blk_report; /* fpvos_rate_block_report (S2_FIQ_RATE_BLK_OFF), atomic */
     /* ... and the width. `widths` has how wide it may get */
     uint32_t         say_asks;      /* so many of the packets that ask for a width have been sent */
     int              widths_want, say_widths; /* FPVOS_WIDTHS(), s_mu; the one it has, -1: none */
@@ -1590,6 +1591,8 @@ static int join_fiq_cb(const uint8_t *slot, void *ctx) {
     __atomic_store_n(&c->falls, (uint8_t)(say >> 24), __ATOMIC_RELAXED);
     memcpy(&say, slot + S2_FIQ_RATE_OFF, sizeof say);
     __atomic_store_n(&c->rate_report, say, __ATOMIC_RELAXED);
+    memcpy(&say, slot + S2_FIQ_RATE_BLK_OFF, sizeof say);
+    __atomic_store_n(&c->rate_blk_report, say, __ATOMIC_RELAXED);
     memcpy(&say, slot + S2_FIQ_WIDTH_OFF, sizeof say);
     __atomic_store_n(&c->width_report, say, __ATOMIC_RELAXED);
     memcpy(&say, slot + S2_FIQ_PWR_OFF, sizeof say);
@@ -2654,8 +2657,37 @@ static void *join_ctl_worker(void *arg) {
                 snprintf(txstr + n, sizeof txstr - n, " die=%dC%s", (int16_t)(c->tx_tlm_w[2] >> 16) / 10,
                          !(c->tx_tlm_w[3] & 1u) ? " TX OFF: sensors not read" : (c->tx_tlm_w[3] & 4u) ? " TX OFF: hot" : (c->tx_tlm_w[3] & 2u) ? " TX power down: hot" : "");
             }
+            char mcsstr[64] = "";
+            if (c->rate.on) {
+                const int rx_i = c->rate.received, tgt_i = c->rate.target;
+                int mn = 0;
+                if (rx_i >= 0 && rx_i < FPVOS_RATES) {
+                    if (tgt_i >= 0 && tgt_i < FPVOS_RATES && tgt_i != rx_i)
+                        mn = snprintf(mcsstr, sizeof mcsstr, " mcs=%d->%d", k_fpvos_rate[rx_i].mcs, k_fpvos_rate[tgt_i].mcs);
+                    else
+                        mn = snprintf(mcsstr, sizeof mcsstr, " mcs=%d", k_fpvos_rate[rx_i].mcs);
+                } else {
+                    mn = snprintf(mcsstr, sizeof mcsstr, " mcs=?");
+                }
+                const uint32_t blk = __atomic_load_n(&c->rate_blk_report, __ATOMIC_RELAXED);
+                const uint32_t up1 = blk & 0xfu, rem_ds = (blk >> 4) & 0xfffu, blk_s = (blk >> 16) & 0xffu;
+                if (up1 > 0u && up1 <= (uint32_t)FPVOS_RATES && rem_ds > 0u && mn >= 0 && (size_t)mn < sizeof mcsstr) {
+                    const uint32_t soon = (blk >> 24) & 0xfu, ref = (blk >> 28) & 1u, cln = (blk >> 29) & 1u;
+                    mn += snprintf(mcsstr + mn, sizeof mcsstr - (size_t)mn, " blk=%d:%.1f/%us",
+                                   k_fpvos_rate[up1 - 1u].mcs, 0.1 * rem_ds, blk_s);
+                    if ((soon || ref || cln) && mn >= 0 && (size_t)mn < sizeof mcsstr) {
+                        char flg[16];
+                        int fn = 0;
+                        if (cln) flg[fn++] = 'c';
+                        if (ref) flg[fn++] = 'r';
+                        if (soon) fn += snprintf(flg + fn, sizeof flg - (size_t)fn, "s%u", soon);
+                        flg[fn] = '\0';
+                        snprintf(mcsstr + mn, sizeof mcsstr - (size_t)mn, "(%s)", flg);
+                    }
+                }
+            }
             printf("join: t=%3llus %s seq=%u | fire=%u miss=%u late=%u wd=%u wait=%u slots=%u/%u | "
-                   "ul=%.1f au=%u bcn=%u peer=%08x mac=%u %s T=%.2fus rms=%.2fus ovf=%u logins=%u bursts=%llu/%llu miss=%llu vbytes=%llu shown=%u vdrop=%u verr=%u peak=%.0f gain=%s sum=%s bad=%llu/%llu,%llu/%llu,%llu/%llu,%llu/%llu,%llu/%llu passes=%.1f base=%llu/%llu,%llu/%llu gaps=%llu late=%llu again=%llu mended=%llu bins=%llu words=%llu/%llu track=%u%s link=%dkbps/%d%% ask=%u falls=%u air=%s ch=%d/%u%s\n",
+                   "ul=%.1f au=%u bcn=%u peer=%08x mac=%u %s T=%.2fus rms=%.2fus ovf=%u logins=%u bursts=%llu/%llu miss=%llu vbytes=%llu shown=%u vdrop=%u verr=%u peak=%.0f gain=%s sum=%s bad=%llu/%llu,%llu/%llu,%llu/%llu,%llu/%llu,%llu/%llu passes=%.1f base=%llu/%llu,%llu/%llu gaps=%llu late=%llu again=%llu mended=%llu bins=%llu words=%llu/%llu track=%u%s link=%dkbps/%d%%%s ask=%u falls=%u air=%s ch=%d/%u%s\n",
                    (unsigned long long)((now - k->t0) / 1000000u), login ? "LOGIN" : "LINK",
                    t.consume_seq, t.fires, t.misses, t.late, t.wd_trips, t.last_wait,
                    t.slot_state[0], t.slot_state[1], c->ul_meas_us, aus, c->beacons, c->ap_peer, c->mac_pkts,
@@ -2675,7 +2707,7 @@ static void *join_ctl_worker(void *arg) {
                    (unsigned long long)st.mac_missing, (unsigned long long)st.mac_late, (unsigned long long)st.mac_resent, (unsigned long long)st.mac_mended,
                    (unsigned long long)st.slots_bins, (unsigned long long)st.slots_words, (unsigned long long)st.slots_ok,
                    c->track & ~S2_FIQ_TRACK_REPLIES, c->track & S2_FIQ_TRACK_REPLIES ? "+replies" : "",
-                   kbps, quality, c->rate.requests, k->falls, astr, fpvos_ch_mhz(c->channel), __atomic_load_n(&c->hops, __ATOMIC_RELAXED), txstr);
+                   kbps, quality, mcsstr, c->rate.requests, k->falls, astr, fpvos_ch_mhz(c->channel), __atomic_load_n(&c->hops, __ATOMIC_RELAXED), txstr);
             join_latency_status(c);
             if (st.slots_wide) {
                 uint32_t h[16];
@@ -2922,7 +2954,7 @@ static void join_link_new(join_ctx *c, const join_ctx *fresh, const uint8_t grou
     AS_NEW(say_step); AS_NEW(say_at); AS_NEW(say_no); AS_NEW(say_done); AS_NEW(say_again); AS_NEW(say_kind); AS_NEW(say_count); AS_NEW(say_msg);
     AS_NEW(say_one); AS_NEW(say_us); AS_NEW(say_t0); AS_NEW(say_login); AS_NEW(say_rates); AS_NEW(say_pwrs); AS_NEW(say_asks); AS_NEW(say_tx_step); AS_NEW(say_ant_done);
     AS_NEW(policy_want); AS_NEW(say_policy); AS_NEW(widths_want); AS_NEW(say_widths); AS_NEW(air_most); AS_NEW(air_rough); AS_NEW(say_most); AS_NEW(say_fixed);
-    AS_NEW(air_said); AS_NEW(say_said); AS_NEW(say_key); AS_NEW(rate_report); AS_NEW(tpc_report); AS_NEW(tpc_was); AS_NEW(tx_tlm_w); AS_NEW(ant_div); AS_NEW(ant_rssi);
+    AS_NEW(air_said); AS_NEW(say_said); AS_NEW(say_key); AS_NEW(rate_report); AS_NEW(rate_blk_report); AS_NEW(tpc_report); AS_NEW(tpc_was); AS_NEW(tx_tlm_w); AS_NEW(ant_div); AS_NEW(ant_rssi);
     AS_NEW(pwr_report); AS_NEW(pwr_was); AS_NEW(pwr_halves); AS_NEW(pwr_passes); AS_NEW(keys_report); AS_NEW(keys_was);
     AS_NEW(width_report); AS_NEW(width_was); AS_NEW(width_since); AS_NEW(width_halves); AS_NEW(width_passes); AS_NEW(width_narrow); AS_NEW(width_seek);
     AS_NEW(correct); AS_NEW(hurt); AS_NEW(shifts); AS_NEW(falls); AS_NEW(packet); AS_NEW(last_pkt_us); AS_NEW(ul_meas_us);

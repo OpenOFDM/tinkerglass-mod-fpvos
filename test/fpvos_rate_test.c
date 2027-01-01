@@ -294,6 +294,89 @@ int main(void) {
     assert(fpvos_rate_quality(0, 0) == 0 && fpvos_rate_quality(300, 0) == 100 && fpvos_rate_quality(100, 1) == 80);
     assert(fpvos_rate_quality(100, 5) == 55 && fpvos_rate_quality(100, 100) == 1);
     for (int b = 1; b <= 300; b++) assert(fpvos_rate_quality(300, (uint64_t)b) <= fpvos_rate_quality(300, (uint64_t)b - 1u));
+
+    /* Low latency on a clean 20 MHz link: an escalated 80 s backoff on MCS 0 must not hold MCS -1 for 80 s */
+    begin(&r, "auto:8", 0, 5);
+    A.wide = 4;
+    A.plenty = 1;
+    r.profile = FPVOS_PROFILE_LOW;
+    fpvos_rate_width(&r, A.now, 4u, 0u);
+    for (int i = 0; i < 4; i++) fpvos_rate_block(&r, 1, A.now);
+    assert(r.block_us[1] == FPVOS_RATE_LOW_MAX);
+    run(&r, 4.0, 1); /* clean streak < 5 s: still held at MCS -1, telemetry shows active backoff + clean streak */
+    assert(A.rate == 0 && r.target == 0 && r.clean_since != 0u);
+    {
+        const uint32_t rep = fpvos_rate_block_report(&r, A.now);
+        assert((rep & 0xfu) == 2u); /* up = idx 1 (MCS 0) => up + 1 = 2 */
+        assert(((rep >> 4) & 0xfffu) > 700u && ((rep >> 4) & 0xfffu) <= 800u);
+        assert(((rep >> 16) & 0xffu) == 80u);
+        assert(((rep >> 24) & 0xfu) == 0u);
+        assert(((rep >> 28) & 1u) == 0u);
+        assert(((rep >> 29) & 1u) == 1u); /* clean streak active */
+        assert(((rep >> 30) & 3u) == (uint32_t)FPVOS_PROFILE_LOW);
+    }
+    run(&r, 3.0, 1); /* after >5 s clean plenty streak, leaves MCS -1 and climbs */
+    assert(A.rate >= 4);
+    run(&r, 14.0, 1); /* holding a higher rate clears stale backoff on lower rates climbed past */
+    assert(A.rate == 5 && r.block_us[1] == 0u && r.blocked_until[1] == 0u && r.soon[1] == 0u);
+    assert(fpvos_rate_block_report(&r, A.now) == 0u);
+
+    /* Low latency at t > 0 (MCS 6 -> MCS 8) still respects the 10 s minimum wait, but caps 80 s to 10 s on a clean link */
+    begin(&r, "auto:8", 4, 5);
+    A.wide = 4;
+    A.plenty = 1;
+    r.profile = FPVOS_PROFILE_LOW;
+    fpvos_rate_width(&r, A.now, 4u, 0u);
+    for (int i = 0; i < 4; i++) fpvos_rate_block(&r, 5, A.now);
+    assert(r.block_us[5] == FPVOS_RATE_LOW_MAX);
+    run(&r, 7.0, 1);
+    assert(A.rate == 4 && r.target == 4);
+    run(&r, 4.0, 1);
+    assert(A.rate == 5);
+
+    /* Low latency on a marginal link (good, 0 bad, but passes not plenty): keeps full 80 s backoff */
+    begin(&r, "auto:8", 0, 0);
+    A.wide = 4;
+    A.plenty = 0; /* 3/4 of threshold at A.rate == A.limit => good, not plenty */
+    r.profile = FPVOS_PROFILE_LOW;
+    fpvos_rate_width(&r, A.now, 4u, 0u);
+    for (int i = 0; i < 4; i++) fpvos_rate_block(&r, 1, A.now);
+    run(&r, 78.0, 1);
+    assert(A.rate == 0 && r.clean_since == 0u);
+    A.limit = 1;
+    run(&r, 4.0, 1);
+    assert(A.rate >= 1);
+
+    /* Low latency with repeated immediate step-up failures on a clean link: caps at 20 s without spamming */
+    begin(&r, "auto", 0, 0);
+    A.wide = 4;
+    A.plenty = 1;
+    r.profile = FPVOS_PROFILE_LOW;
+    fpvos_rate_width(&r, A.now, 4u, 0u);
+    run(&r, 120.0, 1);
+    assert(A.rate == 0 && r.soon[1] >= 2u && A.moves >= 2 * 4 && A.moves <= 2 * 10);
+    A.limit = 5;
+    run(&r, 23.0, 1); /* recovers within 20 s cap, not 80 s */
+    assert(A.rate >= 4);
+
+    /* Refused rate is never early-probed even with plenty reserve, and telemetry sets the refused bit */
+    begin(&r, "auto", 0, 5);
+    A.wide = 4;
+    A.plenty = 1;
+    r.profile = FPVOS_PROFILE_LOW;
+    fpvos_rate_width(&r, A.now, 4u, 0u);
+    for (int i = 0; i < 4; i++) fpvos_rate_block(&r, 1, A.now);
+    r.refused |= 1u << 1;
+    run(&r, 20.0, 1);
+    assert(A.rate == 0 && ((fpvos_rate_block_report(&r, A.now) >> 28) & 1u) == 1u);
+
+    /* Telemetry returns 0 when off, fixed, or already at top */
+    begin(&r, "6", 4, 4);
+    assert(fpvos_rate_block_report(&r, A.now) == 0u);
+    begin(&r, "auto:6", 4, 4);
+    r.target = 4;
+    assert(fpvos_rate_block_report(&r, A.now) == 0u);
+
     printf("fpvos_rate_test: ok\n");
     return 0;
 }
