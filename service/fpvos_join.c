@@ -194,6 +194,7 @@ typedef struct {
     uint32_t         say_asks;      /* so many of the packets that ask for a width have been sent */
     int              widths_want, say_widths; /* FPVOS_WIDTHS(), s_mu; the one it has, -1: none */
     /* ... and how strong the air unit sends */
+    int              air_rough;            /* its reading is known at both ends only (fpvos_air_pwr.h), s_mu */
     int              air_most, say_most;   /* the highest level it may be asked for, dBm, s_mu; the one the modem has, -1: none */
     int              air_fixed, say_fixed; /* --air-power=DBM (bench): that level and no other; 0: as it suits; the one the modem has */
     uint32_t         air_said, say_said;   /* a report's count << 8 | the level in it, 1/4 dBm, s_mu; the one the modem has */
@@ -961,7 +962,8 @@ static void join_width_setting(join_ctx *c) {
 static void join_power(join_ctx *c, const fpvos_rx_stats *st) {
     static const char *const k_why[] = { "", "strong signal", "weak signal", "half bursts lost", "back at 5 MHz", "it says so", "fixed", "it does not answer", "once more, to be sure" };
     pthread_mutex_lock(&c->s_mu);
-    if (st->air.dbm4) c->air_said = (uint32_t)st->air.count << 8 | st->air.dbm4;
+    const float said = fpvos_air_dbm(&st->air, st->air.dbm4 / 4.0f);
+    if (st->air.dbm4) c->air_said = (uint32_t)st->air.count << 8 | (uint32_t)(4.0f * said + 0.5f);
     pthread_mutex_unlock(&c->s_mu);
     const uint32_t r = __atomic_load_n(&c->pwr_report, __ATOMIC_RELAXED), was = c->pwr_was, why = r >> 12 & 15u;
     if (!((r ^ was) & 0x00ffffffu)) return;
@@ -971,7 +973,7 @@ static void join_power(join_ctx *c, const fpvos_rx_stats *st) {
     if (why && why < sizeof k_why / sizeof k_why[0])
         printf("join: air unit's power: %s %u dBm, %u before: %s; signal %u dB over the noise, %s passes at MCS %d since the last change; it says %.2f dBm\n",
                why == FPVOS_PWR_SAID ? "taken to be" : "asking for", why == FPVOS_PWR_SAID ? r & 63u : r >> 6 & 63u, was & 63u, k_why[why], r >> 24 & 63u, took,
-               c->rate.received >= 0 ? k_fpvos_rate[c->rate.received].mcs : -99, st->air.dbm4 / 4.0);
+               c->rate.received >= 0 ? k_fpvos_rate[c->rate.received].mcs : -99, (double)said);
     c->pwr_was = r;
     c->pwr_halves = st->halves;
     c->pwr_passes = st->passes;
@@ -987,7 +989,7 @@ static void join_air(join_ctx *c, int linked, uint64_t now) {
     want.power = fpvos_air_fit(want.power, &c->air, &r);
     if (want.power && linked && r.models != c->air.models && r.versions != c->air.versions) /* one its list has: it may have been set for another one */
         want.power = fpvos_air_clamp(want.power, r.model, r.fine_power == 1, (r.has & AR8030_AIR_PWR400) != 0);
-    __atomic_store_n(&c->peek.full, r.low_power == 0 && r.dbm > 20.0f ? 1u : 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&c->peek.full, r.low_power == 0 && fpvos_air_dbm(&r, r.dbm) > 20.0f ? 1u : 0u, __ATOMIC_RELAXED);
     int say, value;
     char text[64];
     const int ask = fpvos_air_step(&c->air, &want, &r, linked, now, &say, &value);
@@ -1000,6 +1002,7 @@ static void join_air(join_ctx *c, int linked, uint64_t now) {
     pthread_mutex_lock(&c->s_mu);
     const int most = linked ? fpvos_air_most(&c->air, &want, &r) : 0, news = most && most != c->air_most;
     c->air_most = most;
+    c->air_rough = most && fpvos_air_rough(&r);
     pthread_mutex_unlock(&c->s_mu);
     /* for the list "Air unit power", once it has said both in this link */
     char vtx[sizeof c->vtx], path[320];
@@ -1722,8 +1725,8 @@ static int join_say_next(join_ctx *c, uint64_t now) {
             c->say_fixed = c->air_fixed;
             join_say_order(c, FPVOS_SAY_AIR_FIXED, (uint32_t)c->say_fixed);
             return 1;
-        } else if (c->air_most != c->say_most) {
-            c->say_most = c->air_most;
+        } else if ((c->air_most | c->air_rough << 7) != c->say_most) {
+            c->say_most = c->air_most | c->air_rough << 7;
             join_say_order(c, FPVOS_SAY_AIR_MOST, (uint32_t)c->say_most);
             return 1;
         } else if (c->air_said != c->say_said) {
@@ -2113,7 +2116,7 @@ static void join_camera(join_ctx *c, join_ctl *k) {
 static void join_air_text(const ar8030_air_report *a, char *out, size_t cap) {
     char temp[16] = "?";
     if (a->count && a->temp_c != AR8030_NO_TEMP) snprintf(temp, sizeof temp, "%dC", a->temp_c);
-    snprintf(out, cap, "%s/%umW/%.1fdBm/%s/%s/e%u/s%u/n%llu", temp, a->power, (double)a->dbm, a->low_power < 0 ? "?" : a->low_power ? "low" : "full",
+    snprintf(out, cap, "%s/%umW/%.1fdBm/%s/%s/e%u/s%u/n%llu", temp, a->power, (double)fpvos_air_dbm(a, a->dbm), a->low_power < 0 ? "?" : a->low_power ? "low" : "full",
              a->encoder < 0 ? "?" : a->paused ? "paused" : a->encoder ? "video" : "stopped", a->no_picture, a->not_sent, (unsigned long long)a->count);
 }
 
@@ -2873,7 +2876,7 @@ static void join_link_new(join_ctx *c, const join_ctx *fresh, const uint8_t grou
     AS_NEW(slot_for); AS_NEW(air_id); AS_NEW(burst_for); AS_NEW(burst_row); AS_NEW(gain_tlm); AS_NEW(comb_tlm); AS_NEW(comb_tlm2); AS_NEW(comb_excl);
     AS_NEW(say_step); AS_NEW(say_at); AS_NEW(say_no); AS_NEW(say_done); AS_NEW(say_again); AS_NEW(say_kind); AS_NEW(say_count); AS_NEW(say_msg);
     AS_NEW(say_one); AS_NEW(say_us); AS_NEW(say_t0); AS_NEW(say_login); AS_NEW(say_rates); AS_NEW(say_pwrs); AS_NEW(say_asks); AS_NEW(say_tx_step); AS_NEW(say_ant_done);
-    AS_NEW(policy_want); AS_NEW(say_policy); AS_NEW(widths_want); AS_NEW(say_widths); AS_NEW(air_most); AS_NEW(say_most); AS_NEW(say_fixed);
+    AS_NEW(policy_want); AS_NEW(say_policy); AS_NEW(widths_want); AS_NEW(say_widths); AS_NEW(air_most); AS_NEW(air_rough); AS_NEW(say_most); AS_NEW(say_fixed);
     AS_NEW(air_said); AS_NEW(say_said); AS_NEW(say_key); AS_NEW(rate_report); AS_NEW(tpc_report); AS_NEW(tpc_was); AS_NEW(tx_tlm_w); AS_NEW(ant_div); AS_NEW(ant_rssi);
     AS_NEW(pwr_report); AS_NEW(pwr_was); AS_NEW(pwr_halves); AS_NEW(pwr_passes); AS_NEW(keys_report); AS_NEW(keys_was);
     AS_NEW(width_report); AS_NEW(width_was); AS_NEW(width_since); AS_NEW(width_halves); AS_NEW(width_passes); AS_NEW(width_narrow); AS_NEW(width_seek);

@@ -48,6 +48,7 @@
 #define FPVOS_PWR_RATE_US      1000000u /* no less so soon after another rate or width */
 #define FPVOS_PWR_SAYS_US      800000u  /* its report is older than the request until then */
 #define FPVOS_PWR_OFF_BY       8        /* 1/4 dB its reading may be off: 1.5 dB at 23 dBm, 0.75 at 19 on a P1 */
+#define FPVOS_PWR_OFF_ROUGH    14       /* and with `rough`. Less than two steps down, or one that takes no requests would not be noticed */
 #define FPVOS_PWR_DEAF         3u       /* so often it stayed where it was: it takes no requests */
 #define FPVOS_PWR_SHORT        3u       /* so often in a row it did not go up as far as asked: not a lost request. It is hot, or has no more: that is
                                          * its highest level then, */
@@ -71,6 +72,7 @@ typedef struct {
     int32_t  fixed;         /* bench: this one and no other; 0: as it suits */
     int32_t  is, asked;     /* the level we take it to have, the one last asked for */
     int32_t  top;           /* how far it really goes: `most`, or less by its own reports */
+    uint32_t rough;         /* its reading is known at both ends only: a Lite+ (ar8030_lite_plus_dbm()) */
     uint32_t on, deaf, short_of, why, requests;
     uint32_t twice;         /* "all of it" is to be said once more: if that gets lost with 2 dB missing, its reports do not show it */
     int32_t  fast, low, last; /* signal over noise, 1/10 dB: of the last few bursts, the least of that since `t0`, as it was at the last request */
@@ -156,7 +158,8 @@ static inline int32_t fpvos_pwr_ask(fpvos_air_pwr *a, uint64_t now, int32_t leve
 static inline void fpvos_pwr_said(fpvos_air_pwr *a, uint64_t now, int32_t said) {
     if (!a->on || !said || a->deaf >= FPVOS_PWR_DEAF || now - a->since < FPVOS_PWR_SAYS_US) return;
     const int32_t off = said - 4 * a->is, level = (said + 2) / 4;
-    if (off <= FPVOS_PWR_OFF_BY && off >= -FPVOS_PWR_OFF_BY) {
+    const int32_t by = a->rough ? FPVOS_PWR_OFF_ROUGH : FPVOS_PWR_OFF_BY;
+    if (off <= by && off >= -by) {
         if (!a->checked && a->is < a->most - 2) a->deaf = 0u; /* (nearer the top the reading does not tell) */
         a->checked = 1u;
         if (a->is == a->asked || a->is == a->top) a->short_of = 0u;

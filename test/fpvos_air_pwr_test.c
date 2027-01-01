@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "fpvos_air.h"
 #include "fpvos_air_pwr.h"
 #include "fpvos_reply.h"
 
@@ -223,6 +224,34 @@ int main(void) {
     asks = u.asks;
     run(600.0, 1.0);
     assert(u.asks == asks);
+
+    /* A Lite+, whose detector reads 5.2 a dB: as quarters of a dBm its report says that it never goes down, and it is given up. By its own scale it is not, also
+     * if that is 3 dB off between the ends; and one that is deaf is noticed all the same */
+    ar8030_air_report r = { .model = "CADDX Ascent Lite+", .power = 501 };
+    assert(fpvos_air_dbm(&r, 145 / 4.0f) == 26.0f && fabsf(fpvos_air_dbm(&r, 77 / 4.0f) - 13.0f) < 0.01f && fpvos_air_dbm(&r, 63.0f) == 26.0f);
+    r.power = 25;
+    assert(fpvos_air_dbm(&r, 145 / 4.0f) == 13.0f && fpvos_air_dbm(&r, 0.0f) == 0.0f);
+    r.power = 501;
+    for (int scale = 0; scale < 2; scale++) {
+        begin(26, 44.0);
+        p.rough = (uint32_t)scale;
+        for (int i = 0; i < 400; i++) {
+            const float read = (77.0f + (float)(u.level - 13) * 68.0f / 13.0f) / 4.0f;
+            u.off = (int)lroundf(4.0f * (scale ? fpvos_air_dbm(&r, read) : read)) - 4 * u.level;
+            run(0.1, 1.0);
+        }
+        printf("a Lite+, its reading %s: %d dBm%s\n", scale ? "by its own scale" : "as quarters", u.level, p.why == FPVOS_PWR_NO_ANSWER ? ", given up" : "");
+        assert(scale ? u.level <= 18 && !p.deaf : p.why == FPVOS_PWR_NO_ANSWER && u.level == 26);
+    }
+    begin(26, 44.0);
+    p.rough = 1u;
+    for (int i = 0; i < 400; i++) u.off = u.level < 26 ? 12 : 0, run(0.1, 1.0);
+    assert(u.level <= 18 && !p.deaf);
+    begin(26, 44.0);
+    p.rough = 1u;
+    u.least = 26;
+    run(60.0, 1.0);
+    assert(p.why == FPVOS_PWR_NO_ANSWER && p.is == 26);
 
     /* Not an "up to" setting, or low power while disarmed: nothing at all */
     begin(22, 40.0);
