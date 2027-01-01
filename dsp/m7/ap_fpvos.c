@@ -2462,6 +2462,8 @@ static int cp_wait_ack(uint32_t seq, uint32_t max_bb) {
 static void cp_kick_pilots(uint32_t sym_k, uint32_t slot);
 static void cp_sync_weights(void) {
     if (!g_b.cp_mrc) return;
+    int kick_pend = 0;
+    uint32_t psym = 0u, pslot = 0u;
     if (g_b.cp_pil_busy && CP_CTRL->ack_seq == g_b.cp_seq) {
         cm7_dmb();
         g_b.cp_pil_busy = 0u;
@@ -2479,10 +2481,10 @@ static void cp_sync_weights(void) {
             g_b.cp_pil_have = 1u;
         }
         if (g_b.cp_pil_pend) {
-            const uint32_t psym = g_b.cp_pil_pend_sym;
-            const uint32_t pslot = g_b.cp_pil_pend_slot;
+            psym = g_b.cp_pil_pend_sym;
+            pslot = g_b.cp_pil_pend_slot;
             g_b.cp_pil_pend = 0u;
-            cp_kick_pilots(psym, pslot);
+            kick_pend = 1;
         }
     }
     const uint32_t wg = CP_CTRL->w_gen;
@@ -2493,6 +2495,7 @@ static void cp_sync_weights(void) {
         BURST_DSP(FPVOS_BURST_AT_CP_W_GEN)  = wg;
         cm7_dsb();
     }
+    if (kick_pend) cp_kick_pilots(psym, pslot);
 }
 
 static void cp_kick_pilots(uint32_t sym_k, uint32_t slot) {
@@ -2524,6 +2527,7 @@ static void burst_turns(int32_t step);
 static const volatile uint32_t *burst_yhead0_ptr(void);
 static int cp_run_header(void) {
     if (!g_b.cp_mrc) return 0;
+    g_b.cp_pil_pend = 0u;
     if (g_b.cp_pil_busy) {
         (void)cp_wait_ack(g_b.cp_seq, CP_MRC_TIMEOUT_BB);
         g_b.cp_pil_busy = 0u;
@@ -2933,6 +2937,7 @@ static uint32_t burst_captures(void) {
  * At 40 MHz with the short ring (1.0 ms, burst_keeps()) all 24 data symbols Z[3..26] are combined and
  * stashed to cp_mrc_stash_base (0x731C0000) before Half 0 / Half 1 data_eq + LDPC. */
 static AP_COLD void burst_cp_mrc_set(uint32_t mhz) {
+    g_b.cp_pil_pend = 0u;
     if (g_b.cp_pil_busy) {
         (void)cp_wait_ack(g_b.cp_seq, CP_MRC_TIMEOUT_BB);
         g_b.cp_pil_busy = 0u;
@@ -3279,11 +3284,12 @@ static void burst_begin(void) {
     g_b.eased = g_b.curve = g_b.bend_up = g_b.jumped = 0u;
     for (uint32_t i = 0u; i < 2u; i++) BURST_DSP(FPVOS_BURST_AT_NUM + 4u * (FPVOS_BURST_EASED + i)) = 0u;
     burst_turns(g_b.t.step);
+    g_b.cp_pil_pend = 0u;
     if (g_b.cp_mrc) {
         cp_sync_weights();
         BURST_DSP(FPVOS_BURST_AT_CP_EXCL) = g_comb.excl;
     }
-    g_b.cp_pil_slot = g_b.cp_pil_wr_slot = g_b.cp_pil_pend = g_b.cp_pil_pend_sym = g_b.cp_pil_pend_slot = 0u;
+    g_b.cp_pil_slot = g_b.cp_pil_wr_slot = g_b.cp_pil_pend_sym = g_b.cp_pil_pend_slot = 0u;
     if (g_burst_mhz >= 20u) { /* (the 10 MHz program has no such thing) */
         const uint32_t power = g_bench & FPVOS_RXGAIN_NO_BEND ? 0u : fpvos_bend_power(&g_b.cov, (const int32_t (*)[2])g_comb.w, g_b.ants, times);
         if (g_b.cp_mrc && !(g_bench & FPVOS_RXGAIN_NO_BEND)) {
@@ -3717,7 +3723,6 @@ static uint32_t burst_step(void) {
     burst_gain_set();
     if (!g_b.gain_seq) txpwr_keep();
     burst_again();
-    if (g_b.cp_mrc && g_b.cp_pil_busy) cp_sync_weights();
     if (BURST_DSP(DSP_MB + 4u) != 0u) return g_b.job && bb_since(g_b.job_bb) > BURST_JOB_MAX_BB;
     const uint32_t was = g_b.job;
     if (was) {
@@ -3912,7 +3917,7 @@ static uint32_t burst_step(void) {
                 BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_UP) = (uint32_t)-15;
             }
             cp_sync_weights();
-            if (g_b.hurt != 1u) {
+            if (g_b.hurt != 1u && !(g_b.cp_pil_busy && g_b.cp_pil_pend)) {
                 const uint32_t pslot = g_b.cp_pil_busy ? (g_b.cp_pil_slot ^ 1u) : g_b.cp_pil_slot;
                 g_b.cp_pil_wr_slot = pslot;
                 BURST_DSP(FPVOS_BURST_AT_CP_PILOT) = CP_PILOT_ADDR(pslot);
@@ -3944,7 +3949,7 @@ static uint32_t burst_step(void) {
             if (k >= 3u && !g_b.keep) fpvos_ease_tell(&BURST_DSP(FPVOS_BURST_AT_NUM), k - 3u, n, g_b.eased);
             if (g_b.cp_mrc) {
                 cp_sync_weights();
-                if (k >= 3u) {
+                if (k >= 3u && !(g_b.cp_pil_busy && g_b.cp_pil_pend)) {
                     const uint32_t pslot = g_b.cp_pil_busy ? (g_b.cp_pil_slot ^ 1u) : g_b.cp_pil_slot;
                     g_b.cp_pil_wr_slot = pslot;
                     BURST_DSP(FPVOS_BURST_AT_CP_PILOT) = CP_PILOT_ADDR(pslot);
