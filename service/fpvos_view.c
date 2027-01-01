@@ -281,11 +281,11 @@ uint8_t *fpvos_load_ap_image(size_t *out_len) {
 }
 
 uint8_t *fpvos_load_l1c_image(size_t *out_len) {
-    return load_asset_file("fpvos_l1c_standalone.bin", 65536u, out_len);
+    return load_asset_file("fpvos_l1c_standalone.bin", (size_t)TG_S2DSP_L1C_STANDALONE_MAX, out_len);
 }
 
 uint8_t *fpvos_load_cp_image(size_t *out_len) {
-    return load_asset_file("fpvos_cp.bin", 65536u, out_len);
+    return load_asset_file("fpvos_cp.bin", (size_t)TG_S2DSP_CP_STANDALONE_MAX, out_len);
 }
 
 int fpvos_dsp_image_load(void) {

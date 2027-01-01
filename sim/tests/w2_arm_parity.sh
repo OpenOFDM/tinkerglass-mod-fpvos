@@ -50,11 +50,11 @@ check_image() {
     fi
 }
 
-check_image fpvos_ap  dsp/m7/ap_fpvos.c  dsp/m7/ap_fpvos.ld  163840 \
+check_image fpvos_ap  dsp/m7/ap_fpvos.c  dsp/m7/ap_fpvos.ld  307200 \
     46281838774a4615d3dd1e7fc936c306e151f1bcfdcead99a1f5bddffeeaf368
-check_image fpvos_cp  dsp/m7/cp_fpvos.c  dsp/m7/cp_fpvos.ld  65536 \
+check_image fpvos_cp  dsp/m7/cp_fpvos.c  dsp/m7/cp_fpvos.ld  409600 \
     2b23c9d43fe15b57a29b45077d5dc0b2f9f0a7e3bb2a09a3e1a3da5ea22670bf
-check_image fpvos_l1c dsp/m7/l1c_fpvos.c dsp/m7/l1c_fpvos.ld 65536 \
+check_image fpvos_l1c dsp/m7/l1c_fpvos.c dsp/m7/l1c_fpvos.ld 307200 \
     1120eb10de186636426711dd3038a5a479d892d0dc023f2a1bd395c73346e142
 
 echo "PASS: w2_arm_parity (all 3 ARM Cortex-M7 images match baseline SHA-256)"
