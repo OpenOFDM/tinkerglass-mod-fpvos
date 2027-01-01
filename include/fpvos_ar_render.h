@@ -66,6 +66,11 @@ void fpvos_ar_render_draw(fpvos_ar_renderer *r, const fpvos_ar_session *s, const
 void fpvos_ar_render_blit_1080p(const fpvos_ar_renderer *r, uint32_t *dst_1080p,
                                 const uint32_t *hud_over_1080p, fpvos_ink *out_ink);
 
+/* Composite `hud_over_1080p` over the current 960x540 AR canvas into `dst_1080p`,
+ * touching only the spans listed in `spans`. */
+void fpvos_ar_render_composite_spans(const fpvos_ar_renderer *r, uint32_t *dst_1080p,
+                                     const uint32_t *hud_over_1080p, const fpvos_ink *spans);
+
 #ifdef __cplusplus
 }
 #endif

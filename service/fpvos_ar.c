@@ -669,3 +669,15 @@ int fpvos_ar_render_tick(fpvos_ar *ar, uint32_t *dst_1080p, const uint32_t *hud_
     pthread_mutex_unlock(&ar->mu);
     return dirty;
 }
+
+void fpvos_ar_composite_spans(fpvos_ar *ar, uint32_t *dst_1080p,
+                              const uint32_t *hud_over_1080p, const fpvos_ink *spans) {
+    if (!dst_1080p || !hud_over_1080p || !spans) return;
+    if (!ar) {
+        fpvos_ink_copy(dst_1080p, hud_over_1080p, spans);
+        return;
+    }
+    pthread_mutex_lock(&ar->mu);
+    fpvos_ar_render_composite_spans(ar->renderer, dst_1080p, hud_over_1080p, spans);
+    pthread_mutex_unlock(&ar->mu);
+}

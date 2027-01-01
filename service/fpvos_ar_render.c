@@ -644,3 +644,24 @@ void fpvos_ar_render_blit_1080p(const fpvos_ar_renderer *r, uint32_t *dst_1080p,
         }
     }
 }
+
+void fpvos_ar_render_composite_spans(const fpvos_ar_renderer *r, uint32_t *dst_1080p,
+                                     const uint32_t *hud_over_1080p, const fpvos_ink *spans) {
+    if (!dst_1080p || !hud_over_1080p || !spans) return;
+    if (!r) {
+        fpvos_ink_copy(dst_1080p, hud_over_1080p, spans);
+        return;
+    }
+    for (int y = 0; y < FPVOS_INK_H; y++) {
+        const uint32_t *ar_row = r->px + (size_t)(y >> 1) * FPVOS_AR_CANVAS_W;
+        uint32_t *dst_row = dst_1080p + (size_t)y * FPVOS_INK_W;
+        const uint32_t *hud_row = hud_over_1080p + (size_t)y * FPVOS_INK_W;
+        for (int s = 0; s < 2; s++) {
+            const int x0 = spans->from[y][s], x1 = spans->to[y][s];
+            if (x0 >= x1) continue;
+            for (int x = x0; x < x1; x++) {
+                dst_row[x] = hud_over_ar(ar_row[x >> 1], hud_row[x]);
+            }
+        }
+    }
+}

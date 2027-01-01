@@ -63,6 +63,10 @@ int  fpvos_ar_command(fpvos_ar *ar, const char *cmd, char *reply, size_t reply_c
 int  fpvos_ar_render_tick(fpvos_ar *ar, uint32_t *dst_1080p, const uint32_t *hud_over_1080p,
                           fpvos_ink *out_ink, uint64_t wall_us);
 
+/* Composite `hud_over_1080p` over the current AR canvas into `dst_1080p` for `spans` only. */
+void fpvos_ar_composite_spans(fpvos_ar *ar, uint32_t *dst_1080p,
+                              const uint32_t *hud_over_1080p, const fpvos_ink *spans);
+
 /* Preferred zero-upsample hardware path: pushes dirty 960x540 tiles directly to dedicated OSD0
  * plane (hardware-scaled 2x to 1080p by LCDC). Returns 1 if handled on OSD0, 0 if caller should
  * fall back to fpvos_ar_render_tick() on GFX1. */

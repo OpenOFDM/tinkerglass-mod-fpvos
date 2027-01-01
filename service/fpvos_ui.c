@@ -63,13 +63,14 @@
 /* The layer's buffers. The Dynamic HUD's thread moves the side panels in `px` between drawings. */
 typedef struct {
     pthread_mutex_t mu; /* all below */
-    uint32_t *px, *fixed[2], *pan[2];
+    uint32_t *px, *hud_px, *fixed[2], *pan[2];
     fpvos_panels panels[2];
     fpvos_ink ink[2]; /* of fixed[] */
     fpvos_composed composed;
     fpvos_motion motion;
     float scale;  /* the Dynamic HUD's, 0: the panels stay */
-    int front, live; /* live: px is the panels and fixed alone: they may be moved */
+    int front, live; /* live: hud_px is the panels and fixed alone: they may be moved */
+    int ar_live, ar_gfx1; /* ar_live: AR may composite on GFX1; ar_gfx1: px currently holds HUD over AR */
     int ox, oy;
 } ui_screen;
 
@@ -649,6 +650,7 @@ static void *ui_mover(void *ctx) {
     fpvos_ui *ui = ctx;
     ui_screen *s = &ui->sc;
     uint64_t next = ui_now_us();
+    int ar_was = 0;
     while (!__atomic_load_n(&ui->done, __ATOMIC_ACQUIRE)) {
         /* even steps, whatever the last one took */
         next += FPVOS_MOTION_STEP_US;
@@ -657,11 +659,12 @@ static void *ui_mover(void *ctx) {
         usleep((useconds_t)(next - at));
         const int motion_on = __atomic_load_n(&ui->motion_on, __ATOMIC_RELAXED);
         const int ar_on = fpvos_ar_enabled(ui->ar);
-        if (!motion_on && !ar_on) continue;
+        if (!motion_on && !ar_on && !ar_was) continue;
+        ar_was = ar_on;
         const uint64_t now_tick = ui_now_us();
         /* Preferred zero-lock path: render AR directly to dedicated hardware-scaled OSD0 plane */
         const int ar_hw = ar_on && fpvos_ar_render_tick_hw(ui->ar, ui->cfg.video, now_tick);
-        if (!motion_on && ar_hw) continue;
+        if (!motion_on && ar_hw && !s->ar_gfx1) continue;
         fpvos_motion_in in;
         if (motion_on) {
             pthread_mutex_lock(&ui->motion_mu);
@@ -669,27 +672,38 @@ static void *ui_mover(void *ctx) {
             pthread_mutex_unlock(&ui->motion_mu);
         }
         pthread_mutex_lock(&s->mu);
-        if (s->live) {
-            const uint64_t now = ui_now_us();
-            fpvos_ink dirty;
-            fpvos_ink_reset(&dirty);
-            int push = 0;
-            if (motion_on && s->scale > 0.0f) {
-                const uint64_t last = __atomic_load_n(&ui->motion_video_us, __ATOMIC_RELAXED);
-                if (!last || (now > last && now - last > 400000u)) in.cam_us = in.fc_us = 0u; /* no link: back to the middle */
-                int ox, oy;
-                fpvos_motion_step(&s->motion, &in, s->scale, now, &ox, &oy);
-                if (ox != s->ox || oy != s->oy) {
-                    s->ox = ox, s->oy = oy;
-                    fpvos_compose(&s->composed, s->px, &s->panels[s->front], s->fixed[s->front], &s->ink[s->front], ox, oy, 0, &dirty);
-                    push = 1;
-                }
+        const uint64_t now = ui_now_us();
+        fpvos_ink dirty;
+        fpvos_ink_reset(&dirty);
+        int push = 0, full_clear = 0;
+        if (ar_on && !ar_hw && s->ar_live) {
+            if (!s->ar_gfx1) {
+                memcpy(s->px, s->hud_px, (size_t)FPVOS_UI_HUD_W * FPVOS_UI_HUD_H * 4u);
+                s->ar_gfx1 = 1;
             }
-            if (ar_on && !ar_hw) {
-                if (fpvos_ar_render_tick(ui->ar, s->px, s->fixed[s->front], &dirty, now)) push = 1;
-            }
-            if (push) (void)fpvos_video_overlay_show_dirty(ui->cfg.video, s->px, &dirty);
+        } else if (s->ar_gfx1) {
+            s->ar_gfx1 = 0;
+            if (s->ar_live) full_clear = 1;
         }
+        if (s->live && motion_on && s->scale > 0.0f) {
+            const uint64_t last = __atomic_load_n(&ui->motion_video_us, __ATOMIC_RELAXED);
+            if (!last || (now > last && now - last > 400000u)) in.cam_us = in.fc_us = 0u; /* no link: back to the middle */
+            int ox, oy;
+            fpvos_motion_step(&s->motion, &in, s->scale, now, &ox, &oy);
+            if (ox != s->ox || oy != s->oy) {
+                s->ox = ox, s->oy = oy;
+                fpvos_ink hud_dirty;
+                fpvos_compose(&s->composed, s->hud_px, &s->panels[s->front], s->fixed[s->front], &s->ink[s->front], ox, oy, 0, &hud_dirty);
+                if (s->ar_gfx1) fpvos_ar_composite_spans(ui->ar, s->px, s->hud_px, &hud_dirty);
+                fpvos_ink_or(&dirty, &hud_dirty);
+                push = 1;
+            }
+        }
+        if (s->ar_gfx1) {
+            if (fpvos_ar_render_tick(ui->ar, s->px, s->hud_px, &dirty, now)) push = 1;
+        }
+        if (full_clear) (void)fpvos_video_overlay_show(ui->cfg.video, s->hud_px);
+        else if (push) (void)fpvos_video_overlay_show_dirty(ui->cfg.video, s->ar_gfx1 ? s->px : s->hud_px, &dirty);
         pthread_mutex_unlock(&s->mu);
     }
     return NULL;
@@ -697,6 +711,7 @@ static void *ui_mover(void *ctx) {
 
 static void ui_screen_free(ui_screen *s) {
     free(s->px);
+    free(s->hud_px);
     for (int i = 0; i < 2; i++) free(s->fixed[i]), free(s->pan[i]);
 }
 
@@ -713,7 +728,7 @@ static void *ui_thread(void *arg) {
     /* what is shown, and all but the menu as last drawn: a key press only draws the menu over that */
     const size_t bytes = (size_t)FPVOS_UI_HUD_W * FPVOS_UI_HUD_H * 4u;
     ui_screen *const sc = &ui->sc;
-    uint32_t *const px = sc->px, *small = NULL;
+    uint32_t *const hud_px = sc->hud_px, *small = NULL;
     static ui_seen was, is, hud_is;
     static fpvos_ui_menu was_menu;
     static ar8030_osd_screen screen;
@@ -921,12 +936,14 @@ static void *ui_thread(void *arg) {
             drawn_boxed = boxed;
             pthread_mutex_lock(&sc->mu);
             sc->live = 0;
+            sc->ar_live = 0;
+            sc->ar_gfx1 = 0;
             fpvos_ink_full(&sc->composed.ink);
             fpvos_ink_full(&sc->composed.panels);
-            fpvos_ui_stats_page(ui->hud, px, theme, &view, &figures, fpvos_ui_stats_window_s(w_i));
+            fpvos_ui_stats_page(ui->hud, hud_px, theme, &view, &figures, fpvos_ui_stats_window_s(w_i));
             if (!boxed) /* no engine: a dark box, not a corner of the picture */
-                fpvos_ui_hud_box(px, 1310, 28, 1310 + FPVOS_SLOT_W, 28 + FPVOS_SLOT_H, 0x0f111au, 1.0f);
-            (void)fpvos_video_overlay_show(ui->cfg.video, px); /* the whole panel at any Picture Size, as the box's place */
+                fpvos_ui_hud_box(hud_px, 1310, 28, 1310 + FPVOS_SLOT_W, 28 + FPVOS_SLOT_H, 0x0f111au, 1.0f);
+            (void)fpvos_video_overlay_show(ui->cfg.video, hud_px); /* the whole panel at any Picture Size, as the box's place */
             pthread_mutex_unlock(&sc->mu);
             shown_small = 0;
             drawn_theme = theme, stats_up = 1;
@@ -1004,22 +1021,33 @@ static void *ui_thread(void *arg) {
                           !(sc->panels[sc->front].on[0] || sc->panels[sc->front].on[1]);
         sc->scale = scale;
         if (still) sc->ox = sc->oy = 0, memset(&sc->motion, 0, sizeof sc->motion);
-        fpvos_compose(&sc->composed, px, &sc->panels[sc->front], sc->fixed[sc->front], &sc->ink[sc->front], sc->ox, sc->oy, 1, &dirty);
+        fpvos_compose(&sc->composed, hud_px, &sc->panels[sc->front], sc->fixed[sc->front], &sc->ink[sc->front], sc->ox, sc->oy, 1, &dirty);
         sc->live = !still;
+        sc->ar_live = !dji && !shrunk && !is.veil;
         if (!dji && is.menu.stage != FPVOS_UI_MENU_CLOSED) {
             fpvos_ui_menu_world world = w;
             world.air = &is.air;
-            fpvos_ui_hud_menu(ui->hud, px, &is.menu, &world, theme);
-            fpvos_ink_scan(&sc->composed.ink, px);
+            fpvos_ui_hud_menu(ui->hud, hud_px, &is.menu, &world, theme);
+            fpvos_ink_scan(&sc->composed.ink, hud_px);
             fpvos_ink_or(&dirty, &sc->composed.ink);
         }
         int gave;
         if (shrunk) {
-            fpvos_picture_shrink(small, px, FPVOS_UI_HUD_W, FPVOS_UI_HUD_H, ui->picture_pct);
+            sc->ar_gfx1 = 0;
+            fpvos_picture_shrink(small, hud_px, FPVOS_UI_HUD_W, FPVOS_UI_HUD_H, ui->picture_pct);
             gave = fpvos_video_overlay_show(ui->cfg.video, small);
             shown_small = 1;
+        } else if (sc->ar_gfx1) {
+            if (!sc->ar_live || !fpvos_ar_enabled(ui->ar)) {
+                sc->ar_gfx1 = 0;
+                gave = fpvos_video_overlay_show(ui->cfg.video, hud_px);
+            } else {
+                fpvos_ar_composite_spans(ui->ar, sc->px, hud_px, &dirty);
+                gave = shown_small ? fpvos_video_overlay_show(ui->cfg.video, sc->px) : fpvos_video_overlay_show_dirty(ui->cfg.video, sc->px, &dirty);
+            }
+            shown_small = 0;
         } else {
-            gave = shown_small ? fpvos_video_overlay_show(ui->cfg.video, px) : fpvos_video_overlay_show_dirty(ui->cfg.video, px, &dirty);
+            gave = shown_small ? fpvos_video_overlay_show(ui->cfg.video, hud_px) : fpvos_video_overlay_show_dirty(ui->cfg.video, hud_px, &dirty);
             shown_small = 0;
         }
         pthread_mutex_unlock(&sc->mu);
@@ -1035,6 +1063,8 @@ static void *ui_thread(void *arg) {
     }
     pthread_mutex_lock(&sc->mu);
     sc->live = 0;
+    sc->ar_live = 0;
+    sc->ar_gfx1 = 0;
     pthread_mutex_unlock(&sc->mu);
     fpvos_video_claim_keys(ui->cfg.video, FPVOS_KEYS_NONE);
     ui_flag(ui, TG_FPVOS_REC_SOURCE_FILE, 0);
@@ -1098,9 +1128,10 @@ fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) {
     const size_t bytes = (size_t)FPVOS_UI_HUD_W * FPVOS_UI_HUD_H * 4u;
     pthread_mutex_init(&ui->sc.mu, NULL);
     ui->sc.px = calloc(1, bytes);
+    ui->sc.hud_px = calloc(1, bytes);
     for (int i = 0; i < 2; i++)
         ui->sc.fixed[i] = calloc(1, bytes), ui->sc.pan[i] = calloc(1, (size_t)FPVOS_PAN_STRIDE * FPVOS_UI_HUD_H * 4u);
-    const int roomy = ui->sc.px && ui->sc.fixed[0] && ui->sc.fixed[1] && ui->sc.pan[0] && ui->sc.pan[1];
+    const int roomy = ui->sc.px && ui->sc.hud_px && ui->sc.fixed[0] && ui->sc.fixed[1] && ui->sc.pan[0] && ui->sc.pan[1];
     if (!roomy || layer != 0 || pthread_create(&ui->thread, NULL, ui_thread, ui) != 0) {
         printf("join: ui: no screen layer: no fpvOS UI\n");
         fpvos_ui_hud_close(ui->hud);
