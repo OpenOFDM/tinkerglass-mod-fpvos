@@ -19,8 +19,7 @@ typedef struct sim_dsp_latency {
     uint32_t op_bins_us;       /* OP_BINS FFT (+10 us/LDPC pass when MB_SOFT=64) */
     uint32_t op_gather_us;     /* OP_GATHER / GATHER4 / GATHER4_P16 */
     uint32_t op_reply_us;      /* OP_REPLY 1 OFDM symbol */
-    uint32_t burst_sym_10m_us; /* Wide 10 MHz symbol */
-    uint32_t burst_sym_20m_us; /* Wide 20 MHz symbol */
+    uint32_t burst_sym_20m_us; /* Wide 10 or 20 MHz symbol */
     uint32_t burst_sym_40m_us; /* Wide 40 MHz symbol */
     uint32_t burst_hdr_us;     /* Wide header finish overhead (sym 2) */
     uint32_t burst_pair_us;    /* MCS 6/8 fixed overhead per pair */
@@ -48,7 +47,7 @@ int  sim_dsp_init(const sim_dsp_latency_t *lat);
 void sim_dsp_shutdown(void);
 
 void sim_dsp_set_air_id(uint8_t xor_id);     /* updates sym0 table matching s2_bridge_burst_sym0 */
-void sim_dsp_set_wide_m(int m);              /* optional override: 1, 2, 4, or 0 = auto from L1C/CP */
+void sim_dsp_set_wide_m(int m);              /* optional override: 1, 2, 4, or 0 = what op 7 said */
 void sim_dsp_load_maps(const uint32_t *maps, uint32_t words);
 void sim_dsp_set_verify_cb(sim_dsp_verify_cb cb, void *ctx);
 

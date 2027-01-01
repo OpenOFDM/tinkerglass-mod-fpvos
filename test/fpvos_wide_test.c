@@ -12,6 +12,7 @@
 
 #include "ar8030_burst.h"
 #include "fpvos_wide.h"
+#include "fpvos_burst_cells.h"
 
 enum { LEAD = 2048, LEN = LEAD + 27 * 2176 + 512 };
 int burst_test_make(const ar8030_burst_tables *t, int mcs, int which, double snr_db, double carrier, double loud, uint32_t seed,
@@ -88,7 +89,7 @@ static void test_track(uint32_t mhz, int mcs, double snr_db, double at, double t
     uint32_t turns[FPVOS_BURST_TURN_WORDS], head[FPVOS_BURST_HEAD_WORDS];
     fpvos_wide_track t;
     assert(fpvos_wide_shape_of(mhz, &t.s) == 0);
-    if (tab.m != (int)t.s.m) assert(ar8030_burst_tables_make(&tab, (int)t.s.m) == 0);
+    if (tab.link != (int)t.s.m) assert(ar8030_burst_tables_make(&tab, (int)t.s.m) == 0);
     const double carrier = -480062.5 / (1000.0 * t.s.per_ms) + 0.31 / t.s.fft; /* turns a sample */
     const double period = 16.0 * t.s.period_q8 / 256.0 / 122880.0 * t.s.per_ms + 1.3;
     double due = t.s.wrap - 2.5 * period; /* round the clock's end */
@@ -149,7 +150,7 @@ static int sways(uint32_t mhz, int mcs, double snr_db, double hz, double often, 
     const double pi = 3.14159265358979323846;
     fpvos_wide_track t;
     assert(fpvos_wide_shape_of(mhz, &t.s) == 0);
-    if (tab.m != (int)t.s.m) assert(ar8030_burst_tables_make(&tab, (int)t.s.m) == 0);
+    if (tab.link != (int)t.s.m) assert(ar8030_burst_tables_make(&tab, (int)t.s.m) == 0);
     const double rate = 1000.0 * t.s.per_ms, carrier = -480062.5 / rate;
     const uint32_t times = fpvos_burst_times(40000u);
     const ar8030_ci16 dc[2] = { { (int16_t)(-7 * (1 << times)), (int16_t)(3 * (1 << times)) }, { 0, 0 } };
@@ -185,9 +186,9 @@ static int sways(uint32_t mhz, int mcs, double snr_db, double hz, double often, 
             }
             if (swayed && k) fpvos_sway_heard(&sway, &t.s, (const uint32_t *)st.num, k, count);
             if (k || !follows) continue;
-            for (uint32_t i = 0u; i < 3u; i++) memcpy(said + i * 432u * t.s.m, st.said[i], 432u * t.s.m * 4u);
+            for (uint32_t i = 0u; i < 3u; i++) memcpy(said + i * t.s.row, st.said[i], t.s.row * 4u);
             sway.points = 0u;
-            swayed = fpvos_sway_head(&sway, &t.s, said);
+            swayed = fpvos_sway_head(&sway, &t.s, said + t.s.on);
             assert(swayed);
             const int32_t step = fpvos_sway_due(&sway, 0u, 3u);
             const double is = hz * sin(2.0 * pi * often * (from + 1.5 * t.s.symbol / rate));
@@ -256,10 +257,10 @@ static void test_says(void) {
     assert(fpvos_wide_half_sway(row + 1728, 4u) && fpvos_wide_half_sway(row + 1728, 1u));
 }
 
-/* What the bridge puts into the DSP's job, and where the channel follows the pilots: at 20 and 40 MHz */
+/* What the bridge puts into the DSP's job, and where the channel follows the pilots: on all but 5 MHz */
 static void test_follows(void) {
     assert(fpvos_burst_windows(15u, 4u) == (15u | 4u << 8));
-    assert(fpvos_burst_follows(20u) && fpvos_burst_follows(40u) && !fpvos_burst_follows(10u) && !fpvos_burst_follows(5u));
+    assert(fpvos_burst_follows(20u) && fpvos_burst_follows(40u) && fpvos_burst_follows(10u) && !fpvos_burst_follows(5u));
 }
 
 /* A burst at 40 MHz with four antennas, as the bridge does it: jobs of two pairs, 12 us a pair and 17.6 a pass, `want` passes a pair (12 or more:
@@ -301,7 +302,30 @@ static void test_share(void) {
     assert(fpvos_wide_passes(-500, 16u, 192u, 12, 20) == 0u && fpvos_wide_passes(100000, 16u, 192u, 12, 20) == 192u);
 }
 
+/* The code words' tables have a place each, 10 MHz's and the others', none over another, and the bridge lets the host write all of them but MCS 10's
+ * and 8's for 20 and 40 MHz, which have a window of their own */
+static void test_cells(void) {
+    struct { uint32_t at, to; } is[256];
+    uint32_t n = 0u;
+    for (uint32_t link = 2u; link <= 4u; link += 2u) for (uint32_t r = 1u; r <= FPVOS_BURST_RATES; r++) {
+        const uint32_t pairs = fpvos_burst_pairs(r, link), all = fpvos_burst_cells_n(r, link);
+        assert(all % pairs == 0u);
+        for (uint32_t p = 0u; p < pairs; p++) {
+            const uint32_t at = fpvos_burst_cells_at(r, p, link), len = all / pairs * FPVOS_BURST_TABLE;
+            assert(at % 64u == 0u && at == fpvos_burst_cells_at(r, 0u, link) + p * len);
+            assert(fpvos_burst_cells_in(at, len) || (link == 4u && fpvos_burst_high(r)));
+            for (uint32_t i = 0u; i < n; i++) assert(at >= is[i].to || at + len <= is[i].at);
+            is[n].at = at, is[n++].to = at + len;
+        }
+    }
+    assert(!fpvos_burst_cells_in(0u, 4u) && !fpvos_burst_cells_in((uint32_t)TG_S2DSP_CP_MRC_SHM_BASE, 4u) &&
+           !fpvos_burst_cells_in((uint32_t)TG_S2DSP_CP_MRC_STASH_BASE - 4u, 8u) && !fpvos_burst_cells_in((uint32_t)TG_S2DSP_DSP_BURST_BASE - 4u, 8u));
+    /* An end beyond 4 GiB is not before theirs, and nothing is longer than they are */
+    assert(!fpvos_burst_cells_in(0xfffff000u, 0x1000u) && !fpvos_burst_cells_in(0xfffffffcu, 8u) && !fpvos_burst_cells_in(fpvos_burst_cells10(1u), 0u - 4u));
+}
+
 int main(void) {
+    test_cells();
     test_share();
     test_only5(10u);
     test_only5(20u);
@@ -315,18 +339,18 @@ int main(void) {
     for (int i = 0; i < 4; i++) test_time(mhz[i]);
     for (int i = 1; i < 4; i++) test_aligned(mhz[i]);
     test_track(5u, 6, 14.0, 20.0, 0.02, 2);
-    test_track(10u, 8, 20.0, -25.0, -0.02, 2);
+    test_track(10u, 8, 20.0, -50.0, -0.02, 2);
     test_track(20u, 6, 16.0, 45.0, 0.03, 2);
     test_track(40u, 8, 20.0, -60.0, -0.03, 2);
     test_track(5u, 6, 14.0, -512.0 + 9.0, 0.02, 3); /* half a symbol early */
-    test_track(10u, 8, 20.0, -512.0 - 12.0, -0.02, 3);
+    test_track(10u, 8, 20.0, -1024.0 - 12.0, -0.02, 3);
     test_track(20u, 8, 20.0, -1024.0 + 15.0, 0.03, 3);
     test_track(40u, 8, 20.0, -1024.0 - 20.0, -0.03, 3);
     /* Whole turns of the pilots off, 0.157 tones each. With two of them and half a symbol early nothing could be read, and it stayed so
      * (flight of 2026-12-25) */
     for (int side = -1; side <= 1; side += 2) {
         test_track(5u, 6, 14.0, 9.0, side * 0.157, 2);
-        test_track(10u, 8, 20.0, -512.0, side * 0.314, 3);
+        test_track(10u, 8, 20.0, -1024.0, side * 0.314, 3);
         test_track(20u, 3, 16.0, 0.0, side * 0.12, 2);
         test_track(20u, 8, 20.0, 0.0, side * 0.314, 3);
         test_track(20u, 3, 16.0, -1024.0, side * 0.314, 3);

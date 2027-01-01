@@ -53,7 +53,7 @@ static inline void fpvos_fall_look(fpvos_fall_half *e, const uint32_t *slot, con
     e->step = (int32_t)slot[8];
     if (fpvos_wide_shape_of(e->mhz, &t.s)) return;
     const int32_t all = (int32_t)num[FPVOS_BURST_ALL];
-    const double fit = all > 0 ? 100.0 * (int32_t)num[FPVOS_BURST_ALONG] / all : 0.0, due = 16.0 * t.s.m * (int32_t)num[FPVOS_BURST_DUE];
+    const double fit = all > 0 ? 100.0 * (int32_t)num[FPVOS_BURST_ALONG] / all : 0.0, due = 16.0 * (t.s.row / FPVOS_BURST_TONES) * (int32_t)num[FPVOS_BURST_DUE];
     e->fit = (uint8_t)(fit < 0.0 ? 0.0 : fit > 255.0 ? 255.0 : fit);
     t.at = slot[4];
     e->late = fpvos_wide_late(&t, num);

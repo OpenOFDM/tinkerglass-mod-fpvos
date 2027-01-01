@@ -364,13 +364,16 @@ A_TMP = 14                # scratch / mid_ptr in Phase B
 A_MID_STEP = 15           # constant 6 * 64 = 384
 
 
+CAP_AT = 0xFD80         # `cap` and `sums` of both programs: free in either's memory, so that they can share emit_check() and emit_pass()
+
+
 class Place:
     """Where the decoder's memory is. All in 64-byte vectors except the tables.
     `vals_a` and `vals_q` are 4x64B-bank-phased at `(b_s + 1) & 3` and `(b_s + 2) & 3` against `said`
     so simultaneous LS0(vals) || LS1(said) never hits the same 64B DMEM bank.
     With `said`, `low` and `mid` given, arrays are spread across the 128 KiB DMEM blocks (s2-docs ch. 11):
     `llr`, `cap` and `sums` below 0x20000; `said`, `vals_a` and `vals_q` above it; `mid` at the fourth block's end."""
-    def __init__(self, llr: int, work: int, said: int | None = None, low: int | None = None, mid: int | None = None) -> None:
+    def __init__(self, llr: int, work: int, said: int | None = None, low: int = CAP_AT, mid: int | None = None) -> None:
         self.llr = llr                          # 24 columns, each twice
         align_bank = lambda addr, want: addr + (((want - ((addr >> 6) & 3)) & 3) * 64)
         if said is not None:
@@ -395,17 +398,18 @@ class Place:
         self.vals_q = align_bank(self.vals_a + 15 * VECS * 64, (b_s + 2) & 3)     # 15 edges * 6 vecs (q)
         self.vals_end = self.vals_q + 15 * VECS * 64
         self.mid = (self.vals_end + 63) & ~63                                      # 3 vp * 6 vecs = 1,152 B
-        self.cap = self.mid + 3 * 6 * 64                                           # 1 vec of CAP (4000)
+        self.cap = low                                                             # 1 vec of CAP (4000)
         self.sums = self.cap + 64                                                  # 1 vec for emit_check
-        self.first = self.cap                                                      # compatibility alias
-        self.end = self.sums + 64
+        self.first = self.end = self.mid + 3 * 6 * 64
 
     def consts(self) -> dict[int, int]:
         return {}
 
 
-def emit_check(a: ca.CevaAsm, label: str, base: list[list[int]], p: Place) -> None:
-    """a0 = how many checks fail: the low half's word, the high half's << 16.
+def emit_check(a: ca.CevaAsm, label: str, base: list[list[int]], p: Place, body: bool | None = None) -> None:
+    """In two parts: `label` sets where the columns are, `label`_at is the rest, which goes by that. `body`: only this (True) or only the
+    first, which goes on to the other program's (False).
+    a0 = how many checks fail: the low half's word, the high half's << 16.
     Processes edge pairs at 4.5 pkts/edge using LS0->vo2/vo3 + VM.vxor->vi0 || LS1->vi1 + VB.vxor,
     continuous (r0, r1) <-> (r2, r3) pointer ping-pong across rows, SC.mov #imm12 intra-row jumps,
     and overlapped M0/M1 + SC row-start address generation from base accumulators a0..a7."""
@@ -470,17 +474,23 @@ def emit_check(a: ca.CevaAsm, label: str, base: list[list[int]], p: Place) -> No
             init_loads.append((5, odd_e))
         row_configs.append((e0, pairs, odd_e, stream_ptrs, init_loads))
 
-    a.label(label)
-    a.vmovi(-15, 2)
-    a.mov32_r(64, "s0")
-    a.mov32_d(p.llr, 0)
-    a.mov32_d(COL, 8)
-    a.mov32_d(2 * COL, 9)
-    a.mov32_d(256, 10)
-    a.mov32_d(3 * COL, 11)
     r0_inits = row_configs[0][4]
-    for r_id, addr in r0_inits:
-        a.mov32_r(addr, r_id)
+    if not body:
+        a.label(label)
+        a.vmovi(-15, 2)
+        a.mov32_r(64, "s0")
+        a.mov32_d(p.llr, 0)
+        a.mov32_d(COL, 8)
+        a.mov32_d(2 * COL, 9)
+        a.mov32_d(256, 10)
+        a.mov32_d(3 * COL, 11)
+        for r_id, addr in r0_inits:
+            a.mov32_r(addr, r_id)
+    if body is False:
+        a.br(f"{label}_at")
+        a.nop(4)
+        return
+    a.label(f"{label}_at")
 
     pkts: list[dict] = []
 
@@ -1488,14 +1498,7 @@ def _emit_out_odd_loop(a: ca.CevaAsm, tag: str, lead, body, drain) -> None:
     a.nop(2)
 
 
-def emit_pass(a: ca.CevaAsm, label: str, p: Place) -> None:
-    """Loop-interchanged 2-vector-pair LDPC pass exposing BOTH `f"{label}_first"` (Pass 1, skips said reads
-    and zeroing) and `label` (Pass 2+). ABI: r6 = decoder table, a12 = row count, vc1 = -LESS of its code.
-    Keeps least/next/sign in vector registers across edges, cutting DMEM vector traffic ~2x vs edge-major."""
-    in1_lead, in1_body, in1_drain = _make_in_pass1_loop()
-    in2_lead, in2_body, in2_drain = _make_in_pass2_loop()
-    out_lead, out_body, out_drain = _make_out_loop()
-
+def _emit_pass_entries(a: ca.CevaAsm, label: str, p: Place) -> None:
     # Pass 1 entry (pr1 = True; does not read `p.said`)
     a.label(f"{label}_first")
     a.mov32_d(1, A_W0)
@@ -1535,6 +1538,23 @@ def emit_pass(a: ca.CevaAsm, label: str, p: Place) -> None:
     a.emit(ca.enc_mov_a_to_sc(A_VALSQ, "r5"))
     a.emit(ca.enc_mov_r_r(9, 1))
     a.nop(1)
+
+
+def emit_pass(a: ca.CevaAsm, label: str, p: Place, body: bool | None = None) -> None:
+    """In two parts, as emit_check(): `label`_row is the second.
+    Loop-interchanged 2-vector-pair LDPC pass exposing BOTH `f"{label}_first"` (Pass 1, skips said reads
+    and zeroing) and `label` (Pass 2+). ABI: r6 = decoder table, a12 = row count, vc1 = -LESS of its code.
+    Keeps least/next/sign in vector registers across edges, cutting DMEM vector traffic ~2x vs edge-major."""
+    in1_lead, in1_body, in1_drain = _make_in_pass1_loop()
+    in2_lead, in2_body, in2_drain = _make_in_pass2_loop()
+    out_lead, out_body, out_drain = _make_out_loop()
+
+    if not body:
+        _emit_pass_entries(a, label, p)
+    if body is False:
+        a.br(f"{label}_row")
+        a.nop(4)
+        return
 
     a.label(f"{label}_row")
     a.pkt(ca.enc_sub_imm(A_W0, 3, A_LOOP_N), ca.enc_mov_r_r(8, 6))
