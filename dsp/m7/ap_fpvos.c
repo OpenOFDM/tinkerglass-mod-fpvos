@@ -30,6 +30,7 @@
 #include "../../include/fpvos_early.h"
 #include "../../include/fpvos_cp_mrc.h"
 #include "../../include/fpvos_ease.h"
+#include "../../include/fpvos_harq.h"
 #include "../../include/fpvos_l1c_lite.h"
 #include "../../include/fpvos_peek.h"
 #include "../../include/fpvos_reply_loop.h"
@@ -42,6 +43,24 @@
 
 #ifndef REG32
 #define REG32(addr) (*(volatile uint32_t *)(uintptr_t)(addr))
+#endif
+#if defined(__clang__)
+#define AP_COLD __attribute__((noinline, minsize))
+#elif defined(__GNUC__)
+#define AP_COLD __attribute__((noinline))
+#else
+#define AP_COLD
+#endif
+
+#ifndef FPVOS_HARQ_ENABLE
+#define FPVOS_HARQ_ENABLE 1
+#endif
+
+#ifndef TG_S2DSP_DSP_HARQ_BASE
+#define TG_S2DSP_DSP_HARQ_BASE       0x7300c000u
+#define TG_S2DSP_DSP_HARQ_SLOTS      3u
+#define TG_S2DSP_DSP_HARQ_SLOT_BYTES 155648u
+#define TG_S2DSP_DSP_HARQ_TLM_BASE   0x733f8700u
 #endif
 
 #define AP_CYC_PER_MS       416000u /* Standalone Sparrow2 AP Cortex-M7 clock (~416 MHz) */
@@ -197,7 +216,7 @@ static uint32_t ap_now_ms(void);
  * Each sensor's sequence counter advances ONLY after its hardware EOC bits in +0x50 assert
  * (bits [19:16] for TSEN0..3; bit 24 for external scan ch 0..11), then W1C-clears +0x54 so
  * a stopped ADC or stopped TSEN sequencer cannot keep bumping sequence counters. */
-static void ap_thermal_publish(void) {
+static AP_COLD void ap_thermal_publish(void) {
     volatile struct fpvos_l1c_temp *tp = L1C_TEMP;
     uint32_t st = REG32(SARADC_BASE + 0x50u);
     tp->saradc_stat = st;
@@ -241,7 +260,7 @@ static void ap_thermal_publish(void) {
 
 /* Initialize Sparrow2 SARADC before USB bring-up and publish live readings into the L1C DTCM
  * thermal mailbox (0x712001c0). Runs strictly before s2_dwc3_init. */
-static void ap_thermal_init(void) {
+static AP_COLD void ap_thermal_init(void) {
     g_thermal_ok = 0u;
     g_thermal_pa0_seq = g_thermal_pa1_seq = g_thermal_die_seq = 0u;
     /* Clear L1C thermal mailbox first so any SARADC init fault fails closed in L1C. */
@@ -454,7 +473,7 @@ static int usb_send_axi(uint32_t axi_addr, uint32_t len, uint32_t timeout_ms) {
     return usb_tx_wait(timeout_ms);
 }
 
-static int usb_send_buf(const void *src, uint32_t len) {
+static AP_COLD int usb_send_buf(const void *src, uint32_t len) {
     const uint8_t *p = (const uint8_t *)src;
     uint32_t sent = 0u;
     while (sent < len) {
@@ -471,7 +490,7 @@ static int usb_send_buf(const void *src, uint32_t len) {
     return 0;
 }
 
-static void send_rsp(uint32_t cmd, uint32_t status, const void *payload, uint32_t len) {
+static AP_COLD void send_rsp(uint32_t cmd, uint32_t status, const void *payload, uint32_t len) {
     struct fpvs_rsp hdr = { FPVS_MAGIC, cmd, status, len };
     if (usb_send_buf(&hdr, (uint32_t)sizeof(hdr)) != 0) return;
     if (len > 0u && payload) {
@@ -489,7 +508,7 @@ static void send_rsp(uint32_t cmd, uint32_t status, const void *payload, uint32_
 }
 
 /* Receive exact `len` bytes over EP1 OUT into `dst` (works for DTCM or SHARERAM). */
-static int usb_recv_all(uint8_t *dst, uint32_t len) {
+static AP_COLD int usb_recv_all(uint8_t *dst, uint32_t len) {
     uint32_t got = 0u;
     while (got < len) {
         uint32_t chunk = len - got;
@@ -654,7 +673,7 @@ static int sched_set_ready(uint32_t k, uint32_t seq) {
     return 0;
 }
 
-static uint32_t sched_config(const uint32_t *p, uint32_t nwords) {
+static AP_COLD uint32_t sched_config(const uint32_t *p, uint32_t nwords) {
     struct fpvos_sched *sc = SCHED;
     if (nwords < 10u) return 0xe0000020u;
     uint32_t flags = p[0], period = p[1], lat = p[2], burst = p[3], scnt = p[4], dcnt = p[5];
@@ -1096,7 +1115,7 @@ static void dsp_wr(uint32_t addr, uint32_t val, uint32_t wait) {
     }
 }
 
-static void dsp_clk_init(void) {
+static AP_COLD void dsp_clk_init(void) {
     dsp_wr(PMU_UNLOCK_REG, PMU_UNLOCK_MAGIC, 0u);
     uint32_t pll = REG32(PMU_DSP_PLL_CTRL), want = pll | (1u << 24);
     if ((want & 0xfffu) < DSP_PLL_MULT_819) want = (want & ~0xfffu) | DSP_PLL_MULT_819;
@@ -1115,7 +1134,7 @@ static void dsp_clk_init(void) {
     dsp_wr(PMU_UNLOCK_REG, 0u, 0u);           /* relock PMU */
 }
 
-static void dsp_boot(void) {
+static AP_COLD void dsp_boot(void) {
     const uint32_t ctl = (uint32_t)TG_S2DSP_DSP_CTL_BASE;
     const uint32_t crg = (uint32_t)TG_S2DSP_DSP_CRG_BASE;
     const uint32_t mb  = (uint32_t)TG_S2DSP_DSP_DMEM_AXI + DSP_MB;
@@ -1152,7 +1171,7 @@ static void dsp_boot(void) {
 
 /* The image has two programs: the 5 MHz one, with which it starts, and the one for wide links (fpvos_burst.h). Each goes on to the
  * other as a job, without a reset. The DSP has to be done with the one before. The radio's timer stands still while its rate is changed: by cycles. */
-static void dsp_other(uint32_t magic) {
+static AP_COLD void dsp_other(uint32_t magic) {
     if (g_dsp_state != DSP_RUNS || DSP_DMEM(DSP_MB) == magic) return;
     DSP_DMEM(DSP_MB) = 0u;
     cm7_dsb();
@@ -1171,7 +1190,7 @@ static void dsp_other(uint32_t magic) {
     if (DSP_DMEM(DSP_MB) != magic) g_dsp_state = DSP_FAILED;
 }
 
-static void dsp_swap(const volatile uint32_t *l1c) {
+static AP_COLD void dsp_swap(const volatile uint32_t *l1c) {
     g_dsp_c44b = l1c[6];
     REG32(L1C_CTRL_BASE + 0x88u) = FIQ_MAGIC;
     cm7_dsb();
@@ -2317,7 +2336,102 @@ static struct {
     uint32_t cp_pil_have, cp_pil_prev_d;
     uint32_t cp_pil_slot, cp_pil_wr_slot, cp_pil_pend, cp_pil_pend_sym, cp_pil_pend_slot;
     int32_t  cp_pil_prev[2], sfo_q32;
+    uint32_t harq_blk0, harq_fails_mask, harq_pass_mask;
+    uint8_t  harq_started, harq_seq_checked, harq_has_seq, harq_seq, harq_skipped_any, pair_now;
 } g_b;
+
+static struct fpvos_harq_state g_harq;
+
+static void harq_clear_dsp(void) {
+    BURST_DSP(FPVOS_BURST_AT_HARQ_LOAD)  = 0u;
+    BURST_DSP(FPVOS_BURST_AT_HARQ_SAVE)  = 0u;
+    BURST_DSP(FPVOS_BURST_AT_HARQ_MASK)  = 0u;
+    BURST_DSP(FPVOS_BURST_AT_HARQ_SHIFT) = 0u;
+}
+
+static AP_COLD void harq_tlm_publish(void) {
+    volatile uint32_t *dst = S2_PHYS_PTR(volatile uint32_t, TG_S2DSP_DSP_HARQ_TLM_BASE);
+    const uint32_t *src = (const uint32_t *)(const void *)&g_harq.tlm;
+    for (uint32_t i = 0u; i < (uint32_t)(sizeof(struct fpvos_harq_tlm) / 4u); i++) dst[i] = src[i];
+    cm7_dsb();
+}
+
+#if FPVOS_HARQ_ENABLE
+static AP_COLD void harq_copy_u32(uint32_t dst_addr, uint32_t src_addr, uint32_t nbytes) {
+    volatile uint32_t *d = S2_PHYS_PTR(volatile uint32_t, dst_addr);
+    const volatile uint32_t *s = S2_PHYS_PTR(const volatile uint32_t, src_addr);
+    for (uint32_t i = 0u; i < (nbytes >> 2); i++) d[i] = s[i];
+}
+
+static AP_COLD void harq_copy_head_out(uint32_t to) {
+    harq_copy_u32(to, (uint32_t)TG_S2DSP_DSP_DMEM_AXI + FPVOS_BURST_AT_NUM, FPVOS_BURST_BITS);
+}
+
+static AP_COLD void harq_init_head_dsp(uint32_t rate, uint32_t pairs) {
+    for (uint32_t i = 0u; i < FPVOS_BURST_HEAD_WORDS; i++)
+        BURST_DSP(FPVOS_BURST_AT_HEAD + 4u * i) = 0u;
+    BURST_DSP(FPVOS_BURST_AT_HEAD + 4u * FPVOS_BURST_H_RATE)  = rate;
+    BURST_DSP(FPVOS_BURST_AT_HEAD + 4u * FPVOS_BURST_H_HALF)  = g_b.half;
+    BURST_DSP(FPVOS_BURST_AT_HEAD + 4u * FPVOS_BURST_H_PAIRS) = pairs;
+}
+
+static AP_COLD void harq_skip_pairs(uint32_t rate, uint32_t pairs, uint32_t vecs, uint32_t to) {
+    const uint32_t skip = g_harq.cur.skip_mask;
+    if (!skip || pairs > FPVOS_HARQ_MAX_PAIRS || g_harq.cur.slot_idx >= FPVOS_HARQ_SLOTS) return;
+    const uint32_t bits_base = fpvos_harq_slot_bits(&g_harq, g_harq.cur.slot_idx);
+    const uint32_t pb = 64u * vecs;
+    while (g_b.pair < pairs && (skip & (1u << g_b.pair))) {
+        uint32_t p = g_b.pair;
+        if (p == 0u) harq_init_head_dsp(rate, pairs);
+        harq_copy_u32(to + FPVOS_BURST_BITS + pb * p, bits_base + pb * p, pb);
+        BURST_DSP(FPVOS_BURST_AT_HEAD + 4u * (FPVOS_BURST_H_FAILS + p)) = 0u;
+        g_b.harq_pass_mask |= (1u << p);
+        g_b.harq_fails_mask &= ~(1u << p);
+        g_b.harq_skipped_any = 1u;
+        g_harq.tlm.hard_skip++;
+        g_b.pair++;
+    }
+}
+#endif
+
+static AP_COLD void harq_abort_half(void) {
+    harq_clear_dsp();
+    fpvos_harq_plan_clear(&g_harq.cur);
+    g_b.harq_started = g_b.harq_seq_checked = g_b.harq_has_seq = g_b.harq_skipped_any = 0u;
+    g_b.harq_fails_mask = g_b.harq_pass_mask = 0u;
+}
+
+static AP_COLD void harq_reset_all(void) {
+    harq_clear_dsp();
+    fpvos_harq_reset(&g_harq, (uint32_t)TG_S2DSP_DSP_HARQ_BASE);
+    g_b.harq_started = g_b.harq_seq_checked = g_b.harq_has_seq = g_b.harq_skipped_any = 0u;
+    g_b.harq_fails_mask = g_b.harq_pass_mask = 0u;
+    harq_tlm_publish();
+}
+
+#if FPVOS_HARQ_ENABLE
+static AP_COLD void harq_finish_cur_half(uint32_t rate, uint32_t pairs, uint32_t wrong, int has_seq, uint8_t seq) {
+    const uint32_t vecs = FPVOS_BURST_VECS(rate);
+    const uint32_t cur_blk = g_b.harq_blk0 + g_b.half;
+    const uint32_t to = BURST_OUT(g_b.made) + 64u;
+    if (wrong && pairs && pairs <= FPVOS_HARQ_MAX_PAIRS) {
+        const uint32_t save_bits = fpvos_harq_save_bits_addr(&g_harq);
+        const uint32_t pb = 64u * vecs;
+        for (uint32_t p = 0u; p < pairs; p++) {
+            if (g_b.harq_pass_mask & (1u << p)) {
+                harq_copy_u32(save_bits + pb * p, to + FPVOS_BURST_BITS + pb * p, pb);
+            }
+        }
+    }
+    (void)fpvos_harq_finish_half(&g_harq, cur_blk, (uint8_t)rate, (uint8_t)g_b.t.s.m,
+                                 pairs, g_b.harq_fails_mask, g_b.harq_pass_mask,
+                                 g_b.snr, has_seq, seq);
+    harq_clear_dsp();
+    harq_tlm_publish();
+    g_b.harq_started = g_b.harq_seq_checked = g_b.harq_has_seq = g_b.harq_skipped_any = 0u;
+    g_b.harq_fails_mask = g_b.harq_pass_mask = 0u;
+}
+#endif
 
 #define CP_CTRL S2_PHYS_PTR(volatile struct fpvos_cp_ctrl, TG_S2DSP_CP_CTRL_GLOBAL)
 #define CP_MRC_TIMEOUT_BB 245760u /* 2.0 ms @ 122.88 MHz safety timeout for CP ack */
@@ -2610,7 +2724,7 @@ static void burst_ahead_done(void) {
 }
 
 /* Where the ring is against the radio's clock. The DMA writes in pieces: the least late look counts. */
-static int burst_clock(uint32_t base) {
+static AP_COLD int burst_clock(uint32_t base) {
     uint32_t first = 0u;
     int32_t least = 0, most = 0;
     for (const uint32_t t0 = bb_now(); bb_since(t0) < BURST_FILLS_BB;) {
@@ -2645,6 +2759,7 @@ static int burst_clock(uint32_t base) {
 }
 
 static void burst_find(void) {
+    harq_reset_all();
     g_b.state = BURST_FIND;
     g_b.high_p = g_b.quiet_p = 0u;
     g_b.low = g_b.x = burst_add(burst_now(), -(int32_t)(g_b.lag + FPVOS_WIDE_TAKEN)) & ~7u;
@@ -2720,7 +2835,8 @@ static int burst_send(void) {
 }
 
 /* Back to 5 MHz: the first program, its table, and the search, which starts the replies again */
-static void burst_off(uint32_t base, uint32_t ant) {
+static AP_COLD void burst_off(uint32_t base, uint32_t ant) {
+    harq_reset_all();
     const uint32_t from = g_burst_mhz, sure = burst_sure() && (g_burst_go & FPVOS_BURST_ORDER_LEAVE);
     uint32_t frac = 0u, tx = sure ? burst_reply_first(&frac) : 0u;
     const int32_t narrow = sure ? fpvos_wide_narrow(&g_b.t.s, g_b.t.step) : g_track.step;
@@ -2816,7 +2932,7 @@ static uint32_t burst_captures(void) {
 /* Enable per-subcarrier 4-ant CP MRC/IRC across 10, 20, and 40 MHz.
  * At 40 MHz with the short ring (1.0 ms, burst_keeps()) all 24 data symbols Z[3..26] are combined and
  * stashed to cp_mrc_stash_base (0x731C0000) before Half 0 / Half 1 data_eq + LDPC. */
-static void burst_cp_mrc_set(uint32_t mhz) {
+static AP_COLD void burst_cp_mrc_set(uint32_t mhz) {
     if (g_b.cp_pil_busy) {
         (void)cp_wait_ack(g_b.cp_seq, CP_MRC_TIMEOUT_BB);
         g_b.cp_pil_busy = 0u;
@@ -2848,7 +2964,7 @@ static void burst_cp_mrc_set(uint32_t mhz) {
     cm7_dsb();
 }
 
-static void burst_on(uint32_t base, uint32_t ant) {
+static AP_COLD void burst_on(uint32_t base, uint32_t ant) {
     const uint32_t mhz = g_burst_go & 0xffu, seen = g_carry == CARRY_SEEN;
     g_carry = CARRY_NOT;
     if (fpvos_wide_shape_of(mhz, &g_b.t.s) != 0) {
@@ -2874,6 +2990,9 @@ static void burst_on(uint32_t base, uint32_t ant) {
     g_comb_on = g_b.ants == 4u ? 2u : 1u;
     fpvos_comb_init_n(&g_comb, g_b.ants, ant);
     BURST_DSP(FPVOS_BURST_AT_QUAD) = g_b.ants == 4u;
+    fpvos_harq_init(&g_harq, (uint32_t)TG_S2DSP_DSP_HARQ_BASE);
+    harq_clear_dsp();
+    harq_tlm_publish();
     burst_cp_mrc_set(mhz);
     burst_lanes();
     fpvos_bend_width(&g_b.bend, &g_b.t.s);
@@ -2907,7 +3026,7 @@ static uint32_t burst_leaves(void) {
 }
 
 /* From 20 to 40 MHz or back: the same program, samples at another rate */
-static void burst_change(uint32_t base, uint32_t ant) {
+static AP_COLD void burst_change(uint32_t base, uint32_t ant) {
     const uint32_t to = burst_leaves(), from = g_burst_mhz, sure = burst_sure();
     uint32_t frac = 0u, tx = sure ? burst_reply_first(&frac) : 0u;
     const int32_t narrow = fpvos_wide_narrow(&g_b.t.s, g_b.t.step);
@@ -2936,6 +3055,7 @@ static void burst_change(uint32_t base, uint32_t ant) {
     }
     burst_cp_mrc_set(to);
     burst_lanes();
+    harq_reset_all();
     fpvos_bend_width(&g_b.bend, &g_b.t.s);
     g_b.good = g_b.t.step = fpvos_wide_step(&g_b.t.s, narrow);
     g_b.tries = 0u;
@@ -2980,7 +3100,13 @@ static void burst_again(void) {
      * spoilt when it had long gone, and of 81 half bursts none came again */
     const int32_t sooner = ((int32_t)BURST_SHIFT(20u) - (int32_t)BURST_SHIFT(g_burst_mhz)) * 100 / 12288;
     for (uint32_t i = 0u; i < 2u; i++)
-        if (g_b.again.bad[i]) due |= (uint32_t)fpvos_again_due(&g_b.again, i, sooner - burst_us_to(g_b.again.at[i]), sc->slot[k].state == FPVOS_SLOT_PLAYING);
+        if (g_b.again.bad[i] &&
+            fpvos_again_due(&g_b.again, i, sooner - burst_us_to(g_b.again.at[i]), sc->slot[k].state == FPVOS_SLOT_PLAYING)) {
+            due = 1u;
+#if FPVOS_HARQ_ENABLE
+            (void)fpvos_harq_note_spoil(&g_harq, g_b.again.last);
+#endif
+        }
     if (!due) return;
     fpvos_loop_spoilt(&g_loop);
     g_early.spoilt++;
@@ -3006,7 +3132,10 @@ static void burst_next(int looked) {
     if (g_b.aside_by) t->at = fpvos_wide_add(&t->s, t->at, -g_b.aside_by); /* found nowhere: the next one is due at the place again */
     g_b.aside_by = 0;
     g_b.aside = 0u;
-    if (looked <= 0) fpvos_loop_spoilt(&g_loop);
+    if (looked <= 0) {
+        harq_abort_half();
+        fpvos_loop_spoilt(&g_loop);
+    }
     for (uint32_t i = (g_b.k >= 15u && g_b.keep != 1u) || g_b.told0; looked <= 0 && i < 2u; i++) { /* from symbol 15 on the first has been read */
         (void)fpvos_loop_block(&g_loop, 0, 0u, 0);
         burst_unread(i);
@@ -3174,7 +3303,9 @@ static void burst_begin(void) {
     g_comb_tlm2 = g_b.ants < 4u ? 0u : (uint32_t)fpvos_comb_size_n((const int32_t (*)[2])&g_comb.w[2], 1u) | (uint32_t)fpvos_comb_size_n((const int32_t (*)[2])&g_comb.w[3], 1u) << 16;
     burst_set_lanes();
     g_b.cp_pil_have = 0u;
-    g_b.k = g_b.unread = g_b.asked = g_b.swayed = g_b.again_head = g_b.keep = g_b.hop_due = g_b.half_due = g_b.raw = g_b.early = g_b.capped = g_b.told0 = g_b.pair = 0u;
+    g_b.harq_blk0 = fpvos_harq_begin_burst(&g_harq, g_b.t.at);
+    harq_abort_half();
+    g_b.k = g_b.unread = g_b.asked = g_b.swayed = g_b.again_head = g_b.keep = g_b.hop_due = g_b.half_due = g_b.raw = g_b.early = g_b.capped = g_b.told0 = g_b.pair = g_b.pair_now = 0u;
     /* (bench: the burst whose first half FPVOS_RXGAIN_HURT0 picks. If it is transformed ahead it is damaged before anything looks at it) */
     g_b.hurt = (g_bench & FPVOS_RXGAIN_HURT0) && (g_hurt.bursts + 1u) % FPVOS_RXGAIN_HURT_EVERY == 0u;
     g_b.state = BURST_SYMBOLS;
@@ -3265,13 +3396,39 @@ static void burst_ask(void) {
  * is not: it comes again when the second half's samples are kept. But what is left wrong in it tells already whether more passes will do (fpvos_early.h). */
 static uint32_t burst_judge(uint32_t pairs) {
     const uint32_t rate = BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_RATE);
+    const uint32_t vecs = FPVOS_BURST_VECS(rate);
     uint32_t left = g_b.budget, done = 0u;
-    for (uint32_t p = g_b.pair; p < g_b.pair + 2u && p < pairs; p++, done++) {
+    const uint32_t lim = g_b.pair + (g_b.pair_now ? g_b.pair_now : 2u);
+    for (uint32_t p = g_b.pair; p < lim && p < pairs; p++, done++) {
         const uint32_t word = BURST_DSP(FPVOS_BURST_AT_HEAD + 4u * (FPVOS_BURST_H_FAILS + p));
         const uint32_t is = fpvos_early_pair(word, g_b.capped ? left : FPVOS_BURST_MOST, FPVOS_BURST_MOST);
         left -= fpvos_burst_took(word) < left ? fpvos_burst_took(word) : left;
-        if (is == FPVOS_EARLY_FINE) continue;
         const uint32_t cut = is == FPVOS_EARLY_CUT && g_b.capped;
+#if FPVOS_HARQ_ENABLE
+        if (!cut) {
+            if (is == FPVOS_EARLY_FINE) {
+                g_b.harq_pass_mask |= (1u << p);
+                g_b.harq_fails_mask &= ~(1u << p);
+                if (p == 0u && !g_b.harq_seq_checked && g_harq.cur.match_kind == FPVOS_HARQ_MATCH_NONE) {
+                    uint8_t seq = 0u;
+                    const uint32_t kind = fpvos_lost_number(S2_PHYS_PTR(const volatile uint16_t, BURST_OUT(g_b.made) + 64u + FPVOS_BURST_BITS), vecs, &seq);
+                    g_b.harq_seq_checked = 1u;
+                    if (kind == 1u) {
+                        g_b.harq_has_seq = 1u;
+                        g_b.harq_seq = seq;
+                        (void)fpvos_harq_match_seq(&g_harq, g_b.harq_blk0 + g_b.half, seq,
+                                                   (uint8_t)rate, (uint8_t)g_b.t.s.m, pairs, g_b.snr);
+                    }
+                }
+            } else {
+                g_b.harq_fails_mask |= (1u << p);
+                g_b.harq_pass_mask &= ~(1u << p);
+            }
+        }
+#else
+        (void)vecs;
+#endif
+        if (is == FPVOS_EARLY_FINE) continue;
         if (!g_b.half && !g_b.asked && (p + 1u < pairs || cut) && (!cut || fpvos_early_hopeless(rate, fpvos_burst_took(word), fpvos_early_least(word)))) {
             if (cut) g_early.guessed++;
             burst_ask();
@@ -3310,11 +3467,30 @@ static void burst_early(void) {
     if (g_b.state == BURST_PAIRS) g_b.state = BURST_SYMBOLS;
 }
 
-static void burst_pairs(void) {
+static uint32_t burst_pairs(void) {
     const fpvos_wide_track *t = &g_b.t;
-    const uint32_t rate = BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_RATE), pairs = fpvos_burst_pairs(rate, t->s.m), vecs = FPVOS_BURST_VECS(rate), p = g_b.pair;
-    const uint32_t most = (rate >= 5u ? FPVOS_BURST_MOST_BASE : FPVOS_BURST_MOST) * pairs, now = pairs - p < 2u ? 1u : 2u;
+    const uint32_t rate = BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_RATE), pairs = fpvos_burst_pairs(rate, t->s.m), vecs = FPVOS_BURST_VECS(rate);
     const uint32_t to = BURST_OUT(g_b.made) + 64u;
+#if FPVOS_HARQ_ENABLE
+    if (!g_b.harq_started) {
+        g_b.harq_started = 1u;
+        g_b.harq_seq_checked = g_b.harq_has_seq = g_b.harq_skipped_any = 0u;
+        g_b.harq_fails_mask = g_b.harq_pass_mask = 0u;
+        (void)fpvos_harq_begin_half(&g_harq, g_b.harq_blk0 + g_b.half, (uint8_t)rate, (uint8_t)t->s.m, pairs, g_b.snr);
+    }
+    harq_skip_pairs(rate, pairs, vecs, to);
+    if (g_b.pair >= pairs) {
+        g_b.capped = 0u;
+        if (g_b.early == 1u) g_b.early = 2u;
+        return 2u;
+    }
+#endif
+    const uint32_t p = g_b.pair;
+    const uint32_t most = (rate >= 5u ? FPVOS_BURST_MOST_BASE : FPVOS_BURST_MOST) * pairs;
+    uint32_t now = pairs - p < 2u ? 1u : 2u;
+#if FPVOS_HARQ_ENABLE
+    if (now == 2u && (g_harq.cur.skip_mask & (1u << (p + 1u)))) now = 1u;
+#endif
     /* Until when: the first half before the ring goes over symbol 15, with time for the second; that before the next burst */
     const int32_t next = burst_us_to(fpvos_wide_add(&t->s, t->at, (int32_t)t->period)), ring = (int32_t)(g_b.ring * 25u / (t->s.per_ms / 40u));
     int32_t left = next - 150;
@@ -3335,9 +3511,19 @@ static void burst_pairs(void) {
         else g_b.capped = 0u;
     }
     g_b.budget = (uint32_t)left;
+#if FPVOS_HARQ_ENABLE
+    BURST_DSP(FPVOS_BURST_AT_HARQ_LOAD)  = g_harq.cur.load_addr;
+    BURST_DSP(FPVOS_BURST_AT_HARQ_MASK)  = g_harq.cur.chase_mask;
+    BURST_DSP(FPVOS_BURST_AT_HARQ_SHIFT) = g_harq.cur.shift;
+    BURST_DSP(FPVOS_BURST_AT_HARQ_SAVE)  = (!g_b.capped && pairs <= FPVOS_HARQ_MAX_PAIRS) ? fpvos_harq_save_addr(&g_harq) : 0u;
+#else
+    harq_clear_dsp();
+#endif
+    g_b.pair_now = (uint8_t)now;
     BURST_DSP(DSP_MB + 0x18u) = p + now == pairs ? to : 0u;
     burst_job(BURST_CORRECT, 3u, (fpvos_burst_high(rate) ? (uint32_t)TG_S2DSP_DSP_BURST_CELLS_BASE : (uint32_t)TG_S2DSP_DSP_BURST_THIN_BASE) + fpvos_burst_cells(rate, p), p | now << 8,
               to + FPVOS_BURST_BITS + 64u * vecs * p, (uint32_t)left);
+    return 1u;
 }
 
 /* Between two bursts, off our reply's own writes */
@@ -3458,6 +3644,65 @@ static int burst_hops(void) {
     if (!burst_keeps_all()) return burst_hop_heard();
     g_b.hop_due = fpvos_hop_command(g_burst_mhz, burst_said_ptr() + FPVOS_BURST_TONES * g_b.t.s.m) == FPVOS_HOP_COMMAND;
     return (int)g_b.hop_due;
+}
+
+static void burst_next(int looked);
+static void burst_gain(void);
+static void burst_half_done(uint32_t pairs) {
+    if (!g_b.half) g_b.told0 = 1u;
+    uint32_t wrong = !pairs;
+    for (uint32_t p = 0u; p < pairs; p++) wrong |= fpvos_burst_fails(BURST_DSP(FPVOS_BURST_AT_HEAD + 4u * (FPVOS_BURST_H_FAILS + p)));
+#if FPVOS_HARQ_ENABLE
+    const int chase_ok = (g_harq.cur.match_kind != FPVOS_HARQ_MATCH_NONE && !wrong);
+#else
+    const int chase_ok = 0;
+#endif
+    if (pairs && !chase_ok) fpvos_loop_heard_wide(&g_loop, &BURST_DSP(FPVOS_BURST_AT_HEAD));
+    /* Its packet's number tells whether it is still wanted: one that has come whole is not asked for again */
+    uint8_t seq = 0u;
+    const uint32_t rate = BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_RATE);
+    uint32_t kind = !pairs ? 0u : fpvos_lost_number(S2_PHYS_PTR(const volatile uint16_t, BURST_OUT(g_b.made) + 64u + FPVOS_BURST_BITS),
+                                                    FPVOS_BURST_VECS(rate), &seq);
+#if FPVOS_HARQ_ENABLE
+    if (g_b.harq_skipped_any && pairs) harq_copy_head_out(BURST_OUT(g_b.made) + 64u);
+#endif
+    if (!g_b.half) g_hurt.bursts++;
+    for (uint32_t i = 0u; i < 2u; i++) { /* bench: has one that was made unreadable come again? */
+        if (!g_hurt.left[i]) continue;
+        g_hurt.left[i]--;
+        if (wrong || kind != 1u || seq != g_hurt.seq[i]) continue;
+        g_hurt.came[i]++;
+        g_hurt.took[i] += FPVOS_RXGAIN_HURT_WAIT - g_hurt.left[i];
+        g_hurt.left[i] = 0u;
+    }
+    if (!wrong && kind == 1u && (g_bench & (g_b.half ? FPVOS_RXGAIN_HURT1 : FPVOS_RXGAIN_HURT0)) && g_hurt.bursts % FPVOS_RXGAIN_HURT_EVERY == 0u) {
+        volatile uint32_t *o = S2_PHYS_PTR(volatile uint32_t, BURST_OUT(g_b.made) + 64u);
+        o[FPVOS_BURST_HEAD + FPVOS_BURST_H_FAILS] = 1u;                    /* the host is not to use it */
+        for (uint32_t i = 0u; i < 16u; i++) o[FPVOS_BURST_BITS / 4u + i] = 0u; /* nor know what it was */
+        g_hurt.seq[g_b.half] = seq;
+        g_hurt.left[g_b.half] = FPVOS_RXGAIN_HURT_WAIT;
+        g_hurt.tried[g_b.half]++;
+        wrong = 1u;
+        kind = 0u;
+    }
+#if FPVOS_HARQ_ENABLE
+    harq_finish_cur_half(rate, pairs, wrong, kind == 1u, seq);
+#endif
+    if (wrong) g_b.unread = 1u;
+    if ((wrong ? kind != 2u : kind == 1u) && fpvos_loop_block(&g_loop, kind == 1u, seq, !wrong) && (g_b.half || !g_b.asked)) burst_unread(g_b.half); /* (2: nothing in it) */
+    if (g_b.half && g_b.hurt == 2u && !wrong && kind == 1u) { /* (bench) the first half of this burst was made unreadable: its packet is the one before */
+        g_hurt.seq[0] = (uint8_t)(seq - 1u);
+        g_hurt.left[0] = FPVOS_RXGAIN_HURT_WAIT;
+        g_hurt.tried[0]++;
+    }
+    if (g_b.half && !g_b.unread) fpvos_again_good(&g_b.again);
+    if (g_b.made - g_b.sent < BURST_SLOTS - 2u) burst_peek(rate), burst_tell(pairs != 0u);
+    else g_b.overruns += 1u << 12;
+    g_b.state = BURST_SYMBOLS;
+    if (g_b.half) {
+        burst_next(1);
+        burst_gain();
+    }
 }
 
 /* The next step, if there is one. Never waits. 1: the DSP is gone, or the air unit; 2: burst_change() is due */
@@ -3618,53 +3863,12 @@ static uint32_t burst_step(void) {
     if (was == BURST_CORRECT || (was == BURST_WINDOWS && g_b.state == BURST_PAIRS)) {
         const uint32_t pairs = fpvos_burst_pairs(BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_RATE), t->s.m);
         if (was == BURST_CORRECT) {
-            for (uint32_t p = g_b.pair; p < g_b.pair + 2u && p < pairs; p++) g_correct_passes += fpvos_burst_took(BURST_DSP(FPVOS_BURST_AT_HEAD + 4u * (FPVOS_BURST_H_FAILS + p)));
+            const uint32_t lim = g_b.pair + (g_b.pair_now ? g_b.pair_now : 2u);
+            for (uint32_t p = g_b.pair; p < lim && p < pairs; p++) g_correct_passes += fpvos_burst_took(BURST_DSP(FPVOS_BURST_AT_HEAD + 4u * (FPVOS_BURST_H_FAILS + p)));
             g_b.pair += burst_judge(pairs);
         }
         if (g_b.pair >= pairs) {
-            if (!g_b.half) g_b.told0 = 1u;
-            if (pairs) fpvos_loop_heard_wide(&g_loop, &BURST_DSP(FPVOS_BURST_AT_HEAD));
-            uint32_t wrong = !pairs;
-            for (uint32_t p = 0u; p < pairs; p++) wrong |= fpvos_burst_fails(BURST_DSP(FPVOS_BURST_AT_HEAD + 4u * (FPVOS_BURST_H_FAILS + p)));
-            /* Its packet's number tells whether it is still wanted: one that has come whole is not asked for again */
-            uint8_t seq = 0u;
-            const uint32_t rate = BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_RATE);
-            uint32_t kind = !pairs ? 0u : fpvos_lost_number(S2_PHYS_PTR(const volatile uint16_t, BURST_OUT(g_b.made) + 64u + FPVOS_BURST_BITS),
-                                                            FPVOS_BURST_VECS(rate), &seq);
-            if (!g_b.half) g_hurt.bursts++;
-            for (uint32_t i = 0u; i < 2u; i++) { /* bench: has one that was made unreadable come again? */
-                if (!g_hurt.left[i]) continue;
-                g_hurt.left[i]--;
-                if (wrong || kind != 1u || seq != g_hurt.seq[i]) continue;
-                g_hurt.came[i]++;
-                g_hurt.took[i] += FPVOS_RXGAIN_HURT_WAIT - g_hurt.left[i];
-                g_hurt.left[i] = 0u;
-            }
-            if (!wrong && kind == 1u && (g_bench & (g_b.half ? FPVOS_RXGAIN_HURT1 : FPVOS_RXGAIN_HURT0)) && g_hurt.bursts % FPVOS_RXGAIN_HURT_EVERY == 0u) {
-                volatile uint32_t *o = S2_PHYS_PTR(volatile uint32_t, BURST_OUT(g_b.made) + 64u);
-                o[FPVOS_BURST_HEAD + FPVOS_BURST_H_FAILS] = 1u;                    /* the host is not to use it */
-                for (uint32_t i = 0u; i < 16u; i++) o[FPVOS_BURST_BITS / 4u + i] = 0u; /* nor know what it was */
-                g_hurt.seq[g_b.half] = seq;
-                g_hurt.left[g_b.half] = FPVOS_RXGAIN_HURT_WAIT;
-                g_hurt.tried[g_b.half]++;
-                wrong = 1u;
-                kind = 0u;
-            }
-            if (wrong) g_b.unread = 1u;
-            if ((wrong ? kind != 2u : kind == 1u) && fpvos_loop_block(&g_loop, kind == 1u, seq, !wrong) && (g_b.half || !g_b.asked)) burst_unread(g_b.half); /* (2: nothing in it) */
-            if (g_b.half && g_b.hurt == 2u && !wrong && kind == 1u) { /* (bench) the first half of this burst was made unreadable: its packet is the one before */
-                g_hurt.seq[0] = (uint8_t)(seq - 1u);
-                g_hurt.left[0] = FPVOS_RXGAIN_HURT_WAIT;
-                g_hurt.tried[0]++;
-            }
-            if (g_b.half && !g_b.unread) fpvos_again_good(&g_b.again);
-            if (g_b.made - g_b.sent < BURST_SLOTS - 2u) burst_peek(rate), burst_tell(pairs != 0u);
-            else g_b.overruns += 1u << 12;
-            g_b.state = BURST_SYMBOLS;
-            if (g_b.half) {
-                burst_next(1);
-                burst_gain();
-            }
+            burst_half_done(pairs);
         }
     }
     if (g_b.early == 1u) burst_early();
@@ -3774,7 +3978,12 @@ static uint32_t burst_step(void) {
         break;
     }
     if (g_b.anchored && g_b.early != 1u && reply_step()) return 0u; /* (a reply is made between the bursts: the look does not wait for one) */
-    if (g_b.state == BURST_PAIRS && BURST_DSP(DSP_MB + 4u) == 0u) burst_pairs();
+    if (g_b.state == BURST_PAIRS && BURST_DSP(DSP_MB + 4u) == 0u) {
+        if (burst_pairs() == 2u) {
+            const uint32_t pairs = fpvos_burst_pairs(BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_RATE), t->s.m);
+            burst_half_done(pairs);
+        }
+    }
     return 0u;
 }
 

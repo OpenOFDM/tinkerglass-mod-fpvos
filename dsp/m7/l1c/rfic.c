@@ -217,7 +217,7 @@ static void rf_gpio_set(uint32_t pin, int high)
 }
 
 /* Cold-boot RFIC power rails, RF GPIO IOMUX (stock 0x730186c8), and hardware reset pulse. */
-static void rfic_hw_power_reset(void)
+static __attribute__((noinline, minsize)) void rfic_hw_power_reset(void)
 {
 #if defined(S2_BOARD_N3)
     rf_pins_apply();
@@ -276,7 +276,7 @@ static void rfic_hw_power_reset(void)
     cm7_dsb();
 }
 
-static int rfic_init_afe_clocks(void)
+static __attribute__((noinline, minsize)) int rfic_init_afe_clocks(void)
 {
     static const struct rfic_reg16_pair pre_pll[] = {
         { 0x0104u, 0x0001u }, { 0x0108u, 0x0001u }, { 0x0124u, 0x0000u },
@@ -489,7 +489,7 @@ static int rfic_spi_read(const struct rfic_spi_port *spi, uint8_t reg, uint8_t *
 
 /* Cold-boot RFIC soft-reset, bias/LDO wake, RX analog init, and TX-ready bank bias
  * (Bank 0 TX enables 0x08/0x10/0x38/0x40 strictly 0x00; TX output route 0x11/0x39 = 0x0b). */
-static int rfic_cold_init(const struct rfic_spi_port *spi)
+static __attribute__((noinline, minsize)) int rfic_cold_init(const struct rfic_spi_port *spi)
 {
     if (!rfic_spi_write(spi, 0x7du, 0x01u)) return 0;
     rfic_delay_us(10u);
@@ -550,7 +550,7 @@ static int rfic_cold_init(const struct rfic_spi_port *spi)
     return 1;
 }
 
-static enum fpvos_l1c_status rfic_measure_rc_port(uint32_t port, uint32_t *rc_code)
+static __attribute__((noinline, minsize)) enum fpvos_l1c_status rfic_measure_rc_port(uint32_t port, uint32_t *rc_code)
 {
     if (port >= 2u) return FPVOS_L1C_BAD_ARG;
     if ((S2_REG32(AFE_LOCK_REG) & 1u) == 0u) return FPVOS_L1C_CLK_UNLOCKED;
@@ -625,7 +625,7 @@ static void rfic_set_rx_trim6(const int8_t on[6], const int8_t byp[6])
 
 static uint32_t g_adc_open;
 
-static void rx_adc_enable_lane(uint32_t lane, int enable)
+static __attribute__((noinline, minsize)) void rx_adc_enable_lane(uint32_t lane, int enable)
 {
     uint32_t base = AFE_BASE + 0x1000u + lane * 0x100u;
     if (enable) {
@@ -686,7 +686,7 @@ static int rfic_write_lpf(struct rfic_spi_port *spi, uint32_t port, uint32_t lpf
 }
 
 /* The LPF and the ADC's filter alone, for a change of rate on the same channel: no new PLL lock. */
-static enum fpvos_l1c_status rfic_set_lpf(uint32_t lpf_mult, volatile uint32_t check[2])
+static __attribute__((noinline, minsize)) enum fpvos_l1c_status rfic_set_lpf(uint32_t lpf_mult, volatile uint32_t check[2])
 {
     g_adc_open = lpf_mult >> 31;
     for (uint32_t lane = 0u; lane < 4u; lane++) {
@@ -711,7 +711,7 @@ static enum fpvos_l1c_status rfic_set_lpf(uint32_t lpf_mult, volatile uint32_t c
 
 /* Tune one RFIC port (0 = ANT0/ANT1 RX, 1 = ANT2/ANT3 RX + 5.8 GHz TX ch0/ch1) to Band 4 LO.
  * Takes < 1.5 ms when already awake (fast channel retune without radio reload!). */
-static enum fpvos_l1c_status rfic_tune_port(uint32_t port, uint32_t pair_mask, int tx_ready,
+static __attribute__((noinline, minsize)) enum fpvos_l1c_status rfic_tune_port(uint32_t port, uint32_t pair_mask, int tx_ready,
                                             uint32_t nf, const uint32_t pll_words[4],
                                             uint32_t lpf_mult, const uint8_t step_pair[2],
                                             uint32_t *rf_reg_check)
@@ -856,7 +856,7 @@ static enum fpvos_l1c_status rfic_tune_port(uint32_t port, uint32_t pair_mask, i
     return FPVOS_L1C_OK;
 }
 
-static enum fpvos_l1c_status rfic_start_band4(uint32_t ant_mask, uint32_t nf,
+static __attribute__((noinline, minsize)) enum fpvos_l1c_status rfic_start_band4(uint32_t ant_mask, uint32_t nf,
                                               const uint32_t pll_words[4], uint32_t lpf_mult,
                                               const uint8_t steps[4], uint32_t rf_chk[2])
 {
@@ -928,7 +928,7 @@ static enum fpvos_l1c_status rfic_start_band4(uint32_t ant_mask, uint32_t nf,
     return st;
 }
 
-static enum fpvos_l1c_status rfic_set_gain_steps(uint32_t ant_mask, const uint8_t steps[4])
+static __attribute__((noinline, minsize)) enum fpvos_l1c_status rfic_set_gain_steps(uint32_t ant_mask, const uint8_t steps[4])
 {
     if ((S2_REG32(AFE_LOCK_REG) & 1u) == 0u) return FPVOS_L1C_CLK_UNLOCKED;
 #if defined(S2_BOARD_N3)
@@ -1037,7 +1037,7 @@ static int rfic_write_bank_reg(const struct rfic_spi_port *spi, uint8_t bank, ui
     return rfic_spi_write(spi, 0x7cu, bank) && rfic_spi_write(spi, reg, val) && rfic_spi_write(spi, 0x7cu, 0x00u);
 }
 
-static enum fpvos_l1c_status rfic_cal_dcoc(uint32_t ant_mask, uint32_t mode,
+static __attribute__((noinline, minsize)) enum fpvos_l1c_status rfic_cal_dcoc(uint32_t ant_mask, uint32_t mode,
                                            uint32_t *valid_mask, uint32_t *before_rms,
                                            uint32_t *after_rms)
 {
@@ -1138,7 +1138,7 @@ static enum fpvos_l1c_status rfic_cal_dcoc(uint32_t ant_mask, uint32_t mode,
     return FPVOS_L1C_OK;
 }
 
-static void rfic_stop_all(uint32_t ant_mask)
+static __attribute__((noinline, minsize)) void rfic_stop_all(uint32_t ant_mask)
 {
     if ((S2_REG32(AFE_LOCK_REG) & 1u) == 0u) return;
     rfic_emergency_tx_off();
@@ -1166,7 +1166,7 @@ static void rfic_stop_all(uint32_t ant_mask)
 /* Apply Band 3/4/5 TX resonator tuning (ev 0x66, Banks 9/2/3/8) and RC-calibrated TX analog
  * LPF (ev 0x68, broadcast 0x78c3 Bank 2 reg 0x40) on the TX RFIC (RF_TX_LOGICAL_PORT).
  * Bank 0 TX enables 0x10/0x38 remain strictly OFF (0x00). */
-static enum fpvos_l1c_status rfic_apply_tx_rf_cal(uint32_t tx_lane,
+static __attribute__((noinline, minsize)) enum fpvos_l1c_status rfic_apply_tx_rf_cal(uint32_t tx_lane,
                                                   const struct fpvos_tx_pwr_solution *sol,
                                                   uint32_t lpf_mult, uint8_t *lpf_cap_out)
 {
@@ -1207,7 +1207,7 @@ static enum fpvos_l1c_status rfic_apply_tx_rf_cal(uint32_t tx_lane,
 /* Zero-emission internal RFIC1 TX->RX loopback setup (external FEM Bank 1 HARD-HELD 0x00!).
  * When fast_retrigger != 0, only updates TX gain register 0x17/0x3f so RFIC1's /2 quadrature
  * LO divider phase stays locked across calibration steps. */
-static enum fpvos_l1c_status rfic_tx_loopback_enter(uint32_t tx_lane, uint8_t tx_gain_reg,
+static __attribute__((noinline, minsize)) enum fpvos_l1c_status rfic_tx_loopback_enter(uint32_t tx_lane, uint8_t tx_gain_reg,
                                                     int32_t rx_gain_db, uint32_t lo_khz,
                                                     const uint32_t pll_words[4],
                                                     int fast_retrigger, uint32_t *fem_b1_out)

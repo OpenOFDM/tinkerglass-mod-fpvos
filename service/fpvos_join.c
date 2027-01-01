@@ -19,6 +19,7 @@
 
 #include "fpvos_ant_sel.h"
 #include "fpvos_cp_mrc.h"
+#include "fpvos_harq.h"
 #include "fpvos_tx_cal.h"
 #include "fpvos_tx_pwr.h"
 #include "fpvos_tx_sched.h"
@@ -3680,6 +3681,19 @@ again: /* here for every link of a session */
                        (int16_t)(iqt.w[2] & 0xffffu), iqt.w[2] >> 16, iqt.err[2] & 0xffffu, iqt.err[2] >> 16,
                        (int16_t)(iqt.w[3] & 0xffffu), iqt.w[3] >> 16, iqt.err[3] & 0xffffu, iqt.err[3] >> 16,
                        iqt.calls, iqt.ok_bursts, iqt.solves, iqt.last_var);
+            }
+            struct fpvos_harq_tlm ht;
+            memset(&ht, 0, sizeof ht);
+#ifdef TG_S2DSP_DSP_HARQ_TLM_BASE
+            const uint32_t harq_tlm_addr = (uint32_t)TG_S2DSP_DSP_HARQ_TLM_BASE;
+#else
+            const uint32_t harq_tlm_addr = 0x733f8700u;
+#endif
+            if (s2_bridge_read_shm(harq_tlm_addr, &ht, sizeof ht, 1000) == 0 &&
+                ht.magic == FPVOS_HARQ_TLM_MAGIC) {
+                printf("join: harq saved=%u spoil=%u seq=%u ok=%u fail=%u skip=%u blind=%u\n",
+                       ht.saved, ht.matched_spoil, ht.matched_seq,
+                       ht.chase_ok, ht.chase_fail, ht.hard_skip, ht.blind_ok);
             }
         }
         rc = stream_ok || g_stop ? 0 : 1;

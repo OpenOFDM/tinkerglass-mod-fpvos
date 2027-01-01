@@ -143,7 +143,7 @@ static inline uint32_t rxdfe_lane_base(unsigned lane)
     return RXDFE_LANE0_BASE + lane * RXDFE_LANE_STRIDE;
 }
 
-static void rxdfe_fill_slot(unsigned lane, uint32_t slot,
+static __attribute__((noinline, minsize)) void rxdfe_fill_slot(unsigned lane, uint32_t slot,
                             const struct fpvos_l1c_rxdfe_cfg *rc,
                             uint32_t nco_step, uint32_t resamp_step)
 {
@@ -378,7 +378,7 @@ static __attribute__((minsize)) void rxdfe_fire_start_seq(uint32_t ant_mask)
     for (uint32_t w = 0u; w < 8000u && fpvos_sched_sub(fpvos_sched_lin(bb_timer_read()), t0) < RXDFE_START_TICKS; w++) cm7_nop();
 }
 
-static void rxdfe_strobe_boundary(void)
+static __attribute__((noinline, minsize)) void rxdfe_strobe_boundary(void)
 {
     if (g_rx_active_mask == 0u) return;
 
@@ -556,7 +556,7 @@ static void rxdfe_read_hw_telemetry(volatile uint32_t hw_pwr[4], volatile uint32
 /* Measure genuine 12-bit mean I^2+Q^2 across the most recent completed 1 ms block in
  * IQ_RING_BASE (128 strided samples, ~1.5 us on 390 MHz CM7). Hardware RXDFE_POWER clamps to
  * full-scale 0x007fe002 when ChFIR is bypassed; reading IQ_RING gives exact post-DCOC power. */
-static void rxdfe_measure_power(volatile uint32_t pwr_out[4])
+static __attribute__((noinline)) void rxdfe_measure_power(volatile uint32_t pwr_out[4])
 {
     for (unsigned a = 0u; a < 4u; a++) pwr_out[a] = 0u;
     if (g_rx_active_mask == 0u || g_rx_ring_len == 0u || g_rx_block_bytes < 1024u) return;

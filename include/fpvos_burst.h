@@ -95,6 +95,11 @@
 #define FPVOS_BURST_AT_CP_YHEAD  0x15c /* SHARERAM addr for header Y_head[3][4][tones] */
 #define FPVOS_BURST_AT_CP_PILOT  0x160 /* SHARERAM addr for scattered pilots Y_pil[4][24*m] (0=skip) */
 #define FPVOS_BURST_AT_CP_EXCL   0x164 /* 4-bit clip-exclusion mask for header UP peak scan */
+/* HARQ Chase combining mailbox for OP_PAIRS (0x174 is occupied by GP_HI+4 in sub_gather_pilots, so LOAD uses 0x198). */
+#define FPVOS_BURST_AT_HARQ_SAVE  0x178 /* SHARERAM base of save slot's llr[0], or 0 disabled */
+#define FPVOS_BURST_AT_HARQ_MASK  0x17c /* 24-bit bitmask of pairs in HARQ_LOAD to Chase-combine */
+#define FPVOS_BURST_AT_HARQ_SHIFT 0x194 /* 0: 1:1 add; 1: (cached>>1)+fresh; 2: cached+(fresh>>1) */
+#define FPVOS_BURST_AT_HARQ_LOAD  0x198 /* SHARERAM base of cached slot's llr[0], or 0 disabled */
 #define FPVOS_BURST_AT_COV4   0x2300  /* [29] */
 #define FPVOS_BURST_STRIDE    286720
 #define FPVOS_BURST_STASH_FROM 15     /* job 2's a1 | FPVOS_BURST_KEEP: only keep these symbols' samples (four antennas); | FPVOS_BURST_KEPT: go on from those */

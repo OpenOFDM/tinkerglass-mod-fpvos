@@ -1110,6 +1110,392 @@ static void test_rx_iqmc_solver_and_compose(void) {
     CHECK((d13_hi & 0x3fffu) == FPVOS_L1C_RX_IQMC_W6_MAX);
 }
 
+static double cir_evm_db_subset(const fpvos_cp_ci16 *est, const double *tr, const double *ti,
+                                const uint32_t *idx_list, uint32_t count) {
+    double num = 0.0, den = 0.0;
+    for (uint32_t i = 0u; i < count; i++) {
+        const uint32_t j = idx_list[i];
+        const double dr = (double)est[j].i - tr[j];
+        const double di = (double)est[j].q - ti[j];
+        num += dr * dr + di * di;
+        den += tr[j] * tr[j] + ti[j] * ti[j];
+    }
+    return 10.0 * log10(fmax(num / (den + 1e-30), 1e-12));
+}
+
+static int decode_burst_per_tone_cir(const ar8030_burst_tables *bt,
+                                     const ar8030_ci16 x[4][LEN],
+                                     const fpvos_comb_cov *quiet,
+                                     uint32_t ants, int cir_en, double loud,
+                                     uint32_t *out_passes) {
+    static struct fpvos_cp_mrc_state cp;
+    static ar8030_burst_state st;
+    static fpvos_cp_ci16 y_head[3][4][AR8030_BURST_TONES];
+    static fpvos_cp_ci16 w_buf[4][AR8030_BURST_TONES];
+    static fpvos_cp_ci16 y_sym[4][AR8030_BURST_TONES];
+    static fpvos_cp_ci16 y_pil[4][AR8030_BURST_PILOTS];
+    static ar8030_ci16 z_row[AR8030_BURST_TONES];
+    static uint8_t packed[FPVOS_BURST_PAIRS * 7 * 64];
+    uint32_t head[FPVOS_BURST_HEAD_WORDS];
+
+    fpvos_cp_mark marks[56];
+    for (int i = 0; i < bt->marks; i++) {
+        marks[i].at = bt->mark[i].at;
+        marks[i].positive = bt->mark[i].positive;
+        marks[i].pad = 0u;
+    }
+    fpvos_cp_mrc_init_tables(&cp, (uint32_t)bt->m, FPVOS_BURST_ID_BUILT, marks, (uint32_t)bt->marks);
+    cp.cir_enable = (uint8_t)(cir_en ? 1u : 0u);
+    memset(&st, 0, sizeof st);
+
+    const int32_t unity_w[4][2] = { { 32767, 0 }, { 32767, 0 }, { 32767, 0 }, { 32767, 0 } };
+    uint32_t turns[FPVOS_BURST_TURN_WORDS4];
+    ar8030_ci16 dc[4];
+    burst_test_turns_n(0.0, loud, unity_w, (int)ants, bt->symbol, turns, dc);
+    for (uint32_t a = 0u; a < ants; a++) dc[a] = (ar8030_ci16){ 0, 0 };
+
+    int up = 0;
+    for (int k = 0; k < 3; k++) {
+        for (uint32_t a = 0u; a < ants; a++) {
+            const ar8030_ci16 *from = x[a] + LEAD + 8 + bt->fft / 32 + k * bt->symbol;
+            ar8030_burst_row_ant(bt, turns, dc[a], from, 1, (ar8030_ci16 *)y_head[k][a]);
+        }
+        if (k == 0) {
+            int seen = 0;
+            for (uint32_t a = 0u; a < ants; a++) {
+                for (int i = 0; i < bt->tones; i++) {
+                    seen |= (y_head[0][a][i].i ^ (y_head[0][a][i].i >> 15))
+                          | (y_head[0][a][i].q ^ (y_head[0][a][i].q >> 15));
+                }
+            }
+            up = seen >= 16384 ? -2 : seen >= 8192 ? -1 : 0;
+            for (; up < 6 && seen < 4096; up++) seen *= 2;
+            st.num[FPVOS_BURST_UP] = up;
+        }
+        for (uint32_t a = 0u; a < ants; a++) {
+            for (int i = 0; i < bt->tones; i++) {
+                y_head[k][a][i].i = up < 0 ? (int16_t)(y_head[k][a][i].i >> -up) : (int16_t)((uint32_t)y_head[k][a][i].i << up);
+                y_head[k][a][i].q = up < 0 ? (int16_t)(y_head[k][a][i].q >> -up) : (int16_t)((uint32_t)y_head[k][a][i].q << up);
+            }
+        }
+    }
+
+    const fpvos_cp_ci16 *yh_ptr[3][4];
+    fpvos_cp_ci16 *w_ptr[4];
+    for (int s = 0; s < 3; s++) for (int a = 0; a < 4; a++) yh_ptr[s][a] = y_head[s][a];
+    for (int a = 0; a < 4; a++) w_ptr[a] = w_buf[a];
+    struct fpvos_cp_header_out hout;
+    fpvos_cp_mrc_header(&cp, yh_ptr, &turns[FPVOS_BURST_LEAD], quiet, ants, 0u, 1,
+                        0u, bt->rates, w_ptr, st.power, NULL, &hout);
+    st.num[FPVOS_BURST_SIGNS]     = hout.signs;
+    st.num[FPVOS_BURST_SLOPE]     = hout.slope[0];
+    st.num[FPVOS_BURST_SLOPE + 1] = hout.slope[1];
+    st.num[FPVOS_BURST_POWER]     = hout.power_sum;
+    st.num[FPVOS_BURST_ALONG]     = hout.along;
+    st.num[FPVOS_BURST_ALL]       = hout.all;
+    st.num[FPVOS_BURST_RATE]      = hout.rate;
+    st.num[FPVOS_BURST_LESS]      = hout.less;
+    st.num[FPVOS_BURST_SHIFT]     = hout.shift;
+    st.num[FPVOS_BURST_DUE]       = hout.due;
+
+    int failed_words = 0;
+    uint32_t total_passes = 0u;
+    const fpvos_cp_ci16 *ys_ptr[4] = { y_sym[0], y_sym[1], y_sym[2], y_sym[3] };
+    const fpvos_cp_ci16 *wc_ptr[4] = { w_buf[0], w_buf[1], w_buf[2], w_buf[3] };
+    const fpvos_cp_ci16 *yp_ptr[4] = { y_pil[0], y_pil[1], y_pil[2], y_pil[3] };
+    for (int k = 3; k < 27; k++) {
+        const int d = k - 3;
+        for (uint32_t a = 0u; a < ants; a++) {
+            const ar8030_ci16 *from = x[a] + LEAD + 8 + bt->fft / 32 + k * bt->symbol;
+            ar8030_burst_row_ant(bt, turns, dc[a], from, 1, (ar8030_ci16 *)y_sym[a]);
+            for (int i = 0; i < bt->tones; i++) {
+                y_sym[a][i].i = up < 0 ? (int16_t)(y_sym[a][i].i >> -up) : (int16_t)((uint32_t)y_sym[a][i].i << up);
+                y_sym[a][i].q = up < 0 ? (int16_t)(y_sym[a][i].q >> -up) : (int16_t)((uint32_t)y_sym[a][i].q << up);
+            }
+            for (uint32_t j = 0u; j < cp.n_pilots; j++) y_pil[a][j] = y_sym[a][cp.pilots[d][j]];
+        }
+        (void)fpvos_cp_mrc_follow(&cp, (uint32_t)d, yp_ptr, wc_ptr, w_ptr, st.power);
+        fpvos_cp_mrc_combine_row(ys_ptr, wc_ptr, ants, (uint32_t)bt->tones, (fpvos_cp_ci16 *)z_row);
+        ar8030_burst_symbol_eq(bt, &st, k, z_row);
+        if (k == 14 || k == 26) {
+            int pairs = (int)fpvos_burst_pairs((uint32_t)st.num[FPVOS_BURST_RATE], (uint32_t)bt->m);
+            failed_words += ar8030_burst_decode(bt, &st, k == 26, 6 * pairs, head, packed);
+            for (int p = 0; p < pairs; p++) total_passes += fpvos_burst_took(head[FPVOS_BURST_H_FAILS + p]);
+        }
+    }
+    if (out_passes) *out_passes = total_passes;
+    return failed_words;
+}
+
+/* (a) 128-pt float FFT/IFFT verification + low-SNR CIR NMSE waterfall A/B + LDPC pass/fail A/B + excl_mask skip. */
+static void test_cir_low_snr_ab(void) {
+    static struct fpvos_cp_mrc_state st;
+    fpvos_cp_mrc_init_wide(&st, 4u, 0u);
+    st.ants = 4u;
+
+    /* 1. Verify 128-pt float radix-2 + 3x radix-4 DIT FFT/IFFT against direct DFT. */
+    float xr[128], xi[128], fr[128], fi[128];
+    for (uint32_t k = 0u; k < 128u; k++) {
+        xr[k] = (float)(urand() * 2.0 - 1.0);
+        xi[k] = (float)(urand() * 2.0 - 1.0);
+        fr[k] = xr[k];
+        fi[k] = xi[k];
+    }
+    fpvos_cp_cir_fft128(&st, fr, fi, 0);
+    double max_err_fwd = 0.0;
+    for (uint32_t k = 0u; k < 128u; k++) {
+        double dr = 0.0, di = 0.0;
+        for (uint32_t n = 0u; n < 128u; n++) {
+            const double ang = -2.0 * PI_D * (double)(k * n) / 128.0;
+            dr += (double)xr[n] * cos(ang) - (double)xi[n] * sin(ang);
+            di += (double)xr[n] * sin(ang) + (double)xi[n] * cos(ang);
+        }
+        max_err_fwd = fmax(max_err_fwd, hypot((double)fr[k] - dr, (double)fi[k] - di));
+    }
+    fpvos_cp_cir_fft128(&st, fr, fi, 1);
+    double max_err_rt = 0.0;
+    for (uint32_t n = 0u; n < 128u; n++) {
+        max_err_rt = fmax(max_err_rt, hypot((double)fr[n] - (double)xr[n], (double)fi[n] - (double)xi[n]));
+    }
+    printf("cp_mrc_test: CIR FFT128 fwd_err=%.2e rt_err=%.2e\n", max_err_fwd, max_err_rt);
+    CHECK(max_err_fwd < 1e-4 && max_err_rt < 1e-5);
+
+    /* 2. Verify excl_mask skips CIR on excluded antenna (leaves h_row untouched and zeroes h_dc). */
+    st.excl_mask = (1u << 2);
+    st.cir_enable = 1u;
+    for (uint32_t a = 0u; a < 4u; a++) {
+        for (uint32_t k = 0u; k < 1728u; k++) { st.h[a][k].i = 1234; st.h[a][k].q = -567; }
+        st.h_dc[a].i = 999; st.h_dc[a].q = -999;
+    }
+    fpvos_cp_cir_denoise_all(&st);
+    CHECK(st.h_dc[2].i == 0 && st.h_dc[2].q == 0);
+    CHECK(st.h[2][0].i == 1234 && st.h[2][0].q == -567);
+    CHECK(st.h_dc[0].i != 0);
+    st.excl_mask = 0u;
+
+    /* 3. Low-SNR NMSE waterfall A/B (0..18 dB, random multipath 0..0.65 up to +18, STO in [-24..+24]). */
+    uint16_t anc[128];
+    const uint32_t na = fpvos_cp_build_anchors(1728u, 16u, anc);
+    CHECK(na == 108u);
+    static const int snrs[5] = { 0, 3, 6, 9, 12 };
+    double tr[108], ti[108];
+    fpvos_cp_ci16 est[108];
+    for (int si = 0; si < 5; si++) {
+        const double snr_db = (double)snrs[si];
+        double err_raw = 0.0, err_cir = 0.0, sig_sum = 0.0;
+        for (int trial = 0; trial < 80; trial++) {
+            const int sto = (int)(urand() * 49.0) - 24;
+            const double amp = urand() * 0.65;
+            const int d2 = 1 + (int)(urand() * 18.0);
+            const double eph = urand() * 2.0 * PI_D;
+            double sp = 0.0;
+            for (uint32_t j = 0u; j < na; j++) {
+                const uint32_t k = anc[j];
+                const int q = (k < 864u) ? ((int)k - 864) / 16 : ((int)k - 864 + 1) / 16;
+                const double a0 = -2.0 * PI_D * (double)(sto * q) / 128.0;
+                const double a1 = a0 - 2.0 * PI_D * (double)(d2 * q) / 128.0 + eph;
+                tr[j] = 2000.0 * (cos(a0) + amp * cos(a1));
+                ti[j] = 2000.0 * (sin(a0) + amp * sin(a1));
+                sp += tr[j] * tr[j] + ti[j] * ti[j];
+            }
+            const double nstd = sqrt((sp / (double)na) * pow(10.0, -snr_db / 10.0) / 2.0);
+            for (uint32_t j = 0u; j < na; j++) {
+                const uint32_t k = anc[j];
+                st.h[0][k].i = fpvos_cp_sat16((int32_t)lround(tr[j] + nstd * nrand()));
+                st.h[0][k].q = fpvos_cp_sat16((int32_t)lround(ti[j] + nstd * nrand()));
+                err_raw += ((double)st.h[0][k].i - tr[j]) * ((double)st.h[0][k].i - tr[j])
+                         + ((double)st.h[0][k].q - ti[j]) * ((double)st.h[0][k].q - ti[j]);
+            }
+            fpvos_cp_cir_denoise_ant(&st, st.h[0], &st.h_dc[0], 1728u, 16u);
+            for (uint32_t j = 0u; j < na; j++) {
+                est[j] = st.h[0][anc[j]];
+                err_cir += ((double)est[j].i - tr[j]) * ((double)est[j].i - tr[j])
+                         + ((double)est[j].q - ti[j]) * ((double)est[j].q - ti[j]);
+            }
+            sig_sum += sp;
+        }
+        const double raw_db = 10.0 * log10(err_raw / sig_sum);
+        const double cir_db = 10.0 * log10(err_cir / sig_sum);
+        const double gain_db = raw_db - cir_db;
+        printf("cp_mrc_test: CIR NMSE SNR=%2ddB: raw=%+6.2f dB -> CIR=%+6.2f dB (gain=%+5.2f dB)\n",
+               snrs[si], raw_db, cir_db, gain_db);
+        CHECK(gain_db > 5.0);
+    }
+
+    /* 4. Real LDPC burst decode A/B at low SNR (m=4, MCS 3, 4-ant multipath). */
+    static ar8030_burst_tables bt;
+    static ar8030_cf air[LEN];
+    static uint8_t sent[2 * WORDS][L];
+    static ar8030_ci16 x[4][LEN];
+    CHECK(ar8030_burst_tables_make(&bt, 4) == 0);
+    int fail_off = 0, fail_on = 0;
+    uint32_t pass_off = 0u, pass_on = 0u;
+    const int ant_d[4] = { 0, 3, 7, 11 };
+    const double ant_ph[4] = { 0.0, 1.3, -2.1, 0.7 };
+    for (uint32_t b = 0u; b < 4u; b++) {
+        const int len = burst_test_air(&bt, 3, 0, 0, 3100u + b, air, sent);
+        double sum = 0.0;
+        for (int i = LEAD; i < LEAD + 27 * bt.symbol; i++) sum += air[i].re * air[i].re + air[i].im * air[i].im;
+        const double scale = 260.0 / sqrt(sum / (27.0 * bt.symbol));
+        const double noise = 260.0 * pow(10.0, -5.0 / 20.0) * sqrt((double)bt.fft / bt.tones / 2.0);
+        for (int a = 0; a < 4; a++) {
+            const double cr = cos(ant_ph[a]), ci = sin(ant_ph[a]);
+            for (int i = 0; i < len; i++) {
+                const int d = ant_d[a], d2 = d + 6 + a;
+                double rr = (i >= d ? air[i - d].re : 0.0) * scale;
+                double ri = (i >= d ? air[i - d].im : 0.0) * scale;
+                double er = (i >= d2 ? air[i - d2].re : 0.0) * scale * 0.65;
+                double ei = (i >= d2 ? air[i - d2].im : 0.0) * scale * 0.65;
+                double sr = (rr * cr - ri * ci) + (-er * ci - ei * cr) + noise * nrand();
+                double sq = (rr * ci + ri * cr) + ( er * cr - ei * ci) + noise * nrand();
+                x[a][i].i = (int16_t)lround(fmax(-2048.0, fmin(2047.0, sr)));
+                x[a][i].q = (int16_t)lround(fmax(-2048.0, fmin(2047.0, sq)));
+            }
+        }
+        fpvos_comb_cov quiet;
+        measure_quiet(x, 256, &quiet);
+        uint32_t p0 = 0u, p1 = 0u;
+        fail_off += decode_burst_per_tone_cir(&bt, x, &quiet, 4u, 0, 300.0, &p0);
+        fail_on  += decode_burst_per_tone_cir(&bt, x, &quiet, 4u, 1, 300.0, &p1);
+        pass_off += p0;
+        pass_on  += p1;
+    }
+    printf("cp_mrc_test: CIR LDPC A/B (m=4 MCS3 @5dB 4x): OFF failed=%d passes=%u | ON failed=%d passes=%u\n",
+           fail_off, pass_off, fail_on, pass_on);
+    CHECK(fail_on <= fail_off);
+    CHECK(fail_on < fail_off || pass_on <= pass_off);
+}
+
+/* (b) Edge & DC-adjacent EVM < -30 dB at 40 dB SNR with STO in {-24..+24} + 0.65 echo at +15 samples. */
+static void test_cir_edge_dc_evm(void) {
+    static struct fpvos_cp_mrc_state st;
+    fpvos_cp_mrc_init_wide(&st, 4u, 0u);
+    uint16_t anc[128];
+    const uint32_t na = fpvos_cp_build_anchors(1728u, 16u, anc);
+    const uint32_t edge_idx[8] = { 0u, 1u, 2u, 3u, 104u, 105u, 106u, 107u };
+    const uint32_t dc_idx[6]   = { 51u, 52u, 53u, 54u, 55u, 56u };
+    const uint32_t all_idx[108] = {
+        0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,
+        27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,
+        54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,
+        81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107
+    };
+    double tr[108], ti[108];
+    fpvos_cp_ci16 est[108];
+    double worst_all = -999.0, worst_edge = -999.0, worst_dc = -999.0;
+    for (int sto = -24; sto <= 24; sto += 4) {
+        for (int pi = 0; pi < 8; pi++) {
+            const double eph = (double)pi * (2.0 * PI_D / 8.0);
+            double sp = 0.0;
+            for (uint32_t j = 0u; j < na; j++) {
+                const uint32_t k = anc[j];
+                const int q = (k < 864u) ? ((int)k - 864) / 16 : ((int)k - 864 + 1) / 16;
+                const double a0 = -2.0 * PI_D * (double)(sto * q) / 128.0;
+                const double a1 = a0 - 2.0 * PI_D * (double)(15 * q) / 128.0 + eph;
+                tr[j] = 4000.0 * (cos(a0) + 0.65 * cos(a1));
+                ti[j] = 4000.0 * (sin(a0) + 0.65 * sin(a1));
+                sp += tr[j] * tr[j] + ti[j] * ti[j];
+            }
+            const double nstd = sqrt((sp / (double)na) * pow(10.0, -40.0 / 10.0) / 2.0);
+            for (uint32_t j = 0u; j < na; j++) {
+                const uint32_t k = anc[j];
+                st.h[0][k].i = fpvos_cp_sat16((int32_t)lround(tr[j] + nstd * nrand()));
+                st.h[0][k].q = fpvos_cp_sat16((int32_t)lround(ti[j] + nstd * nrand()));
+            }
+            fpvos_cp_cir_denoise_ant(&st, st.h[0], &st.h_dc[0], 1728u, 16u);
+            for (uint32_t j = 0u; j < na; j++) est[j] = st.h[0][anc[j]];
+            worst_all  = fmax(worst_all,  cir_evm_db_subset(est, tr, ti, all_idx, 108u));
+            worst_edge = fmax(worst_edge, cir_evm_db_subset(est, tr, ti, edge_idx, 8u));
+            worst_dc   = fmax(worst_dc,   cir_evm_db_subset(est, tr, ti, dc_idx, 6u));
+        }
+    }
+    printf("cp_mrc_test: CIR 40dB echo=+15 (0.65) STO[-24..+24]: all=%+.2f dB edge=%+.2f dB dc_adj=%+.2f dB\n",
+           worst_all, worst_edge, worst_dc);
+    CHECK(worst_all < -35.0);
+    CHECK(worst_edge < -30.0);
+    CHECK(worst_dc < -30.0);
+}
+
+/* (c) Large delay spread: +30-sample 0.65 echo (CIR EVM sweep + end-to-end 4-ant m=4 MCS 6 & MCS 8 decode). */
+static void test_cir_large_delay_spread(void) {
+    static struct fpvos_cp_mrc_state st;
+    fpvos_cp_mrc_init_wide(&st, 4u, 0u);
+    uint16_t anc[128];
+    const uint32_t na = fpvos_cp_build_anchors(1728u, 16u, anc);
+    uint32_t all_idx[108];
+    for (uint32_t j = 0u; j < 108u; j++) all_idx[j] = j;
+    const uint32_t edge_idx[8] = { 0u, 1u, 2u, 3u, 104u, 105u, 106u, 107u };
+    const uint32_t dc_idx[6]   = { 51u, 52u, 53u, 54u, 55u, 56u };
+    double tr[108], ti[108];
+    fpvos_cp_ci16 est[108];
+    double worst_all = -999.0, worst_edge = -999.0, worst_dc = -999.0;
+    for (int sto = -24; sto <= 24; sto += 4) {
+        for (int pi = 0; pi < 8; pi++) {
+            const double eph = (double)pi * (2.0 * PI_D / 8.0);
+            double sp = 0.0;
+            for (uint32_t j = 0u; j < na; j++) {
+                const uint32_t k = anc[j];
+                const int q = (k < 864u) ? ((int)k - 864) / 16 : ((int)k - 864 + 1) / 16;
+                const double a0 = -2.0 * PI_D * (double)(sto * q) / 128.0;
+                const double a1 = a0 - 2.0 * PI_D * (double)(30 * q) / 128.0 + eph;
+                tr[j] = 4000.0 * (cos(a0) + 0.65 * cos(a1));
+                ti[j] = 4000.0 * (sin(a0) + 0.65 * sin(a1));
+                sp += tr[j] * tr[j] + ti[j] * ti[j];
+            }
+            const double nstd = sqrt((sp / (double)na) * pow(10.0, -40.0 / 10.0) / 2.0);
+            for (uint32_t j = 0u; j < na; j++) {
+                const uint32_t k = anc[j];
+                st.h[0][k].i = fpvos_cp_sat16((int32_t)lround(tr[j] + nstd * nrand()));
+                st.h[0][k].q = fpvos_cp_sat16((int32_t)lround(ti[j] + nstd * nrand()));
+            }
+            fpvos_cp_cir_denoise_ant(&st, st.h[0], &st.h_dc[0], 1728u, 16u);
+            for (uint32_t j = 0u; j < na; j++) est[j] = st.h[0][anc[j]];
+            worst_all  = fmax(worst_all,  cir_evm_db_subset(est, tr, ti, all_idx, 108u));
+            worst_edge = fmax(worst_edge, cir_evm_db_subset(est, tr, ti, edge_idx, 8u));
+            worst_dc   = fmax(worst_dc,   cir_evm_db_subset(est, tr, ti, dc_idx, 6u));
+        }
+    }
+    printf("cp_mrc_test: CIR 40dB echo=+30 (0.65) STO[-24..+24]: all=%+.2f dB edge=%+.2f dB dc_adj=%+.2f dB\n",
+           worst_all, worst_edge, worst_dc);
+    CHECK(worst_all < -30.0);
+
+    static ar8030_burst_tables bt;
+    static ar8030_cf air[LEN];
+    static uint8_t sent[2 * WORDS][L];
+    static ar8030_ci16 x[4][LEN];
+    CHECK(ar8030_burst_tables_make(&bt, 4) == 0);
+    const int test_mcs[2] = { 6, 8 };
+    const double ant_ph[4] = { 0.0, 1.4, -2.0, 0.7 };
+    for (int ri = 0; ri < 2; ri++) {
+        const int mcs = test_mcs[ri];
+        const int len = burst_test_air(&bt, mcs, 0, 0, 4200u + (uint32_t)ri, air, sent);
+        double sum = 0.0;
+        for (int i = LEAD; i < LEAD + 27 * bt.symbol; i++) sum += air[i].re * air[i].re + air[i].im * air[i].im;
+        const double scale = 260.0 / sqrt(sum / (27.0 * bt.symbol));
+        const double noise = 260.0 * pow(10.0, -18.0 / 20.0) * sqrt((double)bt.fft / bt.tones / 2.0);
+        for (int a = 0; a < 4; a++) {
+            const double cr = cos(ant_ph[a]), ci = sin(ant_ph[a]);
+            for (int i = 0; i < len; i++) {
+                const int d2 = 30;
+                double sr = air[i].re * scale;
+                double si = air[i].im * scale;
+                double er = (i >= d2 ? air[i - d2].re : 0.0) * scale * 0.65;
+                double ei = (i >= d2 ? air[i - d2].im : 0.0) * scale * 0.65;
+                double rr = (sr * cr - si * ci) + (-er * ci - ei * cr) + noise * nrand();
+                double rq = (sr * ci + si * cr) + ( er * cr - ei * ci) + noise * nrand();
+                x[a][i].i = (int16_t)lround(fmax(-2048.0, fmin(2047.0, rr)));
+                x[a][i].q = (int16_t)lround(fmax(-2048.0, fmin(2047.0, rq)));
+            }
+        }
+        fpvos_comb_cov quiet;
+        measure_quiet(x, 256, &quiet);
+        uint32_t passes = 0u;
+        const int fail = decode_burst_per_tone_cir(&bt, x, &quiet, 4u, 1, 300.0, &passes);
+        printf("cp_mrc_test: +30-samp echo (0.65) m=4 MCS=%d -> failed=%d passes=%u\n", mcs, fail, passes);
+        CHECK(fail == 0);
+    }
+}
+
 int main(void) {
     test_rx_iqmc_solver_and_compose();
     test_synth_weights_rot_exact();
@@ -1125,6 +1511,9 @@ int main(void) {
     test_tables_match();
     test_precision_matrix();
     test_end_to_end_multipath_and_irc();
+    test_cir_low_snr_ab();
+    test_cir_edge_dc_evm();
+    test_cir_large_delay_spread();
     printf("cp_mrc_test: %d hops read, %d headers with either hint\n", g_hops, g_hints);
     CHECK(g_hints > 0);
     if (g_fail) {
