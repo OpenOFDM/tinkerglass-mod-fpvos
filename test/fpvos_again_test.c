@@ -53,7 +53,9 @@ int main(void) {
         fpvos_again_none(&a);
         a.times = 0u;
         fpvos_again_bad(&a, 0u, 78u, 99u);
+        const uint32_t late = a.late[0];
         assert(!fpvos_again_due(&a, 0u, us, 1u) && !a.bad[0] && a.times == 0u);
+        assert(a.late[0] == late + 1u && a.late_us == (uint32_t)us && !a.late[1] && !a.same && !a.rows); /* and the log is told */
     }
     fpvos_again_none(&a);
     a.times = 0u;

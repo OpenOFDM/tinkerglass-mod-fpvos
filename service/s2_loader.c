@@ -48,6 +48,7 @@ static uint32_t rd_le32(const uint8_t *p) {
 }
 
 _Static_assert(S2_FIQ_WORDS_OFF + 16u <= S2_WIRE_WORDS_TLM && S2_WIRE_WORDS_TLM + S2_WIRE_TLM_BYTES + 4u <= S2_WIRE_WORDS, "short slot");
+_Static_assert(S2_FIQ_NOT_ASKED_OFF + 8u <= S2_FIQ_TLM_OFF + S2_WIRE_TLM_BYTES, "the telemetry's last word comes out of a short slot too");
 
 /* A slot's size on USB, by its head. What our DSP image has worked on is short. */
 static size_t slot_wire_bytes(const uint8_t *slot) {

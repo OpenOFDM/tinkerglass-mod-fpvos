@@ -34,6 +34,9 @@ typedef struct {
     uint32_t bad[2], at[2];         /* the reply to the burst at `at` is still to be spoilt: for its own first half; for the second half of the one before */
     uint32_t row, times;            /* so many in a row; ever */
     uint32_t have, last;            /* the reply to the burst at `last` was spoilt last */
+    /* For the log, the asks that were not made: by half, those known after the reply's header was out, and how long after the burst's
+     * begin the last of them was; those the reply had been spoilt for already; those after FPVOS_AGAIN_MOST in a row */
+    uint32_t late[2], late_us, same, rows;
 } fpvos_again;
 
 /* `half` of the burst at `at` could not be read; the next burst is at `next` */
@@ -49,10 +52,20 @@ static inline int fpvos_again_due(fpvos_again *a, uint32_t i, int32_t us, uint32
     if (!a->bad[i] || us < FPVOS_AGAIN_FROM) return 0;
     if (us <= FPVOS_AGAIN_TO && !playing) return 0;
     a->bad[i] = 0u;
-    if (us > FPVOS_AGAIN_TO) return 0;             /* its header is out: nothing done to it now makes the air unit send again */
-    if (a->have && a->last == a->at[i]) return 0;  /* it has been, for the other half */
+    if (us > FPVOS_AGAIN_TO) {                     /* its header is out: nothing done to it now makes the air unit send again */
+        a->late[i]++;
+        a->late_us = (uint32_t)us;
+        return 0;
+    }
+    if (a->have && a->last == a->at[i]) {          /* it has been, for the other half */
+        a->same++;
+        return 0;
+    }
     if (a->bad[i ^ 1u] && a->at[i ^ 1u] == a->at[i]) a->bad[i ^ 1u] = 0u; /* it is for both */
-    if (a->row >= FPVOS_AGAIN_MOST) return 0;
+    if (a->row >= FPVOS_AGAIN_MOST) {
+        a->rows++;
+        return 0;
+    }
     a->have = 1u;
     a->last = a->at[i];
     a->row++;

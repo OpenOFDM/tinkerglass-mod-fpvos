@@ -537,6 +537,8 @@ twice at 5 MHz, over both symbols, 4 times at 10 and 8 times at 20 and 40. `fpvo
   **So at 40 MHz the first half is looked at before its reply goes out** (`burst_early()`, `fpvos_early.h`). With four antennas the sample ring held 1.0 ms, less than a burst, so the
   second half's samples had to be out of it before the first half's correction was through, and that used to begin as the header left (2,205 against 2,189 us after the burst's begin).
   (Since 2026-12-29 the ring holds 1.6 ms at 44.8 MS/s, `FPVOS_L1C_FLAG_LONG`: more than a burst. The symbols are still kept out of it as below, which is what frees the DSP for the look.)
+  At 20 MHz the same ring holds 3.2 ms since 2026-12-31, against a burst of 2.6, and nothing is kept: the first half is corrected as soon as symbol 14 is through, some 1,460 us after the
+  burst's begin, and its reply's header goes out at 3,500. At 10 MHz the short ring (4 ms) has always held the whole burst.
   Now the DSP no longer idles while the CP reads the header (some 520 us): it transforms the first ten data symbols, an antenna's row each (`FPVOS_BURST_RAW`), and joins them with
   the weights once there are any (`FPVOS_BURST_JOIN`, a third of the work of keeping a symbol from its samples). Their carrier is this burst's, not the one before's: the bridge
   has it from the header's rows as each antenna has them, before the CP has combined them (`fpvos_sway_head_raw()`; host test: as near as from the combined rows). The first half is all kept some 1,070 us after the burst's begin, not

@@ -120,7 +120,8 @@ MEAS4 = WINDOW                      # four antennas' samples of a measurement (j
 OTHER = 0x2080                      # four antennas' windows by turns at WINDOW and so far behind it
 CODES = ("r12", "r34", "r23")
 SIX = 7                             # MCS 10's rate: six bits a tone
-RATES = {1: (0, 440, D["MOST"], 0), 2: (1, 260, D["MOST"], 0), 3: (0, 440, D["MOST"], 1), 4: (1, 260, D["MOST"], 1), 5: (0, 500, D["MOST_BASE"], 1),
+# (1 and 3, MCS 6 and 3: 440 until 2026-12-31, and readable words begin with up to 546 of the 1,152 checks failing; noise with 576, 17 more or less)
+RATES = {1: (0, 500, D["MOST"], 0), 2: (1, 260, D["MOST"], 0), 3: (0, 500, D["MOST"], 1), 4: (1, 260, D["MOST"], 1), 5: (0, 500, D["MOST_BASE"], 1),
          6: (0, 500, D["MOST_BASE"], 2), SIX: (2, 330, D["MOST"], 0)}   # code, so many checks fail at first: noise or another rate, passes for a pair,
                                                                         # tables of a pair, 0: one of the kind for MCS 6, 8 and 10 (emit_high())
 PAIRS_OF = lambda rate, m: (4 * m, 4 * m, 2 * m, 2 * m, m, m // 2, 6 * m)[rate - 1]
@@ -4097,7 +4098,8 @@ CASES = ((4, 3, 1, 7.0, 300.0, 0.5, 48), (4, 5, 0, 11.0, 60.0, 0.4, 48), (4, 0, 
          (4, 8, 0, 25.0, 300.0, 0.0, 96), (4, 6, 0, 14.0, 300.0, 0.0, 96),
          (4, 6, 0, 6.0, 300.0, 0.0, 96), (4, 8, 1, 9.0, 300.0, 0.0, 96), (2, 6, 0, 6.0, 300.0, 0.0, 48),
          (4, 10, 0, 12.5, 300.0, 0.0, 72), (4, 10, 1, 19.5, 60.0, 0.4, 72), (2, 10, 0, 20.0, 300.0, 0.4, 36), (1, 10, 1, 25.0, 300.0, 0.0, 18),
-         (4, 8, 0, 20.0, 200.0, 0.4, 96), (2, 6, 1, 14.0, 200.0, 0.4, 48))
+         (4, 8, 0, 20.0, 200.0, 0.4, 96), (2, 6, 1, 14.0, 200.0, 0.4, 48),
+         (4, 6, 0, 9.0, 300.0, 0.0, 192), (4, 3, 0, 3.0, 300.0, 0.0, 96))   # (the last two: pairs that begin with 440 to 500 checks failing and come right)
 # These: four antennas, each in a ring of its own, at a noise that one of them alone is not read through (test/ar8030_burst_test.c)
 QUADS = range(18, 22)
 KEPT = 19           # this one's second half is kept first (OP_SYMBOLS), and its ring is lost while the first is corrected
@@ -4478,13 +4480,13 @@ def verify(case: int) -> None:
 # m, MCS, keep_mode, jammer in dB; so many times as loud, from this data symbol on
 CP_CASES = ((2, 8, 0, 0.0), (4, 8, 1, 12.0), (4, 8, 2, 12.0), (4, 10, 2, 0.0),
             (4, 8, 1, 0.0, 2.0, 9.5), (4, 8, 1, 0.0, 2.0, 5.5), (4, 6, 2, 0.0, 2.0, 9.5), (2, 6, 0, 0.0, 2.0, 5.5),
-            (4, 8, 3, 12.0), (4, 10, 3, 0.0), (4, 6, 3, 0.0))
+            (4, 8, 3, 12.0), (4, 10, 3, 0.0), (4, 6, 3, 0.0), (4, 8, 0, 12.0), (4, 10, 0, 0.0), (4, 6, 0, 0.0, 2.0, 9.5))
 
 
 def verify_cp_mrc(m: int, mcs: int, keep_mode: int, jammer_db: float = 0.0, louder: float = 1.0, since: float = 0.0) -> None:
     """End-to-end CevaSim(strict_timing=True) check of per-subcarrier 4-ant CP-MRC / MMSE-IRC
     driving the actual C include/fpvos_cp_mrc.h engine across frequency-selective multipath + optional jammer.
-    keep_mode: 0 = inline both halves, 1 = inline half 0 + stash half 1 (20 MHz), 2 = stash all 24 syms 3..26 (40 MHz),
+    keep_mode: 0 = inline both halves (10 MHz; 20 MHz since 2026-12-31, the long ring), 1 = inline half 0 + stash half 1 (20 MHz with the short ring), 2 = stash all 24 syms 3..26 (40 MHz),
     3 = as 2, but symbols 3..12 transformed before there are weights (RAW, JOIN) and the first half unpacked before the second is kept.
     louder: everything is so many times as loud from data symbol `since` on (LOUDER); the bridge's part in that, fpvos_ease.h, is in here where it is on the goggles: not with keep_mode 2, which sees the pilots too late."""
     lib = c_code()

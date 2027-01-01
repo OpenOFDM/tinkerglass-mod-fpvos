@@ -503,7 +503,7 @@ void ar8030_burst_llr(const ar8030_burst_tables *t, const ar8030_burst_state *st
 
 int ar8030_burst_decode(const ar8030_burst_tables *t, const ar8030_burst_state *st, int half, int passes, uint32_t *head, uint8_t *out) {
     const int r = st->num[FPVOS_BURST_RATE] - 1, pairs = (int)fpvos_burst_pairs((uint32_t)r + 1u, (uint32_t)t->m);
-    const int hopeless = r == 6 ? 330 : r >= 4 ? 500 : r % 2 ? 260 : 440, tries = r == 4 || r == 5 ? FPVOS_BURST_MOST_BASE : FPVOS_BURST_MOST;
+    const int hopeless = r == 6 ? 330 : r == 1 || r == 3 ? 260 : 500, tries = r == 4 || r == 5 ? FPVOS_BURST_MOST_BASE : FPVOS_BURST_MOST;
     const ar8030_ldpc_rate rate = rate_code(r + 1);
     const int bits = L - ar8030_ldpc_checks(rate), from = bits / 16, to = (from + 15) / 16;
     uint16_t (*packed)[32] = (uint16_t (*)[32])(void *)out;
