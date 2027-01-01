@@ -211,6 +211,7 @@ static void hide(void *v, int on) {
 }
 
 static unsigned g_rec_literal;           /* the sign's text, after __vmt_DuOSDRecStateGroup */
+static int g_rec_build_checked;          /* guarded by g_start_mu */
 static void recorder(void *osd, int on) {
     /* the fpvOS HUD has its own REC: nothing of DJI's beside it */
     const int ours = on && record_in_hud() && record_runs();
@@ -407,9 +408,12 @@ static int start(const tg_host *host) {
         S(R.record, "__vmt_DuOSDRecordAndCapture"); S(R.indicators, "__vmt_DuOSDRecordIndicators");
         S(R.card, "__vmt_DuOSDSDStateGroup"); S(R.literals, "__vmt_DuOSDRecStateGroup"); S(R.load_str, "EwLoadString");
         S(R.flicker, "DuOSDRecordIndicators_flickerTopRec");
-        const stock_build *b = stock_build_here();
-        if (b) g_rec_literal = b->rec_literal;
-        if (!ok || !b) R.flicker = NULL; /* on an unknown build the sign stays DJI's */
+        if (!g_rec_build_checked) {
+            const stock_build *b = stock_build_here();
+            g_rec_literal = b ? b->rec_literal : 0u;
+            g_rec_build_checked = 1;
+        }
+        if (!ok || !g_rec_literal) R.flicker = NULL; /* on an unknown build the sign stays DJI's */
         ok = 1;
         *(void **)&g_new_str = tg_sym("EwNewStringAnsi");
     }

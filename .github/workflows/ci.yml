@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: tinkerglass-org/tinkerglass
-          ref: 0274146026e1a9c7ed356454fd2ff2709ceb27d8
+          ref: e3f042a0aa020f578f146202488c86340207a33f
           path: tinkerglass
       - name: Run host C unit tests
         run: |
@@ -224,7 +224,7 @@ jobs:
   # one zip for each goggles model in mod.json (zv902 and zv300)
   build:
     if: github.ref_type != 'tag'
-    uses: tinkerglass-org/tinkerglass/.github/workflows/mod-build.yaml@0274146026e1a9c7ed356454fd2ff2709ceb27d8
+    uses: tinkerglass-org/tinkerglass/.github/workflows/mod-build.yaml@e3f042a0aa020f578f146202488c86340207a33f
   release:
     needs: test
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -232,4 +232,4 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    uses: tinkerglass-org/tinkerglass/.github/workflows/mod-release.yml@0274146026e1a9c7ed356454fd2ff2709ceb27d8
+    uses: tinkerglass-org/tinkerglass/.github/workflows/mod-release.yml@e3f042a0aa020f578f146202488c86340207a33f
