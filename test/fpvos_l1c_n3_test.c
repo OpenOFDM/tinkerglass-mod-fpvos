@@ -53,6 +53,7 @@ static uint32_t *slot(uint32_t addr)
 
 static unsigned in_stop, lane_resets, door2_early; /* Door 2 touched by rxdfe_stop() while the lanes can still bring samples */
 
+static uint32_t timer_step; /* the radio's timer moves on so many ticks each time it is read */
 static int temps_alive; /* the AP converts: each read of a sensor's counter finds a new one */
 
 static uint32_t *mock32(uint32_t addr)
@@ -63,6 +64,7 @@ static uint32_t *mock32(uint32_t addr)
         for (unsigned l = 0; l < 4u; l++) on |= *slot(0x520410a0u + 0x1000u * l) != 0u;
         door2_early += (unsigned)on;
     }
+    if (timer_step && addr == 0x52000028u) *slot(addr) += timer_step;
     if (temps_alive && addr >= 0x200001c4u && addr <= 0x200001ccu) (*slot(addr))++; /* FPVOS_L1C_TEMP_LOCAL + 4..0xc */
     /* TXDFE (0x52080000..0x5209ffff) and TXBRP_TOP (0x520b0000..0x520b0fff): receiver setup must not touch these. */
     if ((addr >= 0x52080000u && addr <= 0x5209ffffu) ||
@@ -292,6 +294,18 @@ static void check_seq(uint32_t w1, uint32_t w2, uint32_t w3)
 {
     rxdfe_fire_start_seq(0x0fu);
     CHECK(*slot(SEQ_RAM + 4u) == w1 && *slot(SEQ_RAM + 8u) == w2 && *slot(SEQ_RAM + 12u) == w3);
+}
+
+/* Our next burst must not be loaded over the list that opens the receivers, 0xa8c ticks later */
+static void test_start_list_ends(void)
+{
+    reset();
+    *slot(0x52000028u) = 0u;
+    timer_step = 100u;
+    rxdfe_fire_start_seq(0x0fu);
+    CHECK(*slot(0x52000028u) > 0xa8cu && *slot(0x52000028u) < 2u * 0xa8cu);
+    timer_step = 0u;
+    rxdfe_fire_start_seq(0x0fu); /* a timer that stands still does not hold us up */
 }
 
 #ifdef S2_BOARD_N3
@@ -1125,6 +1139,7 @@ int main(void)
     test_spi_ports_and_registers();
     test_other_paths();
     test_lanes_stop_before_door2();
+    test_start_list_ends();
 #ifdef S2_BOARD_N3
     test_amplifiers();
     test_bypass_trim();

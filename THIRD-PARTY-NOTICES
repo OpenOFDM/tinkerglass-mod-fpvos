@@ -7,6 +7,7 @@ Open-source references and derived components:
 - gehee/fpvOS ground/air architecture; its tones; its name and look in assets/icon.rgba, assets/tile.rgba and docs/images/logo.svg (GPL-3.0) — https://github.com/gehee/fpvOS
 - E420Z/Dji-N3-G3-ceva-x-dsp-sdk-asm-dsm CEVA-X ISA/VPU/DMA reference & tooling (AGPL-3.0) — https://github.com/E420Z/Dji-N3-G3-ceva-x-dsp-sdk-asm-dsm
 - tinkerglass-org/tinkerglass-mod-analog session, Select Aircraft row and its picture, recording & reception HUD (its renderer by yi5, AnalG3N) (AGPL-3.0-or-later) — https://github.com/tinkerglass-org/tinkerglass-mod-analog
+- bkleiner/open-avatar fixes to the receiver start, USB stream, panel, video plane and OSD feed (AGPL-3.0-or-later) — https://github.com/bkleiner/open-avatar
 - fpvdangy/dji-goggles-3-dangy-ofdm the times of finished recordings, after the Analog mod (AGPL-3.0-or-later) — https://github.com/fpvdangy/dji-goggles-3-dangy-ofdm
 - earlynerd/tinkerglass-mod-open-ofdm Select Aircraft row, recording & clip polling (AGPL-3.0-or-later) — https://github.com/earlynerd/tinkerglass-mod-open-ofdm
 - gehee/kestrel-gnd HUD, menu, Stats screen, ARENA, Where You Fly, Refresh Sync LEAD, settings and video modes of the air unit, telemetry track, Record on Arm, tones, OSD glyphs and idle screen (GPL-3.0; files in NOTICE, text in LICENSES/GPL-3.0-only.txt) — https://github.com/gehee/kestrel-gnd

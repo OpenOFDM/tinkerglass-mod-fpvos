@@ -102,6 +102,13 @@ jobs:
           /tmp/fpvos_enlarge_test
           cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude test/fpvos_panel_test.c -lm -o /tmp/fpvos_panel_test
           /tmp/fpvos_panel_test
+          cc -std=gnu11 -Wall -Wextra -Werror -Iinclude test/fpvos_panel_out_test.c -lm -o /tmp/fpvos_panel_out_test
+          timeout 60 /tmp/fpvos_panel_out_test
+          cc -std=c11 -Wall -Wextra -Werror -Ipreload test/fpvos_osd_queue_test.c -o /tmp/fpvos_osd_queue_test
+          /tmp/fpvos_osd_queue_test
+          cc -std=c11 -Wall -Wextra -Werror -DFPVOS_SIM_USB -Iinclude -Igen \
+            service/s2_loader.c test/fpvos_stream_turns_test.c -lm -lpthread -o /tmp/fpvos_stream_turns_test
+          timeout 60 /tmp/fpvos_stream_turns_test
           cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude test/fpvos_lead_test.c -lm -o /tmp/fpvos_lead_test
           /tmp/fpvos_lead_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_strips_gate_test.c -o /tmp/fpvos_strips_gate_test

@@ -48,6 +48,8 @@
 #define N_OVER_BUFS   3
 #define PIXFMT_ARGB8  20015u
 #define ACQUIRE_MODE  6
+#define PLANE_TRIES   60
+#define PLANE_WAIT_US 50000
 #define N_STRM_BUFS   8
 #define N_FRAME_BUFS  12
 #define N_WAITING     3  /* pictures that wait for their refresh */
@@ -1467,9 +1469,19 @@ fpvos_video_out *fpvos_video_open(int codec, int width, int height, int hide_gui
     }
 
     uint32_t zero = 0;
-    if (H.device_open("/dev/dji_display", &zero, &v->disp_dev) != 0 ||
-        H.display_open(v->disp_dev, &v->disp, 0) != 0 ||
-        H.aquire_plane(v->disp, ACQUIRE_MODE, &v->plane) != 0) {
+    if (H.device_open("/dev/dji_display", &zero, &v->disp_dev) != 0 || H.display_open(v->disp_dev, &v->disp, 0) != 0) {
+        fprintf(stderr, "video_out: cannot open the display\n");
+        goto fail;
+    }
+    /* The screen shown before may still hold the plane (open-avatar: a session without a picture until the next start): asked for
+     * again, for up to 3 s */
+    int held, tries = 0;
+    while ((held = H.aquire_plane(v->disp, ACQUIRE_MODE, &v->plane) != 0) && tries < PLANE_TRIES) {
+        tries++;
+        usleep(PLANE_WAIT_US);
+    }
+    if (tries) printf("video_out: VIDEO0 plane %s after %d ms\n", held ? "NOT free" : "free", tries * PLANE_WAIT_US / 1000);
+    if (held) {
         fprintf(stderr, "video_out: cannot acquire VIDEO0 plane\n");
         goto fail;
     }
