@@ -19,6 +19,7 @@
 
 #include "fpvos_ant_sel.h"
 #include "fpvos_cp_mrc.h"
+#include "fpvos_harq.h"
 #include "fpvos_tx_cal.h"
 #include "fpvos_tx_pwr.h"
 #include "fpvos_tx_sched.h"
@@ -143,6 +144,7 @@ typedef struct {
     uint32_t         tx_tlm_w[4]; /* live L1C solved_word0/1, temps_word, flags from duplex slots */
     uint32_t         tpc_report, tpc_was; /* FPVOS_TPC_REPORT from AP (atomic / last logged) */
     uint32_t         ant_div, ant_rssi;   /* S2_FIQ_ANT_DIV_OFF / S2_FIQ_ANT_RSSI_OFF (atomic) */
+    int32_t          sfo_q32;             /* S2_FIQ_SFO_OFF (atomic) */
     pthread_mutex_t  au_mu;
     pthread_cond_t   au_cv;
     pthread_mutex_t  rx_mu;         /* guards rx (push_slot vs rhythm/stat reads) */
@@ -1586,6 +1588,9 @@ static int join_fiq_cb(const uint8_t *slot, void *ctx) {
     __atomic_store_n(&c->ant_div, say, __ATOMIC_RELAXED);
     memcpy(&say, slot + S2_FIQ_ANT_RSSI_OFF, sizeof say);
     __atomic_store_n(&c->ant_rssi, say, __ATOMIC_RELAXED);
+    int32_t sfo_w = 0;
+    memcpy(&sfo_w, slot + S2_FIQ_SFO_OFF, sizeof sfo_w);
+    __atomic_store_n(&c->sfo_q32, sfo_w, __ATOMIC_RELAXED);
     memcpy(&say, slot + S2_FIQ_SAY_OFF, sizeof say);
     c->say_done = say & 0xffffu;
     __atomic_store_n(&c->falls, (uint8_t)(say >> 24), __ATOMIC_RELAXED);
@@ -2714,9 +2719,14 @@ static void *join_ctl_worker(void *arg) {
                 memcpy(h, c->burst_head, sizeof h);
                 const uint32_t now0 = c->correct[0], now1 = c->correct[1];
                 const uint32_t jobs = ((now1 >> 20) - (k->correct[1] >> 20)) & 0xfffu; /* (in this second) */
-                printf("join: wide: %u MHz %u dB over the noise slots=%llu halves=%llu taken=%u missed=%u finds=%u again=%u late=%+.2f carrier=%+.1f Hz place=%u lag=%u power=%u/%u over=%x state=%u longest=%u us, correction jobs %u of %.0f us and %.2f passes\n", h[6] & 0xffu, h[15] >> 24,
+                const int32_t sfo_q32 = __atomic_load_n(&c->sfo_q32, __ATOMIC_RELAXED);
+                const double sfo_ppm = (double)fpvos_wide_sfo_ppm10(sfo_q32) / 10.0;
+                const double h0p = st.half_cnt[0] ? (double)st.half_passes[0] / (double)st.half_cnt[0] : 0.0;
+                const double h1p = st.half_cnt[1] ? (double)st.half_passes[1] / (double)st.half_cnt[1] : 0.0;
+                printf("join: wide: %u MHz %u dB over the noise slots=%llu halves=%llu taken=%u missed=%u finds=%u again=%u late=%+.2f carrier=%+.1f Hz sfo=%+.1fppm h0=%.1f h1=%.1f place=%u lag=%u power=%u/%u over=%x state=%u longest=%u us, correction jobs %u of %.0f us and %.2f passes\n", h[6] & 0xffu, h[15] >> 24,
                        (unsigned long long)st.slots_wide, (unsigned long long)st.halves_wide, h[5], h[9] & 0xffffu, h[9] >> 16 & 0xffu, h[9] >> 24, (int32_t)h[10] / 16.0,
                        (int32_t)h[8] / 4294967296.0 * 11.2e6 * ((h[6] & 0xffu) == 40u ? 4.0 : (h[6] & 0xffu) == 20u ? 2.0 : 1.0) + 480062.5,
+                       sfo_ppm, h0p, h1p,
                        h[11] & 0xfffffu, h[11] >> 20, h[12], h[13], h[14] & 0xffffffu, h[14] >> 24 & 15u, (unsigned)((h[15] & 0xffffffu) / 123u),
                        jobs, jobs ? (now0 - k->correct[0]) / 122.88 / jobs : 0.0, jobs ? (double)(((now1 & 0xfffffu) - (k->correct[1] & 0xfffffu)) & 0xfffffu) / jobs : 0.0);
                 const uint32_t bend = c->burst_bend; /* fpvos_bend.h */
@@ -3647,7 +3657,7 @@ again: /* here for every link of a session */
             memset(&cpc, 0, sizeof cpc);
             if (s2_bridge_read_shm((uint32_t)TG_S2DSP_CP_CTRL_GLOBAL, &cpc, sizeof cpc, 1000) == 0 &&
                 cpc.magic == FPVOS_CP_MRC_MAGIC) {
-                printf("join: cp magic=0x%08x ver=%u rdy=%u hb=%u seq=%u/%u wgen=%u wslot=%u hdr=%u pil=%u cyc(hdr=%.1fus max=%.1fus pil=%.1fus) irc=%u last(sgn=%d rate=%d along=%d/%d pwr=%d sh=%u/%u/%u/%u) fault=(0x%08x,0x%08x)\n",
+                printf("join: cp magic=0x%08x ver=%u rdy=%u hb=%u seq=%u/%u wgen=%u wslot=%u hdr=%u pil=%u cyc(hdr=%.1fus max=%.1fus pil=%.1fus) irc=%u last(sgn=%d rate=%d along=%d/%d pwr=%d sh=%u/%u/%u/%u) spur=%u/%u eo=%u bad=%u fault=(0x%08x,0x%08x)\n",
                        cpc.magic, cpc.version, cpc.ready, cpc.heartbeat, cpc.req_seq, cpc.ack_seq,
                        cpc.w_gen, cpc.w_slot, cpc.header_cnt, cpc.pilot_cnt,
                        cpc.last_header_cyc / (double)FPVOS_CP_CLK_MHZ,
@@ -3655,7 +3665,35 @@ again: /* here for every link of a session */
                        cpc.last_pilot_cyc / (double)FPVOS_CP_CLK_MHZ,
                        cpc.irc_used_cnt, cpc.out_signs, cpc.out_rate, cpc.out_along, cpc.out_all,
                        cpc.out_power_sum, cpc.out_share_q8[0], cpc.out_share_q8[1],
-                       cpc.out_share_q8[2], cpc.out_share_q8[3], cpc.fault_cfsr, cpc.fault_hfsr);
+                       cpc.out_share_q8[2], cpc.out_share_q8[3],
+                       cpc.out_spur & 0xffffu, cpc.out_spur >> 16,
+                       cpc.out_sym0_eo_q8, cpc.out_bad_tones,
+                       cpc.fault_cfsr, cpc.fault_hfsr);
+            }
+            struct fpvos_rx_iqmc_tlm iqt;
+            memset(&iqt, 0, sizeof iqt);
+            if (s2_bridge_read_shm(FPVOS_L1C_RX_IQMC_TLM_ADDR, &iqt, sizeof iqt, 1000) == 0 &&
+                iqt.magic == FPVOS_L1C_RX_IQMC_TLM_MAGIC) {
+                printf("join: rx-iqmc en=0x%x gen=%u upd=%u rb=%u a0=(%+d,%u e=%u->%u) a1=(%+d,%u e=%u->%u) a2=(%+d,%u e=%u->%u) a3=(%+d,%u e=%u->%u) calls=%u ok=%u solv=%u v2=%u\n",
+                       iqt.en_mask & 0x0fu, (iqt.en_mask >> 8) & 0xffu, iqt.updates, iqt.rollbacks,
+                       (int16_t)(iqt.w[0] & 0xffffu), iqt.w[0] >> 16, iqt.err[0] & 0xffffu, iqt.err[0] >> 16,
+                       (int16_t)(iqt.w[1] & 0xffffu), iqt.w[1] >> 16, iqt.err[1] & 0xffffu, iqt.err[1] >> 16,
+                       (int16_t)(iqt.w[2] & 0xffffu), iqt.w[2] >> 16, iqt.err[2] & 0xffffu, iqt.err[2] >> 16,
+                       (int16_t)(iqt.w[3] & 0xffffu), iqt.w[3] >> 16, iqt.err[3] & 0xffffu, iqt.err[3] >> 16,
+                       iqt.calls, iqt.ok_bursts, iqt.solves, iqt.last_var);
+            }
+            struct fpvos_harq_tlm ht;
+            memset(&ht, 0, sizeof ht);
+#ifdef TG_S2DSP_DSP_HARQ_TLM_BASE
+            const uint32_t harq_tlm_addr = (uint32_t)TG_S2DSP_DSP_HARQ_TLM_BASE;
+#else
+            const uint32_t harq_tlm_addr = 0x733f8700u;
+#endif
+            if (s2_bridge_read_shm(harq_tlm_addr, &ht, sizeof ht, 1000) == 0 &&
+                ht.magic == FPVOS_HARQ_TLM_MAGIC) {
+                printf("join: harq saved=%u spoil=%u seq=%u ok=%u fail=%u skip=%u blind=%u\n",
+                       ht.saved, ht.matched_spoil, ht.matched_seq,
+                       ht.chase_ok, ht.chase_fail, ht.hard_skip, ht.blind_ok);
             }
         }
         rc = stream_ok || g_stop ? 0 : 1;

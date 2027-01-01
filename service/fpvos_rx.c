@@ -681,11 +681,16 @@ static void wide_slot(fpvos_rx *rx, const uint8_t *slot) {
     const size_t rate = k_rate[r - 1u], parts = pairs / (k_ldpc_code[rate] == AR8030_LDPC_R34 ? 4u : 2u);
     const size_t n = 2u * pairs * (size_t)(AR8030_LDPC_N - ar8030_ldpc_checks(k_ldpc_code[rate])) / 8u;
     int whole = 1, macs = 0;
+    uint32_t hpasses = 0u;
     for (uint32_t p = 0u; p < pairs; p++) {
         const uint32_t w = rd_le32(head + 4u * (FPVOS_BURST_H_FAILS + p));
         if (fpvos_burst_fails(w)) whole = 0;
-        rx->stats.passes += fpvos_burst_took(w);
+        const uint32_t took = fpvos_burst_took(w);
+        rx->stats.passes += took;
+        hpasses += took;
     }
+    rx->stats.half_passes[half & 1u] += hpasses;
+    rx->stats.half_cnt[half & 1u]++;
     ar8030_words_bits(slot + 64u + FPVOS_BURST_BITS, k_ldpc_code[rate], (int)pairs, rx->wide_data);
     const int ok = take_data(rx, rx->wide_data, n, parts ? parts : 1u, whole, (int)half, &macs);
     rx->stats.halves++;

@@ -44,6 +44,7 @@ typedef struct {
     int         signs;                      /* symbol 0 as it was last */
     int         follow;                     /* set by the caller: `h` and `power` follow the pilots from symbol to symbol */
     int         near;                       /* set by the caller: FPVOS_BEND_NEAR, ar8030_burst_still() at MCS 6, 8 and 10 */
+    uint16_t    spur[2];                    /* set by the caller: sparse complex AM+PM lags (0=off, 13..431) */
     uint32_t    was;                        /* the size of the last data symbol's pilots */
 } ar8030_burst_state;
 
@@ -61,6 +62,8 @@ void ar8030_burst_row_bent(const ar8030_burst_tables *t, const uint32_t *turns, 
 /* fpvos_bend.h: the phase's movement within a data symbol taken out of its `n` tones, by 16-QAM's points, or 64-QAM's (`six`): the parts of the tones up to 2 * `near`
  * (at most 8) away. `x` is scaled like the soft values, f * power / 2^15 is the border between the points. */
 void ar8030_burst_still(int n, int near, int six, const int16_t *power, int32_t f, ar8030_ci16 *x);
+/* Like ar8030_burst_still(), plus up to two sparse complex (AM+PM) TX spur lags d0, d1 in [13..431] (0 = off). */
+void ar8030_burst_still_spur(int n, int near, int six, const int16_t *power, int32_t f, uint32_t d0, uint32_t d1, ar8030_ci16 *x);
 /* Symbol k's row (it is changed). After 14 and 26 a half burst's soft values are complete. */
 void ar8030_burst_symbol(const ar8030_burst_tables *t, ar8030_burst_state *st, const uint32_t turns[FPVOS_BURST_TURN_WORDS], int k, ar8030_ci16 *row);
 /* Transform a single antenna's window (fft samples, unity weight) with DC removal + carrier derotation into tone bins. */
