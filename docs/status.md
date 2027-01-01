@@ -1012,6 +1012,18 @@ it; noting the wall time from press to press. Then `ffprobe -v error -show_entri
     the request, squashing and passes at each; then automatic with a fade and a recovery. Before any install the transmitter checks of PR 11.
     1, 2 and 4 W air units are not in the menu: the model has to be read first, and someone has to test it.
 
+## AR Race Gates & Trick Score
+
+Added 2027-01-01 (`feat/ar-gates`; how it works: [architecture.md](architecture.md), "AR Race Gates & Trick Score HUD").
+
+- **AR racing & Demo Mode:** Air-unit `AR8030_CMD_AR` (`0x47`) signalling, SEI 1 kHz IMU + MSP GPS/baro/attitude pose EKF, `c2d` `480×270` NV12 luma tap for background optical flow, `960×540` dirty-tile NEON renderer with 4 ms budget guard, `USER1` course recording (tap to drop gate, 2 s hold to finish), `.kar` flight logging, and `DEMO (NO GPS)` synthetic 4-gate oval are wired into `fpvos_view` and the fpvOS menu.
+- **Offline `.kar` replay:** `tools/ar_replay.c` compiles cleanly for host/ARM64 (`-std=c11 -Wall -Wextra -Werror`) and replays `.kar` logs through `fpvos_ar_session` and `fpvos_ar_render`, reporting gate/lap/pose coverage and optional `960×540` PPM snapshots (`--ppm-dir`).
+- **Trick Score HUD:** `fpvos_trick.c` implements 8 freestyle tricks, 1×–5× combo scoring, callout fade, and persistent library state (`trick_state.conf`).
+- **Verified on Goggles N3 (`zv300`, Demo Mode over live video):** sustained **60 fps** video with **0 dropped frames** and **1.5–3.5 ms** AR render time on `GFX1` (dirty-tile NEON fallback, staying within the 4 ms budget guard).
+- **Open items:**
+  1. Live GPS flight verification: pose EKF convergence, optical-flow travel updates, gate pass & lap timing, and `USER1` in-flight course recording.
+  2. Goggles 3 (`zv902`) `OSD0` hardware-scaled plane verification (`960×540 → 1920×1080` zero-lock path).
+
 ## Bench rules
 
 - Antennas or loads on every port. Gain codes `0x00..0x15`. Bursts at most 2 ms with an unconditional TX off.
