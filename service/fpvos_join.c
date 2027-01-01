@@ -404,14 +404,18 @@ static void join_on_lost(void *ctx) {
     join_ctx *c = (join_ctx *)ctx;
     const uint64_t now = join_now_us(), came = __atomic_load_n(&c->burst_us, __ATOMIC_RELAXED);
     __atomic_add_fetch(&c->damaged, 1u, __ATOMIC_RELAXED);
-    /* Will intra refresh do (fpvos_rate.h)? At 20 MHz, where that was seen; the decoder has to be at it, and a keyframe that is damaged itself needs another */
+    /* Will intra refresh do (fpvos_rate.h)? If the air unit says that it has it; at 20 MHz, where that was seen; the decoder has to be at it, and a keyframe that is
+     * damaged itself needs another. (This is called from the receiver, which has rx_mu) */
+    const ar8030_air_report *air = &fpvos_rx_osd(c->rx)->air;
     const int mhz = came && now < came + JOIN_REFRESH_WIDE_US ? (int)(__atomic_load_n(&c->burst_head[6], __ATOMIC_RELAXED) & 0xffu) : 5;
     pthread_mutex_lock(&c->au_mu);
-    const int refresh = mhz == 20 && c->strips_use <= 1 && !c->key_last && !c->au_wait_key && c->mode_seen.fps >= FPVOS_KEY_REFRESH_FPS;
+    uint32_t frame_us = mhz == 20 && c->strips_use <= 1 && !c->key_last && !c->au_wait_key && c->mode_seen.fps ? 1000000u / c->mode_seen.fps : 0u;
     pthread_mutex_unlock(&c->au_mu);
     pthread_mutex_lock(&c->s_mu);
-    const int begins = refresh && !c->key.broken;
-    fpvos_key_lost(&c->key, now, refresh);
+    if (air->refresh != 1 || air->versions == c->air.versions) frame_us = 0u;
+    const int was = c->key.broken;
+    fpvos_key_lost(&c->key, now, frame_us);
+    const int begins = !was && c->key.refresh;
     pthread_mutex_unlock(&c->s_mu);
     if (begins) printf("join: a picture was lost: intra refresh first\n");
     join_key(c, now);

@@ -210,10 +210,9 @@ static inline int fpvos_gap_over(fpvos_gap *g, uint64_t n, uint64_t bad) {
 #define FPVOS_KEY_AGAIN_US     150000u  /* one takes some 85 ms to come */
 #define FPVOS_KEY_LATER_US     500000u  /* after three in vain */
 #define FPVOS_KEY_REFRESH_N    17u      /* pictures */
-#define FPVOS_KEY_REFRESH_US   350000u  /* they take 283 ms at 60 a second */
-#define FPVOS_KEY_REFRESH_FPS  50       /* with fewer it does not fit */
-#define FPVOS_KEY_STILL_US     100000u  /* no picture for so long: no refresh either */
-typedef struct { int broken; uint32_t asks; uint64_t since, asked, refresh /* waiting for one until then, 0: not */, seen; uint32_t whole; } fpvos_key;
+#define FPVOS_KEY_REFRESH_US   350000u  /* they take 283 ms at 60 a second, and the next one shows that the last was whole. At 50 it does not fit */
+#define FPVOS_KEY_STILL_US     100000u  /* no whole picture for so long: no refresh either */
+typedef struct { int broken; uint32_t asks; uint64_t since, asked, refresh /* waiting for one until then, 0: not */, seen, before /* the last whole picture, and the one before */; uint32_t whole; } fpvos_key;
 /* It takes a keyframe */
 static inline void fpvos_key_broken(fpvos_key *k, uint64_t now_us) {
     k->refresh = 0u;
@@ -222,19 +221,20 @@ static inline void fpvos_key_broken(fpvos_key *k, uint64_t now_us) {
     k->asks = 0u;
     k->since = now_us;
 }
-/* A picture is damaged or missing. `refresh`: that may do; the time for it is not made longer by the next ones */
-static inline void fpvos_key_lost(fpvos_key *k, uint64_t now_us, int refresh) {
-    const int waits = !k->broken || k->refresh;
-    const uint64_t until = k->broken ? k->refresh : now_us + FPVOS_KEY_REFRESH_US;
+/* A picture is damaged or missing. `frame_us`: from one to the next, if a refresh may do, else 0. The time for it is not made longer by the next ones: one that
+ * leaves too little for all its pictures ends it */
+static inline void fpvos_key_lost(fpvos_key *k, uint64_t now_us, uint32_t frame_us) {
+    const uint64_t until = k->broken ? k->refresh : now_us + FPVOS_KEY_REFRESH_US, seen = k->broken ? k->before : now_us;
     fpvos_key_broken(k, now_us);
     k->whole = 0u;
-    k->seen = now_us;
-    if (refresh && waits) k->refresh = until;
+    k->seen = k->before = seen; /* (a damaged one was counted as seen when it came) */
+    if (frame_us && now_us + (FPVOS_KEY_REFRESH_N + 1u) * (uint64_t)frame_us <= until) k->refresh = until;
 }
-/* A picture has come; if it is damaged, fpvos_key_lost() follows. How long it took if that was the last one of a refresh, else 0 */
+/* A picture has come; if it is damaged, fpvos_key_lost() follows, so it is the next one that shows it was whole. How long it took if that ends a refresh, else 0 */
 static inline uint64_t fpvos_key_picture(fpvos_key *k, uint64_t now_us) {
+    k->before = k->seen;
     k->seen = now_us;
-    if (!k->broken || !k->refresh || ++k->whole < FPVOS_KEY_REFRESH_N) return 0u;
+    if (!k->broken || !k->refresh || k->whole++ < FPVOS_KEY_REFRESH_N) return 0u;
     k->broken = 0;
     k->refresh = 0u;
     return now_us - k->since;
