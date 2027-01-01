@@ -1154,10 +1154,11 @@ static inline void fpvos_cp_rotate_anchors(const struct fpvos_cp_mrc_state *st,
     }
 }
 
-static inline int32_t fpvos_cp_synth_weights(struct fpvos_cp_mrc_state *st, int recompute_beta,
-                                             fpvos_cp_ci16 *w_out[FPVOS_CP_MRC_MAX_ANTS],
-                                             int16_t *power_out,
-                                             uint32_t share_q8[FPVOS_CP_MRC_MAX_ANTS]) {
+static inline int32_t fpvos_cp_synth_weights_rot(struct fpvos_cp_mrc_state *st, int recompute_beta,
+                                                 fpvos_cp_ci16 *w_out[FPVOS_CP_MRC_MAX_ANTS],
+                                                 int16_t *power_out,
+                                                 uint32_t share_q8[FPVOS_CP_MRC_MAX_ANTS],
+                                                 int32_t rot_slope_q32) {
     const uint32_t n = st->tones, half = n >> 1, ants = st->ants;
     const uint32_t stp = (n >= 1024u) ? 16u : 8u;
     const int fast4 = (ants == 4u && n >= 64u && (n & 15u) == 0u);
@@ -1439,8 +1440,20 @@ static inline int32_t fpvos_cp_synth_weights(struct fpvos_cp_mrc_state *st, int 
                 power_out[k] = (int16_t)pk;
             }
         }
-        /* Arc-boosted SHADD16 interpolation on exact same-half spans (zero DC smear, zero right-edge blowup). */
+        /* Fuse optional SFO anchor rotation BEFORE the single interpolation pass. */
         uint32_t *warr[4] = { wo0, wo1, wo2, wo3 };
+        if (rot_slope_q32 != 0) {
+            for (uint32_t j = 0u; j < na; j++) {
+                const uint32_t k = anc[j];
+                const int32_t tone = (k < half) ? ((int32_t)k - (int32_t)half) : ((int32_t)k - (int32_t)half + 1);
+                const uint32_t rot = fpvos_turn16(0u - (uint32_t)(tone * rot_slope_q32), 32767);
+                wo0[k] = fpvos_cp_mulc16_u(wo0[k], rot);
+                wo1[k] = fpvos_cp_mulc16_u(wo1[k], rot);
+                wo2[k] = fpvos_cp_mulc16_u(wo2[k], rot);
+                wo3[k] = fpvos_cp_mulc16_u(wo3[k], rot);
+            }
+        }
+        /* Arc-boosted SHADD16 interpolation on exact same-half spans (zero DC smear, zero right-edge blowup). */
         fpvos_cp_interp_weights_fast4(warr, n, stp);
         if (stp == 16u) {
             for (uint32_t k = 0u; k + 16u < half; k += 16u) {
@@ -1580,6 +1593,13 @@ static inline int32_t fpvos_cp_synth_weights(struct fpvos_cp_mrc_state *st, int 
                 int32_t contrib = (hr[a] * wi + hi[a] * wq) >> 15;
                 pk += contrib;
                 if (contrib > 0) ant_e[a] += (uint32_t)contrib;
+                if (rot_slope_q32 != 0) {
+                    const int32_t tone = (k < half) ? ((int32_t)k - (int32_t)half) : ((int32_t)k - (int32_t)half + 1);
+                    const uint32_t rot = fpvos_turn16(0u - (uint32_t)(tone * rot_slope_q32), 32767);
+                    const uint32_t rw = fpvos_cp_mulc16_u(fpvos_cp_pkhbt(wi, wq), rot);
+                    w_out[a][k].i = (int16_t)(rw & 0xffffu);
+                    w_out[a][k].q = (int16_t)(rw >> 16);
+                }
             }
             for (uint32_t a = ants; a < FPVOS_CP_MRC_MAX_ANTS; a++) {
                 if (w_out[a]) { w_out[a][k].i = 0; w_out[a][k].q = 0; }
@@ -1619,6 +1639,13 @@ static inline int32_t fpvos_cp_synth_weights(struct fpvos_cp_mrc_state *st, int 
         }
     }
     return power_sum;
+}
+
+static inline int32_t fpvos_cp_synth_weights(struct fpvos_cp_mrc_state *st, int recompute_beta,
+                                             fpvos_cp_ci16 *w_out[FPVOS_CP_MRC_MAX_ANTS],
+                                             int16_t *power_out,
+                                             uint32_t share_q8[FPVOS_CP_MRC_MAX_ANTS]) {
+    return fpvos_cp_synth_weights_rot(st, recompute_beta, w_out, power_out, share_q8, 0);
 }
 
 /* ---- Single-pass per-subcarrier 4-ant MRC/IRC combiner (bit-exact C ref for CEVA-XC OP_MRC4_COMBINE) ---- */
@@ -2498,12 +2525,9 @@ static inline int fpvos_cp_mrc_follow(struct fpvos_cp_mrc_state *st, uint32_t d,
 
     const int32_t target_w_sym = (st->sfo_q32 != 0 && st->sfo_lead > 0) ? (sym_cur + st->sfo_lead) : sym_cur;
     if (any_updated) {
-        (void)fpvos_cp_synth_weights(st, 0, w_out, power_out, NULL);
-        st->w_sym = sym_cur;
-        if (st->sfo_q32 != 0 && st->sfo_lead > 0) {
-            fpvos_cp_rotate_anchors(st, w_out, st->sfo_lead * st->sfo_q32, 1);
-            st->w_sym = target_w_sym;
-        }
+        const int32_t lead_slope = (st->sfo_q32 != 0 && st->sfo_lead > 0) ? (st->sfo_lead * st->sfo_q32) : 0;
+        (void)fpvos_cp_synth_weights_rot(st, 0, w_out, power_out, NULL, lead_slope);
+        st->w_sym = target_w_sym;
         return 1;
     }
     if (st->sfo_q32 != 0 && target_w_sym != st->w_sym) {

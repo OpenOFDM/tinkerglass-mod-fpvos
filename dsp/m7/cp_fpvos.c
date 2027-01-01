@@ -367,14 +367,12 @@ static void handle_pilots(uint32_t flags)
     const uint32_t t0 = cm7_cycles();
     cm7_dsb();
 
-    fpvos_cp_ci16 y_pil_local[FPVOS_CP_MRC_MAX_ANTS][FPVOS_CP_MRC_MAX_PILOTS];
     const fpvos_cp_ci16 *y_pil[FPVOS_CP_MRC_MAX_ANTS];
     const uint32_t pil_row = np * (uint32_t)sizeof(fpvos_cp_ci16);
     for (uint32_t a = 0u; a < ants; a++) {
-        cp_copy32(y_pil_local[a], S2_PHYS_PTR(const void, p_addr + a * pil_row), pil_row);
-        y_pil[a] = y_pil_local[a];
+        y_pil[a] = S2_PHYS_PTR(const fpvos_cp_ci16, p_addr + a * pil_row);
     }
-    for (uint32_t a = ants; a < FPVOS_CP_MRC_MAX_ANTS; a++) y_pil[a] = y_pil_local[0];
+    for (uint32_t a = ants; a < FPVOS_CP_MRC_MAX_ANTS; a++) y_pil[a] = y_pil[0];
 
     fpvos_cp_ci16 *w_local_mut[FPVOS_CP_MRC_MAX_ANTS] = {
         g_mrc.w_local[0], g_mrc.w_local[1], g_mrc.w_local[2], g_mrc.w_local[3]

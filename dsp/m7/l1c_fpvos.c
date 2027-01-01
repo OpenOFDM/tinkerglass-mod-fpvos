@@ -456,6 +456,7 @@ static uint32_t dispatch_cmd(uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2)
             rxdfe_stop();
             rfic_stop_all(g_mbox.ant_mask);
         }
+        g_mbox.iqmc_en_mask = rxdfe_reset_iqmc();
         g_mbox.state = FPVOS_L1C_STATE_IDLE;
         return FPVOS_L1C_OK;
     }
@@ -475,6 +476,13 @@ static uint32_t dispatch_cmd(uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2)
     case FPVOS_L1C_CMD_TX_LOOPBACK:
         return tx_run_loopback(a0, a1, a2, &g_mbox, &g_tx_tlm);
 #endif
+
+    case FPVOS_L1C_CMD_SET_RX_IQMC:
+        if (a0 == 0xffffffffu) g_mbox.iqmc_en_mask = rxdfe_reset_iqmc();
+        else if (a0 & 0x80000000u) g_mbox.iqmc_en_mask = rxdfe_iqmc_sample_step(a0 & 0x7fffffffu, a1, a2);
+        else g_mbox.iqmc_en_mask = rxdfe_set_iqmc(a0 & 3u, (a0 >> 8) & 1u, (int16_t)(a1 & 0xffffu),
+                                                  (uint16_t)(a1 >> 16), (int)((a0 >> 9) & 1u));
+        return FPVOS_L1C_OK;
 
     case FPVOS_L1C_CMD_SET_ANT_SW: {
 #if defined(S2_BOARD_N3)
@@ -791,7 +799,8 @@ int main(void)
 
         cm7_dmb();
         uint32_t op = g_mbox.req_op;
-        if (g_tx_active && op != FPVOS_L1C_CMD_STOP && op != FPVOS_L1C_CMD_QUERY) continue;
+        if (g_tx_active && op != FPVOS_L1C_CMD_STOP && op != FPVOS_L1C_CMD_QUERY &&
+            !(op == FPVOS_L1C_CMD_SET_RX_IQMC && (g_mbox.req_args[0] & 0x80000000u))) continue;
         uint32_t a0 = g_mbox.req_args[0];
         uint32_t a1 = g_mbox.req_args[1];
         uint32_t a2 = g_mbox.req_args[2];

@@ -2281,6 +2281,7 @@ static struct {
     uint32_t quiet_p, high_p, burst_p;  /* power there, and in the last burst */
     int32_t  quiet_sum[2u * FPVOS_BURST_ANTS_MOST];
     uint32_t gain_seq;                  /* the L1C has new gains to set: the command's number */
+    uint32_t gain_is_iqmc;              /* 1 when gain_seq is an async CMD_SET_RX_IQMC update */
     fpvos_comb_cov cov, quiet;
     uint32_t heard_bb, told_bb, silent; /* the last burst of the air unit's; the last slot; ms / 1024 since the first of these, counted on */
     uint32_t anchored; /* the replies: 1: by the old width's clock; 2: by the bursts */
@@ -2314,11 +2315,13 @@ static struct {
     uint32_t was, was_bb;               /* the width before this one while no burst has shown that the air unit is here; since when */
     uint32_t cp_mrc, cp_seq, cp_pil_busy, cp_w_gen, cp_w_slot, hop_due, hop_seq, half_due; /* CP M7 per-subcarrier 4-ant MRC/IRC state */
     uint32_t cp_pil_have, cp_pil_prev_d;
+    uint32_t cp_pil_slot, cp_pil_wr_slot, cp_pil_pend, cp_pil_pend_sym, cp_pil_pend_slot;
     int32_t  cp_pil_prev[2], sfo_q32;
 } g_b;
 
 #define CP_CTRL S2_PHYS_PTR(volatile struct fpvos_cp_ctrl, TG_S2DSP_CP_CTRL_GLOBAL)
 #define CP_MRC_TIMEOUT_BB 245760u /* 2.0 ms @ 122.88 MHz safety timeout for CP ack */
+#define CP_PILOT_ADDR(slot) ((uint32_t)TG_S2DSP_CP_MRC_PILOT_BASE + (((slot) & 1u) << 11))
 
 static uint32_t cp_mrc_alive(void) {
     return CP_CTRL->magic == FPVOS_CP_MRC_MAGIC && CP_CTRL->ready == 1u;
@@ -2342,6 +2345,7 @@ static int cp_wait_ack(uint32_t seq, uint32_t max_bb) {
     return 1;
 }
 
+static void cp_kick_pilots(uint32_t sym_k, uint32_t slot);
 static void cp_sync_weights(void) {
     if (!g_b.cp_mrc) return;
     if (g_b.cp_pil_busy && CP_CTRL->ack_seq == g_b.cp_seq) {
@@ -2360,6 +2364,12 @@ static void cp_sync_weights(void) {
             g_b.cp_pil_prev[1] = pi;
             g_b.cp_pil_have = 1u;
         }
+        if (g_b.cp_pil_pend) {
+            const uint32_t psym = g_b.cp_pil_pend_sym;
+            const uint32_t pslot = g_b.cp_pil_pend_slot;
+            g_b.cp_pil_pend = 0u;
+            cp_kick_pilots(psym, pslot);
+        }
     }
     const uint32_t wg = CP_CTRL->w_gen;
     if (wg != g_b.cp_w_gen) {
@@ -2371,13 +2381,20 @@ static void cp_sync_weights(void) {
     }
 }
 
-static void cp_kick_pilots(uint32_t sym_k) {
-    if (!g_b.cp_mrc || g_b.cp_pil_busy || sym_k < 3u || sym_k >= 27u) return;
+static void cp_kick_pilots(uint32_t sym_k, uint32_t slot) {
+    if (!g_b.cp_mrc || sym_k < 3u || sym_k >= 27u) return;
+    if (g_b.cp_pil_busy) {
+        g_b.cp_pil_pend = 1u;
+        g_b.cp_pil_pend_sym = sym_k;
+        g_b.cp_pil_pend_slot = slot & 1u;
+        return;
+    }
     CP_CTRL->req_flags = FPVOS_CP_REQ_PILOTS | FPVOS_CP_F_FOLLOW;
     CP_CTRL->req_sym_d = sym_k - 3u;
-    CP_CTRL->req_pilot_addr = (uint32_t)TG_S2DSP_CP_MRC_PILOT_BASE;
+    CP_CTRL->req_pilot_addr = CP_PILOT_ADDR(slot);
     CP_CTRL->req_w_buf_addr[0] = (uint32_t)TG_S2DSP_CP_MRC_WBUF0_BASE;
     CP_CTRL->req_w_buf_addr[1] = (uint32_t)TG_S2DSP_CP_MRC_WBUF1_BASE;
+    g_b.cp_pil_slot = slot & 1u;
     cm7_dsb();
     CP_CTRL->req_seq = ++g_b.cp_seq;
     cm7_dsb();
@@ -2710,7 +2727,8 @@ static void burst_off(uint32_t base, uint32_t ant) {
     if (g_b.gain_seq) { /* the mailbox takes one at a time */
         (void)l1c_lite_wait(g_b.gain_seq);
         g_b.gain_seq = 0u;
-        g_rxg_due = 1u;
+        if (!g_b.gain_is_iqmc) g_rxg_due = 1u;
+        g_b.gain_is_iqmc = 0u;
     }
     if (g_txpwr_seq) {
         (void)l1c_lite_wait(g_txpwr_seq);
@@ -2738,7 +2756,7 @@ static void burst_off(uint32_t base, uint32_t ant) {
     }
     iq_ring_stop(base);
     if (g_comb_want != 2u && g_rr_fast) g_rate_seq = l1c_lite_post(FPVOS_L1C_CMD_SET_RATE, FPVOS_L1C_RATE_11M2, 0x03u, 0u); /* at the same time as: */
-    g_burst_mhz = g_burst_go = g_b.gone = g_b.cp_mrc = g_b.cp_pil_busy = 0u;
+    g_burst_mhz = g_burst_go = g_b.gone = g_b.cp_mrc = g_b.cp_pil_busy = g_b.cp_pil_pend = 0u;
     if (BURST_DSP(DSP_MB + 4u) != 0u) g_dsp_state = DSP_FAILED;
     dsp_other(DSP_MB_MAGIC);
     if (g_dsp_state != DSP_RUNS) {
@@ -2863,7 +2881,7 @@ static void burst_on(uint32_t base, uint32_t ant) {
     g_b.good = g_b.t.step = fpvos_wide_step(&g_b.t.s, g_track.step);
     g_b.tries = 0u;
     g_b.job = BURST_NOTHING;
-    g_b.gain_seq = g_b.jumps_after = g_b.gap = g_b.made = g_b.sent = g_b.finds = g_b.overruns = g_b.longest = g_b.silent = g_b.seen_rate = g_b.was = 0u;
+    g_b.gain_seq = g_b.gain_is_iqmc = g_b.jumps_after = g_b.gap = g_b.made = g_b.sent = g_b.finds = g_b.overruns = g_b.longest = g_b.silent = g_b.seen_rate = g_b.was = 0u;
     g_b.heard_bb = g_b.told_bb = bb_now();
     fpvos_loop_spoilt(&g_loop);
     if (seen) burst_carry(5u, g_carry_tx, g_carry_frac);
@@ -2900,7 +2918,8 @@ static void burst_change(uint32_t base, uint32_t ant) {
     if (g_b.gain_seq) {
         (void)l1c_lite_wait(g_b.gain_seq);
         g_b.gain_seq = 0u;
-        g_rxg_due = 1u;
+        if (!g_b.gain_is_iqmc) g_rxg_due = 1u;
+        g_b.gain_is_iqmc = 0u;
     }
     if (g_txpwr_seq) {
         (void)l1c_lite_wait(g_txpwr_seq);
@@ -3135,6 +3154,7 @@ static void burst_begin(void) {
         cp_sync_weights();
         BURST_DSP(FPVOS_BURST_AT_CP_EXCL) = g_comb.excl;
     }
+    g_b.cp_pil_slot = g_b.cp_pil_wr_slot = g_b.cp_pil_pend = g_b.cp_pil_pend_sym = g_b.cp_pil_pend_slot = 0u;
     if (g_burst_mhz >= 20u) { /* (the 10 MHz program has no such thing) */
         const uint32_t power = g_bench & FPVOS_RXGAIN_NO_BEND ? 0u : fpvos_bend_power(&g_b.cov, (const int32_t (*)[2])g_comb.w, g_b.ants, times);
         if (g_b.cp_mrc && !(g_bench & FPVOS_RXGAIN_NO_BEND)) {
@@ -3342,9 +3362,13 @@ static void burst_gain_set(void) {
     if (g_b.gain_seq) {
         if (mb->rsp_seq != g_b.gain_seq) return;
         cm7_dmb();
-        rxgain_lite_done(g_b.ants, mb->rsp_status != FPVOS_L1C_OK);
+        if (g_b.gain_is_iqmc) {
+            g_b.gain_is_iqmc = 0u;
+        } else {
+            rxgain_lite_done(g_b.ants, mb->rsp_status != FPVOS_L1C_OK);
+            g_b.quiet_p = 0u; /* another noise */
+        }
         g_b.gain_seq = 0u;
-        g_b.quiet_p = 0u; /* another noise */
     }
 #if !defined(S2_BOARD_N3)
     const int ant_due = (g_ant_rx_due != 0u);
@@ -3365,12 +3389,17 @@ static void burst_gain_set(void) {
         const uint32_t flags = (g_rxg_fix == RXGAIN_AUTO)
                              ? (0x05u | ((1u << g_ant_rx_lane) << 8))
                              : 0x01u;
+        g_b.gain_is_iqmc = 0u;
         g_b.gain_seq = l1c_lite_post(FPVOS_L1C_CMD_SET_ANT_SW, g_ant_rx_b2 & 0x03u, flags, steps);
         return;
     }
 #endif
-    g_rxg_due = 0u;
-    g_b.gain_seq = l1c_lite_post(FPVOS_L1C_CMD_SET_GAIN_STEPS, burst_mask(), rxgain_lite_steps(g_b.ants), 0u);
+    if (g_rxg_due) {
+        g_rxg_due = 0u;
+        g_b.gain_is_iqmc = 0u;
+        g_b.gain_seq = l1c_lite_post(FPVOS_L1C_CMD_SET_GAIN_STEPS, burst_mask(), rxgain_lite_steps(g_b.ants), 0u);
+        return;
+    }
 }
 
 /* The first burst after a change of width, at 40 MHz: `by` off the place it was expected at. The ring does not wait for it to be read there (it has 1 ms, and a
@@ -3443,6 +3472,7 @@ static uint32_t burst_step(void) {
     burst_gain_set();
     if (!g_b.gain_seq) txpwr_keep();
     burst_again();
+    if (g_b.cp_mrc && g_b.cp_pil_busy) cp_sync_weights();
     if (BURST_DSP(DSP_MB + 4u) != 0u) return g_b.job && bb_since(g_b.job_bb) > BURST_JOB_MAX_BB;
     const uint32_t was = g_b.job;
     if (was) {
@@ -3460,7 +3490,7 @@ static uint32_t burst_step(void) {
         cp_sync_weights();
         g_b.kk += g_b.count;
         if (g_b.cp_mrc && g_b.kk < FPVOS_WIDE_SYMS && BURST_DSP(FPVOS_BURST_AT_CP_PILOT) != 0u) {
-            cp_kick_pilots(g_b.kk - 1u);
+            cp_kick_pilots(g_b.kk - 1u, g_b.cp_pil_wr_slot);
         }
         if (g_b.hurt == 1u && g_b.raw && g_b.kk >= 3u + g_b.raw) { /* (bench) the symbols that were joined are nothing now: the rest as it is */
             BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_UP) = g_b.up;
@@ -3482,6 +3512,20 @@ static uint32_t burst_step(void) {
                     return 0u;
                 }
             }
+            if (!g_b.gain_seq && !g_txpwr_seq && !g_rxg_due &&
+                !(g_ant_inited && g_ant_sel.probing) &&
+                g_b.ants == 4u && g_b.cp_mrc && !(g_bench & FPVOS_RXGAIN_NO_BEND) &&
+                g_b.anchored && g_b.t.taken >= 8u && g_burst_mhz >= 20u && g_comb.excl == 0u) {
+                const uint32_t w0 = fpvos_wide_window(&g_b.t, 22u);
+                const int32_t age = burst_from(burst_now(), w0);
+                if (age >= 6000 && age < (int32_t)(g_b.ring - 2048u)) {
+                    const uint32_t off = (w0 + g_b.place) % g_b.ring;
+                    /* Bandwidth + channel hop only (exclude diversity probe g_ant_rx_b2). */
+                    const uint32_t ctx = (g_burst_mhz & 0xffu) | ((g_hops & 0xffffu) << 8);
+                    g_b.gain_is_iqmc = 1u;
+                    g_b.gain_seq = l1c_lite_post(FPVOS_L1C_CMD_SET_RX_IQMC, 0x80000000u | off, ctx, REG32(DOOR2_WR_CNT));
+                }
+            }
             if (g_b.k == 15u && !g_b.told0) { /* (pairs that have been looked at are done) */
                 g_b.half = 0u;
                 if (!g_b.early) g_b.pair = 0u;
@@ -3500,7 +3544,7 @@ static uint32_t burst_step(void) {
             }
         } else if (g_b.k > 3u && g_b.k < FPVOS_WIDE_SYMS && g_b.cp_mrc && !g_b.keep &&
                    BURST_DSP(FPVOS_BURST_AT_CP_PILOT) != 0u) {
-            cp_kick_pilots(g_b.k - 1u);
+            cp_kick_pilots(g_b.k - 1u, g_b.cp_pil_wr_slot);
         }
         if (g_b.k == 3u && !(g_bench & FPVOS_RXGAIN_BLIND) && burst_head_sways()) return 0u;
         if (g_b.k == 3u) {
@@ -3664,7 +3708,13 @@ static uint32_t burst_step(void) {
                 BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_UP) = (uint32_t)-15;
             }
             cp_sync_weights();
-            BURST_DSP(FPVOS_BURST_AT_CP_PILOT) = !g_b.cp_pil_busy && g_b.hurt != 1u ? (uint32_t)TG_S2DSP_CP_MRC_PILOT_BASE : 0u;
+            if (g_b.hurt != 1u) {
+                const uint32_t pslot = g_b.cp_pil_busy ? (g_b.cp_pil_slot ^ 1u) : g_b.cp_pil_slot;
+                g_b.cp_pil_wr_slot = pslot;
+                BURST_DSP(FPVOS_BURST_AT_CP_PILOT) = CP_PILOT_ADDR(pslot);
+            } else {
+                BURST_DSP(FPVOS_BURST_AT_CP_PILOT) = 0u;
+            }
             burst_job(BURST_KEEPS, 2u, 0u, fpvos_burst_windows(k, g_b.count) | FPVOS_BURST_KEEP | FPVOS_BURST_JOIN, IQ_RING_BASE + burst_bytes(), burst_bytes());
             return 0u;
         }
@@ -3690,7 +3740,13 @@ static uint32_t burst_step(void) {
             if (k >= 3u && !g_b.keep) fpvos_ease_tell(&BURST_DSP(FPVOS_BURST_AT_NUM), k - 3u, n, g_b.eased);
             if (g_b.cp_mrc) {
                 cp_sync_weights();
-                BURST_DSP(FPVOS_BURST_AT_CP_PILOT) = (k >= 3u && !g_b.cp_pil_busy) ? (uint32_t)TG_S2DSP_CP_MRC_PILOT_BASE : 0u;
+                if (k >= 3u) {
+                    const uint32_t pslot = g_b.cp_pil_busy ? (g_b.cp_pil_slot ^ 1u) : g_b.cp_pil_slot;
+                    g_b.cp_pil_wr_slot = pslot;
+                    BURST_DSP(FPVOS_BURST_AT_CP_PILOT) = CP_PILOT_ADDR(pslot);
+                } else {
+                    BURST_DSP(FPVOS_BURST_AT_CP_PILOT) = 0u;
+                }
             }
             burst_job(g_b.keep ? BURST_KEEPS : BURST_WINDOWS, 2u, burst_ring(first), fpvos_burst_windows(k, n) | (g_b.keep ? FPVOS_BURST_KEEP : 0u), IQ_RING_BASE + burst_bytes(), burst_bytes());
             return 0u;

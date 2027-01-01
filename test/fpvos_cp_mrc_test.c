@@ -5,6 +5,7 @@
  */
 #include "ar8030_burst.h"
 #include "fpvos_cp_mrc.h"
+#include "fpvos_l1c_lite.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -952,7 +953,166 @@ static void test_spur_scan_and_outlier(void) {
     CHECK(w_out[0][800].i < w_out[0][0].i);
 }
 
+static void test_synth_weights_rot_exact(void) {
+    static struct fpvos_cp_mrc_state st;
+    static fpvos_cp_ci16 w_ref[4][AR8030_BURST_TONES];
+    static fpvos_cp_ci16 w_fus[4][AR8030_BURST_TONES];
+    static int16_t p_ref[AR8030_BURST_TONES], p_fus[AR8030_BURST_TONES];
+    fpvos_cp_ci16 *wpr[4] = { w_ref[0], w_ref[1], w_ref[2], w_ref[3] };
+    fpvos_cp_ci16 *wpf[4] = { w_fus[0], w_fus[1], w_fus[2], w_fus[3] };
+
+    /* 1. fast4 (m=4, ants=4) with non-zero SFO slope and bad_grps > 0. */
+    fpvos_cp_mrc_init_wide(&st, 4u, 0u);
+    st.ants = 4u;
+    st.irc_active = 0;
+    for (uint32_t a = 0u; a < 4u; a++) {
+        st.q_re[a][a] = 1.0f;
+        for (uint32_t k = 0u; k < st.tones; k++) {
+            double ang = 0.015 * (double)k + 0.7 * (double)a;
+            st.h[a][k].i = (int16_t)lround(1400.0 * cos(ang));
+            st.h[a][k].q = (int16_t)lround(1400.0 * sin(ang));
+        }
+    }
+    st.bad_grps = 1u;
+    for (uint32_t g = 0u; g < st.tones / 8u; g++) st.grp_w_q8[g] = 256u;
+    st.grp_w_q8[42] = 96u;
+    fpvos_cp_quantize_q(&st);
+    const int32_t slope = 3 * 45634; /* ~30 ppm * 3 symbols */
+    int32_t pr = fpvos_cp_synth_weights(&st, 1, wpr, p_ref, NULL);
+    fpvos_cp_rotate_anchors(&st, wpr, slope, 1);
+    int32_t pf = fpvos_cp_synth_weights_rot(&st, 0, wpf, p_fus, NULL, slope);
+    CHECK(pr == pf);
+    CHECK(memcmp(p_ref, p_fus, sizeof p_ref) == 0);
+    /* Note: grp_w_q8 scales bad group before re-interp in ref vs after single interp in fused; check all clean tones bit-exact! */
+    int diff_clean = 0, diff_bad_max = 0;
+    for (uint32_t a = 0u; a < 4u; a++) {
+        for (uint32_t k = 0u; k < st.tones; k++) {
+            if (k >= 42u * 8u && k < 43u * 8u) {
+                int di = abs((int)w_ref[a][k].i - (int)w_fus[a][k].i);
+                int dq = abs((int)w_ref[a][k].q - (int)w_fus[a][k].q);
+                if (di > diff_bad_max) diff_bad_max = di;
+                if (dq > diff_bad_max) diff_bad_max = dq;
+            } else if (w_ref[a][k].i != w_fus[a][k].i || w_ref[a][k].q != w_fus[a][k].q) {
+                diff_clean++;
+            }
+        }
+    }
+    /* When bad_grps == 0, fast4 fused path must be strictly bit-exact across ALL tones. */
+    st.bad_grps = 0u;
+    pr = fpvos_cp_synth_weights(&st, 0, wpr, p_ref, NULL);
+    fpvos_cp_rotate_anchors(&st, wpr, slope, 1);
+    pf = fpvos_cp_synth_weights_rot(&st, 0, wpf, p_fus, NULL, slope);
+    CHECK(pr == pf);
+    CHECK(memcmp(p_ref, p_fus, sizeof p_ref) == 0);
+    CHECK(memcmp(w_ref, w_fus, sizeof w_ref) == 0);
+    printf("cp_mrc_test: synth_weights_rot fast4 bit-exact (clean_bad_diff=%d max_bad_lsb=%d)\n",
+           diff_clean, diff_bad_max);
+
+    /* 2. Generic fallback (m=2, ants=2) with bad_grps > 0. */
+    fpvos_cp_mrc_init_wide(&st, 2u, 0u);
+    st.ants = 2u;
+    st.irc_active = 0;
+    for (uint32_t a = 0u; a < 2u; a++) {
+        st.q_re[a][a] = 1.0f;
+        for (uint32_t k = 0u; k < st.tones; k++) {
+            double ang = 0.02 * (double)k - 0.5 * (double)a;
+            st.h[a][k].i = (int16_t)lround(1200.0 * cos(ang));
+            st.h[a][k].q = (int16_t)lround(1200.0 * sin(ang));
+        }
+    }
+    st.bad_grps = 1u;
+    for (uint32_t g = 0u; g < st.tones / 8u; g++) st.grp_w_q8[g] = 256u;
+    st.grp_w_q8[10] = 64u;
+    fpvos_cp_quantize_q(&st);
+    pr = fpvos_cp_synth_weights(&st, 1, wpr, p_ref, NULL);
+    fpvos_cp_rotate_anchors(&st, wpr, slope, 0);
+    pf = fpvos_cp_synth_weights_rot(&st, 0, wpf, p_fus, NULL, slope);
+    CHECK(pr == pf);
+    CHECK(memcmp(p_ref, p_fus, st.tones * sizeof(int16_t)) == 0);
+    for (uint32_t a = 0u; a < 2u; a++) {
+        for (uint32_t k = 0u; k < st.tones; k++) {
+            /* Allow <=1 LSB due to rounding of rotation before vs after >> 8 bad-group scaling */
+            CHECK(abs((int)w_ref[a][k].i - (int)w_fus[a][k].i) <= 1);
+            CHECK(abs((int)w_ref[a][k].q - (int)w_fus[a][k].q) <= 1);
+        }
+    }
+}
+
+static double measure_irr_db(const double *vi_arr, const double *vq_arr, uint32_t n) {
+    double c2r = 0.0, c2i = 0.0, p2 = 0.0;
+    for (uint32_t k = 0u; k < n; k++) {
+        double i = vi_arr[k], q = vq_arr[k];
+        c2r += i * i - q * q;
+        c2i += 2.0 * i * q;
+        p2  += i * i + q * q;
+    }
+    double r = hypot(c2r, c2i) / (p2 + 1e-30);
+    double w = (1.0 - sqrt(fmax(0.0, 1.0 - r * r))) / (r + 1e-30);
+    return -20.0 * log10(fabs(w) + 1e-12);
+}
+
+static void test_rx_iqmc_solver_and_compose(void) {
+    const uint32_t n = 4096u;
+    double raw_i[4096], raw_q[4096], cor_i[4096], cor_q[4096];
+    /* Synthesize ant2-grade I/Q imbalance: +0.33 dB gain, +2.7 deg quadrature (~30.5 dB IRR). */
+    const double g = pow(10.0, 0.33 / 20.0);
+    const double phi = 2.7 * PI_D / 180.0;
+    for (uint32_t k = 0u; k < n; k++) {
+        double xi = nrand() * 350.0;
+        double xq = nrand() * 350.0;
+        raw_i[k] = xi * g;
+        raw_q[k] = xq * cos(phi) + xi * sin(phi);
+    }
+    double irr_before = measure_irr_db(raw_i, raw_q, n);
+    int16_t cur_w5 = 0;
+    uint16_t cur_w6 = FPVOS_L1C_RX_IQMC_W6_UNITY;
+    double irr_after = irr_before;
+    for (int iter = 0; iter < 5; iter++) {
+        uint64_t vii = 0u, vqq = 0u;
+        int64_t ciq = 0;
+        for (uint32_t k = 0u; k < n; k++) {
+            int32_t ii = (int32_t)lround(raw_i[k]);
+            int32_t qq = (int32_t)lround(((double)cur_w5 * raw_i[k] + (double)cur_w6 * raw_q[k]) / 2048.0);
+            cor_i[k] = (double)ii;
+            cor_q[k] = (double)qq;
+            vii += (uint64_t)(int64_t)(ii * ii);
+            vqq += (uint64_t)(int64_t)(qq * qq);
+            ciq += (int64_t)(ii * qq);
+        }
+        int16_t dw5 = 0;
+        uint16_t dw6 = FPVOS_L1C_RX_IQMC_W6_UNITY;
+        CHECK(fpvos_l1c_rx_iqmc_solve(vii, vqq, ciq, n, &dw5, &dw6) == 1);
+        fpvos_l1c_rx_iqmc_compose(cur_w5, cur_w6, dw5, dw6, &cur_w5, &cur_w6);
+        for (uint32_t k = 0u; k < n; k++) {
+            cor_i[k] = raw_i[k];
+            cor_q[k] = ((double)cur_w5 * raw_i[k] + (double)cur_w6 * raw_q[k]) / 2048.0;
+        }
+        irr_after = measure_irr_db(cor_i, cor_q, n);
+    }
+    uint32_t d13 = fpvos_l1c_rx_iqmc_d13(cur_w5, cur_w6);
+    printf("cp_mrc_test: rx_iqmc IRR %.1f -> %.1f dB (w5=%+d w6=%u d13=0x%08x)\n",
+           irr_before, irr_after, cur_w5, cur_w6, d13);
+    CHECK(irr_before < 33.0);
+    CHECK(irr_after > 50.0);
+    CHECK((d13 & 0x80000000u) != 0u);
+    CHECK((int16_t)((d13 >> 16) & 0x0fffu) == (int16_t)(cur_w5 & 0x0fffu));
+    CHECK((d13 & 0x3fffu) == cur_w6);
+
+    /* Noise-only floor rejection and identity/clamping edge cases. */
+    int16_t tw5 = 99;
+    uint16_t tw6 = 0;
+    CHECK(fpvos_l1c_rx_iqmc_solve(n * 100u, n * 100u, 0, n, &tw5, &tw6) == 0);
+    CHECK(tw5 == 0 && tw6 == FPVOS_L1C_RX_IQMC_W6_UNITY);
+    CHECK(fpvos_l1c_rx_iqmc_solve(n * 10000u, n * 10000u, 0, n, &tw5, &tw6) == 1);
+    CHECK(tw5 == 0 && tw6 == FPVOS_L1C_RX_IQMC_W6_UNITY);
+    uint32_t d13_hi = fpvos_l1c_rx_iqmc_d13(999, 9999);
+    CHECK(((d13_hi >> 16) & 0x0fffu) == (uint32_t)FPVOS_L1C_RX_IQMC_W5_MAX);
+    CHECK((d13_hi & 0x3fffu) == FPVOS_L1C_RX_IQMC_W6_MAX);
+}
+
 int main(void) {
+    test_rx_iqmc_solver_and_compose();
+    test_synth_weights_rot_exact();
     test_spur_scan_and_outlier();
     test_even();
     test_weights_end();

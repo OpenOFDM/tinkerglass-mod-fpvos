@@ -3669,6 +3669,18 @@ again: /* here for every link of a session */
                        cpc.out_sym0_eo_q8, cpc.out_bad_tones,
                        cpc.fault_cfsr, cpc.fault_hfsr);
             }
+            struct fpvos_rx_iqmc_tlm iqt;
+            memset(&iqt, 0, sizeof iqt);
+            if (s2_bridge_read_shm(FPVOS_L1C_RX_IQMC_TLM_ADDR, &iqt, sizeof iqt, 1000) == 0 &&
+                iqt.magic == FPVOS_L1C_RX_IQMC_TLM_MAGIC) {
+                printf("join: rx-iqmc en=0x%x gen=%u upd=%u rb=%u a0=(%+d,%u e=%u->%u) a1=(%+d,%u e=%u->%u) a2=(%+d,%u e=%u->%u) a3=(%+d,%u e=%u->%u) calls=%u ok=%u solv=%u v2=%u\n",
+                       iqt.en_mask & 0x0fu, (iqt.en_mask >> 8) & 0xffu, iqt.updates, iqt.rollbacks,
+                       (int16_t)(iqt.w[0] & 0xffffu), iqt.w[0] >> 16, iqt.err[0] & 0xffffu, iqt.err[0] >> 16,
+                       (int16_t)(iqt.w[1] & 0xffffu), iqt.w[1] >> 16, iqt.err[1] & 0xffffu, iqt.err[1] >> 16,
+                       (int16_t)(iqt.w[2] & 0xffffu), iqt.w[2] >> 16, iqt.err[2] & 0xffffu, iqt.err[2] >> 16,
+                       (int16_t)(iqt.w[3] & 0xffffu), iqt.w[3] >> 16, iqt.err[3] & 0xffffu, iqt.err[3] >> 16,
+                       iqt.calls, iqt.ok_bursts, iqt.solves, iqt.last_var);
+            }
         }
         rc = stream_ok || g_stop ? 0 : 1;
     }

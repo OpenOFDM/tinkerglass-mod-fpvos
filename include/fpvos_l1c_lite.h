@@ -80,6 +80,7 @@ enum fpvos_l1c_cmd {
     FPVOS_L1C_CMD_TX_CAL_SET     = 14,/* a0: lane|(flags<<8)|(rx_dcoc_byp<<16), a1: c_phase|(g_q<<16), a2: dc_i|(dc_q<<16) */
     FPVOS_L1C_CMD_TX_LOOPBACK    = 15,/* zero-emission PA-OFF internal RFIC1 TX->RX loopback burst (0x5200c814==0) */
     FPVOS_L1C_CMD_SET_ANT_SW     = 16,/* a0: Bank 2 RX SPDT byte (bits[5:0]), a1: 0=keep | 1=write HW now, a2: 0 */
+    FPVOS_L1C_CMD_SET_RX_IQMC    = 17,/* a0: 0xffffffff=reset, 0x80000000|ring_off=passive sample, or lane|(en<<8)|(strobe<<9); a1: (w6<<16)|w5 or ctx; a2: wr_snap */
 };
 
 enum fpvos_l1c_state {
@@ -154,6 +155,7 @@ struct fpvos_l1c_mbox {
     uint32_t door2_wr0;        /* +0xec: DOOR2_WR_CNT baseline latched at arm (0x521100e4 is free-running) */
     uint32_t lpf_check[2];     /* +0xf0..+0xf7: per port, RX LPF code written | read back from banks 5, 6 << 8, 16 | the ADC's filter bypassed << 24 */
     uint32_t fem_lna_mask;     /* +0xf8: bits[3:0] FEM LNA ON mask, bits[15:8] live Bank 1 RX, bits[23:16] live Bank 2 RX */
+    uint32_t iqmc_en_mask;     /* +0xfc: bits[3:0] active HW RX IQMC lane mask, bits[15:8] update gen */
 };
 
 _Static_assert(offsetof(struct fpvos_l1c_mbox, req_seq)  == 0x10u, "req_seq offset");
@@ -802,6 +804,122 @@ static inline int fpvos_l1c_tx_safety_check(const uint32_t *spi, uint32_t sc,
                                             uint32_t dc, uint32_t burst_ticks) {
     return fpvos_l1c_tx_safety_check_ex(spi, sc, (const uint32_t *)0, dc,
                                         burst_ticks, FPVOS_SCHED_TX_GAIN_MAX);
+}
+
+/* ---- Pure freestanding HW RXDFE per-antenna 1-tap RX IQMC helpers (zero float, zero 64-bit div) ----
+ * Silicon-verified via PA-OFF internal RFIC1 TX->RX loopback (`tx-safe rx-iqmc-probe`):
+ *   - d[6] bit 20 (`0x00100000`) = 1-tap IQMC bypass (`0` active, `1` bypassed)
+ *   - d[6] bit 21 (`0x00200000`) = separate wideband FIR bypass (MUST stay `1` bypassed!)
+ *   - d[13] = 0x80000000 | ((w5 & 0x0fff) << 16) | (w6 & 0x3fff)
+ *   - Transfer function: I' = I, Q' = (w6 * Q + w5 * I) / 2048 (0 DSP cycles). */
+#define FPVOS_L1C_RX_IQMC_W5_MAX     512
+#define FPVOS_L1C_RX_IQMC_W6_UNITY   0x0800u
+#define FPVOS_L1C_RX_IQMC_W6_MIN     1536u
+#define FPVOS_L1C_RX_IQMC_W6_MAX     2730u
+#define FPVOS_L1C_RX_IQMC_TLM_ADDR   0x733f81c0u
+#define FPVOS_L1C_RX_IQMC_TLM_MAGIC  0x434d5149u /* 'IQMC' */
+
+struct fpvos_rx_iqmc_tlm {
+    uint32_t magic;      /* +0x00: FPVOS_L1C_RX_IQMC_TLM_MAGIC */
+    uint32_t en_mask;    /* +0x04: bits[3:0] active HW RX IQMC mask, bits[15:8] L1C gen */
+    uint32_t updates;    /* +0x08: total updates posted by L1C */
+    uint32_t rollbacks;  /* +0x0c: monotonic safety-check rollbacks */
+    uint32_t w[4];       /* +0x10..+0x1f: ((uint32_t)w6 << 16) | (uint16_t)w5 */
+    uint32_t err[4];     /* +0x20..+0x2f: pre_err | (post_err << 16) */
+    uint32_t calls;      /* +0x30: total L1C sample_step calls */
+    uint32_t ok_bursts;  /* +0x34: bursts passing freshness + delay checks */
+    uint32_t solves;     /* +0x38: per-antenna solve() successes */
+    uint32_t last_var;   /* +0x3c: last mean I-variance on ant2 (diagnostic) */
+};
+_Static_assert(sizeof(struct fpvos_rx_iqmc_tlm) == 64u, "rx_iqmc_tlm size");
+
+static inline uint32_t fpvos_l1c_rx_iqmc_d13(int16_t w5, uint16_t w6) {
+    if (w5 >  FPVOS_L1C_RX_IQMC_W5_MAX) w5 =  FPVOS_L1C_RX_IQMC_W5_MAX;
+    if (w5 < -FPVOS_L1C_RX_IQMC_W5_MAX) w5 = -FPVOS_L1C_RX_IQMC_W5_MAX;
+    if (w6 < FPVOS_L1C_RX_IQMC_W6_MIN) w6 = FPVOS_L1C_RX_IQMC_W6_MIN;
+    if (w6 > FPVOS_L1C_RX_IQMC_W6_MAX) w6 = FPVOS_L1C_RX_IQMC_W6_MAX;
+    return 0x80000000u | (((uint32_t)(uint16_t)w5 & 0x0fffu) << 16) | ((uint32_t)w6 & 0x3fffu);
+}
+
+static inline uint32_t fpvos_l1c_isqrt32(uint32_t x) {
+    uint32_t res = 0u, bit = 1u << 30;
+    while (bit > x) bit >>= 2;
+    while (bit != 0u) {
+        if (x >= res + bit) {
+            x -= res + bit;
+            res = (res >> 1) + bit;
+        } else {
+            res >>= 1;
+        }
+        bit >>= 2;
+    }
+    return res;
+}
+
+static inline int fpvos_l1c_rx_iqmc_solve(uint64_t vi, uint64_t vq, int64_t cov,
+                                          uint32_t n_samps,
+                                          int16_t *out_w5, uint16_t *out_w6) {
+    if (out_w5) *out_w5 = 0;
+    if (out_w6) *out_w6 = FPVOS_L1C_RX_IQMC_W6_UNITY;
+    if (n_samps < 256u) return 0;
+    uint64_t min_var = (uint64_t)n_samps * 400u;
+    if (vi < min_var || vq < min_var) return 0;
+
+    while (vi > 0x0000ffffu || vq > 0x0000ffffu) {
+        vi >>= 1;
+        vq >>= 1;
+        cov >>= 1;
+    }
+    uint32_t vi_s = (uint32_t)vi;
+    uint32_t vq_s = (uint32_t)vq;
+    int32_t cov_s = (int32_t)cov;
+    if (vi_s == 0u || vq_s == 0u) return 0;
+    if (cov_s >  (int32_t)vi_s) cov_s =  (int32_t)vi_s;
+    if (cov_s < -(int32_t)vi_s) cov_s = -(int32_t)vi_s;
+
+    int32_t c_q15 = (cov_s * 32768) / (int32_t)vi_s;
+    if (c_q15 >  8192) c_q15 =  8192;
+    if (c_q15 < -8192) c_q15 = -8192;
+
+    int32_t rho2_q15 = (cov_s * c_q15) / (int32_t)vq_s;
+    if (rho2_q15 < 0) rho2_q15 = 0;
+    if (rho2_q15 > 2048) rho2_q15 = 2048;
+
+    uint32_t denom = (vq_s * (uint32_t)(32768 - rho2_q15)) >> 15;
+    if (denom == 0u) denom = 1u;
+
+    uint32_t ratio_q14 = (vi_s << 14) / denom;
+    if (ratio_q14 > 0x00010000u) ratio_q14 = 0x00010000u;
+
+    uint32_t g_q11 = fpvos_l1c_isqrt32(ratio_q14 << 8);
+    if (g_q11 < FPVOS_L1C_RX_IQMC_W6_MIN) g_q11 = FPVOS_L1C_RX_IQMC_W6_MIN;
+    if (g_q11 > FPVOS_L1C_RX_IQMC_W6_MAX) g_q11 = FPVOS_L1C_RX_IQMC_W6_MAX;
+
+    int32_t prod = (int32_t)g_q11 * c_q15;
+    int32_t w5 = -((prod + (prod >= 0 ? 16384 : -16384)) >> 15);
+    if (w5 >  FPVOS_L1C_RX_IQMC_W5_MAX) w5 =  FPVOS_L1C_RX_IQMC_W5_MAX;
+    if (w5 < -FPVOS_L1C_RX_IQMC_W5_MAX) w5 = -FPVOS_L1C_RX_IQMC_W5_MAX;
+
+    if (out_w5) *out_w5 = (int16_t)w5;
+    if (out_w6) *out_w6 = (uint16_t)g_q11;
+    return 1;
+}
+
+static inline void fpvos_l1c_rx_iqmc_compose(int16_t cur_w5, uint16_t cur_w6,
+                                             int16_t dw5, uint16_t dw6,
+                                             int16_t *out_w5, uint16_t *out_w6) {
+    int32_t full_w5 = (int32_t)dw5 + (((int32_t)dw6 * (int32_t)cur_w5 + 1024) >> 11);
+    int32_t full_w6 = ((int32_t)dw6 * (int32_t)cur_w6 + 1024) >> 11;
+    int32_t d5 = full_w5 - (int32_t)cur_w5;
+    int32_t d6 = full_w6 - (int32_t)cur_w6;
+    int32_t new_w5 = (int32_t)cur_w5 + ((d5 + (d5 >= 0 ? 1 : -1)) / 2);
+    int32_t new_w6 = (int32_t)cur_w6 + ((d6 + (d6 >= 0 ? 1 : -1)) / 2);
+    if (new_w5 >  FPVOS_L1C_RX_IQMC_W5_MAX) new_w5 =  FPVOS_L1C_RX_IQMC_W5_MAX;
+    if (new_w5 < -FPVOS_L1C_RX_IQMC_W5_MAX) new_w5 = -FPVOS_L1C_RX_IQMC_W5_MAX;
+    if (new_w6 < (int32_t)FPVOS_L1C_RX_IQMC_W6_MIN) new_w6 = (int32_t)FPVOS_L1C_RX_IQMC_W6_MIN;
+    if (new_w6 > (int32_t)FPVOS_L1C_RX_IQMC_W6_MAX) new_w6 = (int32_t)FPVOS_L1C_RX_IQMC_W6_MAX;
+    if (out_w5) *out_w5 = (int16_t)new_w5;
+    if (out_w6) *out_w6 = (uint16_t)new_w6;
 }
 
 #endif /* FPVOS_L1C_LITE_H */
