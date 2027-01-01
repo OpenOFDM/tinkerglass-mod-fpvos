@@ -577,6 +577,7 @@ twice at 5 MHz, over both symbols, 4 times at 10 and 8 times at 20 and 40. `fpvo
     further, so a repeated one would climb. "Down" takes the level as it is, also a higher one, so all of ours say that.
   - It stands in the header where the rate request stands, and only in replies that say nothing of the rate. So it never delays that one. A request for less goes
     into 3 replies, one for more into 6. The host sends 14 patterns once (`FPVOS_SAY_PWR_AT`), the AP puts the level together itself.
+    The check of 29 dBm does not come right that way (the air unit's table for it has zeros from 248 on), so 28 is asked for instead.
   - No less within 3 s of asking for more (longer each time if half bursts got lost within 10 s of a step down), nor within 1 s of another rate or width. None at 5 MHz: full power there.
   - The air unit announces its level in a control message we cannot read. The host passes on the reading in type 5 (1/4 dBm, up to 1.5 dB off on a P1). If it is more than 2 dB from what we
     asked for, it is taken as right. Three short answers in a row: it has no more, or is hot (kestrel-air allows 20 dBm then). That counts as its highest level until it says more, and we ask for all of it every 10 s only.

@@ -53,6 +53,9 @@
 #define FPVOS_PWR_SHORT        3u       /* so often in a row it did not go up as far as asked: not a lost request. It is hot, or has no more: that is
                                          * its highest level then, */
 #define FPVOS_PWR_CAP_US       10000000u /* and only so often it is asked for more, if that is needed */
+/* The modem puts a request together of its bits (FPVOS_SAY_PWR_AT()), which is right only as long as the check of the whole is the sum of theirs. The air
+ * unit's table for it has zeros from 248 on (fpvos_hop_crc()), and one level that can come up gets there. (13, 40 to 47 and 61 do too) */
+#define FPVOS_PWR_UNSAID       29
 #define FPVOS_PWR_UP_TIMES     6u       /* replies a request goes into */
 #define FPVOS_PWR_DOWN_TIMES   3u
 
@@ -111,6 +114,8 @@ static inline void fpvos_pwr_window(fpvos_air_pwr *a, uint64_t now) {
 
 /* Another highest level (0: leave it alone), or another fixed one. The air unit begins at the highest */
 static inline void fpvos_pwr_set(fpvos_air_pwr *a, int32_t most, int32_t fixed) {
+    most -= most == FPVOS_PWR_UNSAID;
+    fixed -= fixed == FPVOS_PWR_UNSAID;
     if (most == a->most && fixed == a->fixed) return;
     a->most = most;
     a->fixed = fixed;
@@ -133,6 +138,7 @@ static inline void fpvos_pwr_burst(fpvos_air_pwr *a, uint64_t now, int32_t snr) 
 }
 
 static inline int32_t fpvos_pwr_ask(fpvos_air_pwr *a, uint64_t now, int32_t level, uint32_t why) {
+    level -= level == FPVOS_PWR_UNSAID;
     a->last = a->fast;
     const int32_t gets = level < a->top ? level : a->top; /* "all of it" is always `most`: it may have more again than it had */
     if (gets > a->is) {
