@@ -52,6 +52,7 @@
 #define FPVOS_UI_AIR_PWR400      0x10u
 #define FPVOS_UI_AIR_MAXEXP      0x20u
 #define FPVOS_UI_AIR_ANTIFLICKER 0x40u
+#define FPVOS_UI_AIR_AR          0x80u
 
 /* Feature bits of its version message */
 #define FPVOS_UI_FEAT_CAM_IMU    0x04u /* the camera's IMU samples come with the pictures */
@@ -136,11 +137,18 @@ static inline float fpvos_ui_air_dbm(const fpvos_ui_air *a) {
 #define FPVOS_UI_FC_GPS   4u
 #define FPVOS_UI_FC_HOME  8u
 #define FPVOS_UI_FC_MODE  16u /* and whether it is armed */
+#define FPVOS_UI_FC_ATT   32u /* MSP_ATTITUDE */
+#define FPVOS_UI_FC_IMU   64u /* MSP_RAW_IMU */
 typedef struct {
     unsigned heard;          /* FPVOS_UI_FC_*: came since the reader last cleared this */
     int      cells, pack_mv, amps_ca; /* MSP_BATTERY_STATE; amps in 0.01 A */
-    int      alt_dm, speed_kmh, sats, dist_m;
-    int      armed;
+    int      alt_dm, alt_cm, speed_kmh, sats, dist_m;
+    int      gps_fix, gps_alt_m, gps_speed_cms, gps_course_cd;
+    int32_t  gps_lat_e7, gps_lon_e7;
+    int      att_roll_ddeg, att_pitch_ddeg, att_heading_deg;
+    int16_t  raw_accel[3], raw_gyro[3], raw_mag[3];
+    int      has_compass;    /* -1: unknown, 0: no, 1: yes (from MSP_STATUS sensors bit 2) */
+    int      armed, user1;   /* USER1 (box ID 40) */
     char     mode[5];        /* "ACRO", "ANGL", ...; empty: not known yet */
     uint32_t flags;
     uint8_t  have_flags, n_boxes, box[32];

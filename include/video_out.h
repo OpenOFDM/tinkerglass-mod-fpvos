@@ -121,6 +121,17 @@ int fpvos_video_panel_reset(void);
  * the time from that until it was decoded (and enlarged), and from there until the display took it. Returns 0 if there is none. */
 int fpvos_video_timing(fpvos_video_out *v, uint64_t *pts_us, uint32_t *decoder_us, uint32_t *panel_us);
 
+/* Optional throttled NV12 luma tap (for AR optical flow). Callback must be fast (copy/shrink only). */
+typedef void (*fpvos_video_luma_cb)(const uint8_t *y_plane, int w, int h, int stride, uint64_t air_cap_us, void *ctx);
+void fpvos_video_set_luma_tap(fpvos_video_out *v, fpvos_video_luma_cb cb, void *ctx, uint32_t min_interval_us);
+
+/* Dedicated hardware AR plane (OSD0, 960x540 ARGB8888 hardware-scaled 2x to 1920x1080 by LCDC).
+ * Returns 0 on success, -1 if unavailable (caller falls back to CPU NEON blit on GFX1). */
+int  fpvos_video_ar_plane_open(fpvos_video_out *v, int w, int h);
+int  fpvos_video_ar_plane_push(fpvos_video_out *v, const uint32_t *argb, int w, int h,
+                               const uint64_t *dirty_tiles, int tiles_x, int tiles_y, int tile_sz);
+void fpvos_video_ar_plane_close(fpvos_video_out *v);
+
 #ifdef __cplusplus
 }
 #endif

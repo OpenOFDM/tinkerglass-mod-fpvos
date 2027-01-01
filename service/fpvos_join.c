@@ -295,6 +295,8 @@ typedef struct {
     uint16_t         strip_picture;
     uint32_t         lead_sent;     /* the last request to its camera */
     int              lead_holds;    /* it was asked to hold it */
+    int              ar_sent;       /* last KA_CMD_AR sent (-1: none) */
+    uint32_t         ar_run;        /* air unit's run ID when AR was sent */
     int              turn;          /* the picture is to be turned: the video mode has to be sent again */
     int              armed;         /* 1: the flight controller is, as far as the air unit's power tells */
     char             vtx[96];       /* what run/fpvos/vtx says */
@@ -1231,6 +1233,26 @@ static void join_lead(join_ctx *c, int linked) {
     c->lead_sent = seq;
     if ((period != 0u) != c->lead_holds) printf("join: camera: %s\n", period ? "asking the air unit to hold it to this screen" : "letting it go");
     c->lead_holds = period != 0u;
+}
+
+/* AR Gates (KA_CMD_AR = 0x47): tell an air unit that advertises ar=1 whether AR racing is active */
+static void join_ar(join_ctx *c, int linked) {
+    if (!linked || !c->live_tx) { c->ar_sent = -1; return; }
+    pthread_mutex_lock(&c->rx_mu);
+    const ar8030_air_report air = fpvos_rx_osd(c->rx)->air;
+    pthread_mutex_unlock(&c->rx_mu);
+    if (!(air.has & AR8030_AIR_AR)) return;
+    const int want = fpvos_ui_ar_wanted(c->ui) ? 1 : 0;
+    if (want == c->ar_sent && air.run == c->ar_run) return;
+    const uint8_t d = (uint8_t)want;
+    pthread_mutex_lock(&c->s_mu);
+    const int busy = c->link.set_left != 0u;
+    if (!busy) fpvos_link_ask_set(&c->link, AR8030_CMD_AR, &d, 1u);
+    pthread_mutex_unlock(&c->s_mu);
+    if (busy) return;
+    c->ar_sent = want;
+    c->ar_run = air.run;
+    printf("join: ar: telling air unit AR gates %s\n", want ? "ON" : "OFF");
 }
 
 /* "Max MCS" and "Link profile": the modem takes them up as the link runs */
@@ -2426,6 +2448,7 @@ static void *join_ctl_worker(void *arg) {
         c->keys_was = keys;
         if (c->mode.width && !login) join_mode(c, k, now);
         if (c->session && c->vout) join_lead(c, !login && !unpaired);
+        if (c->session && c->ui) join_ar(c, !login && !unpaired);
         if (login) k->video_t0 = now;
         if (!login && now - k->last_key >= JOIN_KEY_EVERY_US) {
             fpvos_rx_stats ks;

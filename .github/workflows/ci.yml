@@ -118,6 +118,11 @@ jobs:
           /tmp/fpvos_combine_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_rx_gain_test.c -o /tmp/fpvos_rx_gain_test -lm
           /tmp/fpvos_rx_gain_test
+          cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude -Igen \
+            test/fpvos_ar_test.c service/fpvos_ar_imu.c service/fpvos_ar_course.c service/fpvos_ar_pose.c \
+            service/fpvos_ar_ekf.c service/fpvos_ar_flow.c service/fpvos_ar_session.c service/fpvos_ar_render.c \
+            -lm -lpthread -o /tmp/fpvos_ar_test
+          /tmp/fpvos_ar_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen \
             service/ar8030_dsp_rx.c service/ar8030_tx.c service/ar8030_ldpc.c service/ar8030_osd.c \
             service/open8030_mac.c service/open8030_dev.c test/fpvos_l1c_lite_test.c \

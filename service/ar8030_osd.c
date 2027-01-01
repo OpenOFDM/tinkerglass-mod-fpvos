@@ -121,6 +121,7 @@ static uint32_t camera_has(const char *v, const char *e) {
 static void info_read(ar8030_osd_parser *p, size_t body) {
     static const struct { const char *key; uint32_t bit; } k_flags[] = {
         { "maxexp", AR8030_AIR_MAXEXP }, { "antiflicker", AR8030_AIR_FLICKER }, { "pwr400", AR8030_AIR_PWR400 },
+        { "ar", AR8030_AIR_AR },
     };
     ar8030_air_report *a = &p->air;
     const uint8_t *f = p->info, *end = f + 6u + body;

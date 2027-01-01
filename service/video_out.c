@@ -43,9 +43,13 @@
 
 #define PANEL_W       1920
 #define PANEL_H       1080
+#define PLANE_OSD0    0
 #define PLANE_VIDEO0  4
 #define PLANE_GFX1    6
 #define N_OVER_BUFS   3
+#define AR_LUMA_W     480
+#define AR_LUMA_H     270
+#define AR_LUMA_STRIDE 512 /* 256-aligned for c2d NV12 */
 #define PIXFMT_ARGB8  20015u
 #define ACQUIRE_MODE  6
 #define N_STRM_BUFS   8
@@ -80,6 +84,17 @@ typedef struct __attribute__((packed)) {
     int32_t  voffset;
 } disp_blend_t;
 
+typedef struct __attribute__((packed)) {
+    uint32_t x, y, w, h;
+} disp_win_t;
+
+typedef struct __attribute__((packed)) {
+    uint32_t enable;
+    uint32_t pad;
+    uint32_t type;
+    uint32_t w, h;
+} disp_scale_t;
+
 static struct {
     int loaded;
     int (*initialize)(hal_dev_t *tbl);
@@ -96,6 +111,8 @@ static struct {
     int (*reg_pop_cb)(void *disp, int8_t plane, disp_pop_cb cb, void *user);
     int (*push_frame)(void *disp, int8_t plane, void *fb);
     int (*blending_set)(void *disp, int8_t plane, void *cfg);
+    int (*scale_set)(void *disp, int8_t plane, void *cfg);   /* may be missing */
+    int (*dispwin_set)(void *disp, int8_t plane, void *cfg); /* may be missing */
     int (*wait_sync)(void *disp); /* may be missing */
     int (*mem_sync)(void *mem, int dir); /* may be missing */
 } H;
@@ -145,6 +162,20 @@ struct fpvos_video_out {
     video_dec *dec;     /* the decoders' program */
     atomic_int dec_gone, dec_dead; /* it ended by itself; the decoder for whole pictures did not start */
     video_buf buf[N_BUFS]; /* under mu */
+    fpvos_video_luma_cb luma_cb;
+    void               *luma_ctx;
+    uint32_t            luma_interval_us;
+    uint64_t            luma_last_us;
+    fpvos_enlarge       luma_c2d;
+    int                 luma_c2d_open;
+    void               *luma_desc;
+    void               *luma_va;
+    /* Dedicated hardware-scaled AR plane (OSD0, 960x540 -> 1920x1080) */
+    int8_t              ar_plane;
+    int                 ar_w, ar_h, ar_next;
+    void               *ar_fb[N_OVER_BUFS];
+    void               *ar_va[N_OVER_BUFS];
+    uint64_t            ar_stale[N_OVER_BUFS][128]; /* up to 8192 tiles */
     int buf_n;
     int paused, working; /* under mu: nobody takes a picture up; who has one in hand */
     int w, h, stride;
@@ -290,6 +321,10 @@ static int hal_load_once(int decoders) {
     memcpy(&H.wait_sync, &tg_, sizeof tg_);
     void *ms = dlsym(hh, "duss_hal_mem_sync");
     memcpy(&H.mem_sync, &ms, sizeof ms);
+    void *sc = dlsym(hh, "duss_hal_display_plane_scale_set");
+    memcpy(&H.scale_set, &sc, sizeof sc);
+    void *dw = dlsym(hh, "duss_hal_display_plane_dispwin_set");
+    memcpy(&H.dispwin_set, &dw, sizeof dw);
     if (video_dec_symbols(hh, vc) != 0) {
         fprintf(stderr, "video_out: decoder symbols missing\n");
         return -1;
@@ -451,6 +486,50 @@ int fpvos_video_overlay_show(fpvos_video_out *v, const uint32_t *argb) { return 
 
 int fpvos_video_overlay_show_dirty(fpvos_video_out *v, const uint32_t *argb, const fpvos_ink *dirty) {
     return overlay_push(v, argb, dirty);
+}
+
+void fpvos_video_set_luma_tap(fpvos_video_out *v, fpvos_video_luma_cb cb, void *ctx, uint32_t min_interval_us) {
+    if (!v) return;
+    pthread_mutex_lock(&v->mu);
+    v->luma_cb = cb;
+    v->luma_ctx = ctx;
+    v->luma_interval_us = min_interval_us;
+    v->luma_last_us = 0u;
+    if (cb && !v->luma_c2d_open && g_hal_lib && v->ion) {
+        if (fpvos_enlarge_open(&v->luma_c2d, g_hal_lib, AR_LUMA_W) == 0) {
+            const uint32_t y_sz = AR_LUMA_STRIDE * AR_LUMA_H;
+            const uint32_t total_sz = y_sz + y_sz / 2u;
+            void *f = calloc(1, FRM_DESC_SZ);
+            if (f && H.mem_alloc(v->ion, (void **)((uint8_t *)f + FRM_MEM), total_sz, 0x80, 0, 0) == 0 &&
+                H.mem_map(PTR(f, FRM_MEM), &v->luma_va) == 0 && v->luma_va) {
+                hal_frame_describe(f, AR_LUMA_W, AR_LUMA_H, AR_LUMA_STRIDE);
+                U32(f, FRM_VALID_A) = y_sz;
+                U32(f, FRM_VALID_B) = y_sz / 2u;
+                v->luma_desc = f;
+                v->luma_c2d_open = 1;
+            } else {
+                free(f);
+            }
+        }
+    }
+    pthread_mutex_unlock(&v->mu);
+}
+
+int fpvos_video_ar_plane_open(fpvos_video_out *v, int w, int h) {
+    /* Both G3 (zv902) and N3 (zv300) share the unified GFX1 HUD-over-AR compositor path. */
+    (void)v; (void)w; (void)h;
+    return -1;
+}
+
+int fpvos_video_ar_plane_push(fpvos_video_out *v, const uint32_t *argb, int w, int h,
+                              const uint64_t *dirty_tiles, int tiles_x, int tiles_y, int tile_sz) {
+    (void)v; (void)argb; (void)w; (void)h;
+    (void)dirty_tiles; (void)tiles_x; (void)tiles_y; (void)tile_sz;
+    return -1;
+}
+
+void fpvos_video_ar_plane_close(fpvos_video_out *v) {
+    (void)v;
 }
 
 static void gui_hide_end(int fd) {
@@ -654,13 +733,49 @@ static void show_picture(fpvos_video_out *v, void *desc, uint64_t pts, uint64_t 
         v->ready_pts = pts;
         v->ready_us = now;
     }
-    for (int i = 0; !v->follow && v->lead_fastest > 0.0 && v->arrived_n < N_ARRIVED && i < N_TIMINGS; i++) {
+    uint64_t cap_us = 0u;
+    void *luma_va = NULL;
+    fpvos_video_luma_cb luma_cb = NULL;
+    void *luma_ctx = NULL;
+    for (int i = 0; i < N_TIMINGS; i++) {
         if (!v->captured[i].us || v->captured[i].pts != pts) continue;
-        v->arrived[v->arrived_n++] = (fpvos_lead_arrival){ .t_us = now, .cap_us = v->captured[i].us };
-        v->captured[i].us = 0u;
+        cap_us = v->captured[i].us;
+        if (!v->follow && v->lead_fastest > 0.0 && v->arrived_n < N_ARRIVED) {
+            v->arrived[v->arrived_n++] = (fpvos_lead_arrival){ .t_us = now, .cap_us = cap_us };
+            v->captured[i].us = 0u;
+        }
         break;
     }
+    if (v->luma_cb && cap_us && now - v->luma_last_us >= v->luma_interval_us) {
+        for (int b = 0; b < N_BUFS; b++) {
+            if (v->buf[b].desc == desc && v->buf[b].va) {
+                luma_va = v->buf[b].va;
+                luma_cb = v->luma_cb;
+                luma_ctx = v->luma_ctx;
+                v->luma_last_us = now;
+                break;
+            }
+        }
+    }
     pthread_mutex_unlock(&v->mu);
+
+    if (luma_cb && luma_va) {
+        int c2d_ok = 0;
+        if (v->luma_c2d_open && v->luma_desc && v->luma_va) {
+            if (fpvos_enlarge_scaled(&v->luma_c2d, v->luma_desc, desc, AR_LUMA_W, AR_LUMA_H) == 0) {
+                if (H.mem_sync) (void)H.mem_sync(PTR(v->luma_desc, FRM_MEM), 0);
+                luma_cb((const uint8_t *)v->luma_va, AR_LUMA_W, AR_LUMA_H, AR_LUMA_STRIDE, cap_us, luma_ctx);
+                c2d_ok = 1;
+            } else {
+                printf("video_out: luma c2d downscale failed, falling back to CPU shrink\n");
+                v->luma_c2d_open = 0;
+            }
+        }
+        if (!c2d_ok) {
+            if (H.mem_sync) (void)H.mem_sync(PTR(desc, FRM_MEM), 0);
+            luma_cb((const uint8_t *)luma_va, (int)U32(desc, FRM_W), (int)U32(desc, FRM_H), (int)U32(desc, FRM_STRIDE), cap_us, luma_ctx);
+        }
+    }
 
     if (v->box) move_layer(v, desc);
     else if (atomic_exchange(&v->place_due, 0)) (void)place(v, v->show_w, v->show_h);
@@ -1440,6 +1555,7 @@ fpvos_video_out *fpvos_video_open(int codec, int width, int height, int hide_gui
 
     v->hide_fd = -1;
     v->over_plane = -1;
+    v->ar_plane = -1;
     pthread_mutex_init(&v->lease_mu, NULL);
     v->panel.guard = -1;
     v->plane = PLANE_VIDEO0;
@@ -1658,6 +1774,7 @@ void fpvos_video_close(fpvos_video_out *v) {
 
     if (v->disp) {
         if (v->over_plane >= 0) (void)H.release_plane(v->disp, v->over_plane);
+        if (v->ar_plane >= 0) (void)H.release_plane(v->disp, v->ar_plane);
         (void)H.release_plane(v->disp, v->plane);
         (void)H.display_close(v->disp_dev, &v->disp);
     }

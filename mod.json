@@ -116,6 +116,15 @@
           "service/fpvos_osd_link.c",
           "service/fpvos_hud.c",
           "service/fpvos_streamrec.c",
+          "service/fpvos_ar.c",
+          "service/fpvos_ar_imu.c",
+          "service/fpvos_ar_course.c",
+          "service/fpvos_ar_pose.c",
+          "service/fpvos_ar_ekf.c",
+          "service/fpvos_ar_flow.c",
+          "service/fpvos_ar_session.c",
+          "service/fpvos_ar_render.c",
+          "service/fpvos_trick.c",
           "service/fpvos_ui*.c"
         ],
         "include": [

@@ -20,6 +20,7 @@
 
 #include "ar8030_osd.h"
 #include "fpvos_layers.h"
+#include "fpvos_trick.h"
 #include "fpvos_ui_menu.h"
 
 #define FPVOS_UI_HUD_W      1920
@@ -232,6 +233,8 @@ void        fpvos_ui_hud_panels(const fpvos_ui_hud *h, uint32_t *to, fpvos_panel
 void        fpvos_ui_hud_place(fpvos_ui_hud *h, int up, int inset, int scale);
 /* The time at the top of the screen and a line of the receiver's own figures in the top left corner; either may be "". */
 void        fpvos_ui_hud_corner(fpvos_ui_hud *h, uint32_t *px, int theme, const char *clock, const char *stats);
+/* Compact freestyle Trick Score badge (top-right) and fading callout banner (upper-center). */
+void        fpvos_ui_hud_trick(const fpvos_ui_hud *h, uint32_t *px, int theme, const fpvos_trick_hud *tr);
 /* Puts the screen shown with no picture behind what is in px: the theme's ground, the wordmark and one line under it,
  * `head` in the text's colour and `tail` in the accent. alpha: 255 hides the picture, less lets it through (the fade into
  * the first one). side: -1 none, 0 or 1 the side whose menu panel is open, which the wordmark moves away from. */
