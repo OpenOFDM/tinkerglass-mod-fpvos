@@ -16,14 +16,15 @@ typedef struct {
     void *disp;
     int (*timing_get)(void *, void *);
     int (*timing_set)(void *, void *);
+    int (*mode_get)(void *, void *); /* may be missing */
     int (*mode_set)(void *, void *);
     int (*output)(void *, unsigned char);
     int (*wait_sync)(void *);
     int h, v;           /* the timing set, 0: its own */
     int again;
     int guard;          /* socket to the guard process, -1: none */
-    int found_other;    /* DJI's software had left it at another rate than its 100 Hz: `found`, which it gets back */
-    uint32_t found[64];
+    uint32_t found_other; /* DJI's software had left it in another mode than its 100 Hz: that one's number, which it gets back; 0: none */
+    double found_rate;
 } panel_out;
 
 /* `hal`: libduml_hal.so, `disp`: the open display. Prints the refresh rate. Returns -1 if this is not the panel we know, or

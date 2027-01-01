@@ -33,6 +33,9 @@ static const uint32_t k_timing[T_WORDS] = { 237600, 1920, 2040, 2084, 0, 0, 1080
  * the kernel both report the new: 9 of 16 were right, and 32 of 32 after waiting for a refresh. */
 #define START_US 100.0
 
+/* The mode's number while the timing is one's own. To go back to it is no way back: it has no numbers then, and the panel stands still. */
+#define MODE_OWN 1000u
+
 static double mono_us(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
@@ -52,6 +55,7 @@ static void load(panel_out *p, void *hal, void *disp) {
 #define SYM(f, name) do { void *s_ = dlsym(hal, name); memcpy(&p->f, &s_, sizeof s_); } while (0)
     SYM(timing_get, "duss_hal_display_timing_detail_get");
     SYM(timing_set, "duss_hal_display_timing_detail_set");
+    SYM(mode_get, "duss_hal_display_timing_get");
     SYM(mode_set, "duss_hal_display_timing_set");
     SYM(output, "duss_hal_display_output_ctrl");
     SYM(wait_sync, "duss_hal_display_wait_sync_signal");
@@ -66,8 +70,9 @@ int panel_out_open(panel_out *p, void *hal, void *disp) {
     if (!p->timing_set || !p->mode_set || !p->output || !p->wait_sync) return -1;
     if (w[T_KHZ] != k_timing[T_KHZ] || w[T_W] != k_timing[T_W] || w[T_ROWS] != k_timing[T_ROWS] || rate(p) <= 0.0) return -1;
     if (fabs(rate(p) - 100.0) >= 1.0) { /* the same panel, left at another of DJI's rates */
-        memcpy(p->found, w, sizeof w);
-        p->found_other = 1;
+        uint32_t m[64] = { 0 };
+        if (p->mode_get && p->mode_get(disp, m) == 0 && m[0] != MODE_OWN) p->found_other = m[0]; /* 0: it gets its 100 Hz */
+        p->found_rate = rate(p);
     }
     return 0;
 }
@@ -185,14 +190,14 @@ static int own_again(panel_out *p) {
     return -1;
 }
 
-/* From its own 100 Hz to the rate it had when we came. If that fails it is left at 100 Hz, which is right for DJI's software too. */
+/* From its own 100 Hz to the mode it had when we came: by its number, for the same timing set as one's own would leave it in MODE_OWN.
+ * If that fails it is left at 100 Hz, which is right for DJI's software too. */
 static int found_again(panel_out *p) {
-    const double want = p->found[T_KHZ] * 1e3 / ((double)p->found[T_H] * p->found[T_V]);
+    const double want = p->found_rate;
     for (int i = 0; i < 5; i++) {
-        uint32_t w[64];
-        memcpy(w, p->found, sizeof w);
+        uint32_t w[64] = { p->found_other };
         (void)p->wait_sync(p->disp);
-        const int r = p->output(p->disp, 0) != 0 || p->timing_set(p->disp, w) != 0;
+        const int r = p->mode_set(p->disp, w);
         const int o = output_on(p); /* in any case */
         usleep(35000);
         if (!r && o == 0 && fabs(rate(p) - want) < 0.5 && fabs(seen_rate(p) - want) < 3.0) return 0;
