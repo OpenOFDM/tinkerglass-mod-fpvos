@@ -63,6 +63,7 @@ typedef enum {
     FPVOS_ROW_AR_GHOST,  /* AR Best-lap ghost: 0 off, 1 on */
     FPVOS_ROW_AR_FOV,    /* AR camera horizontal FOV, degrees (110..160, default 128) */
     FPVOS_ROW_AR_RECORD, /* AR .kar flight recording: 0 off, 1 on */
+    FPVOS_ROW_TRICK_SCORE, /* Freestyle Trick Score: 0 off, 1 on (fpvos_trick.h) */
     FPVOS_ROW_LICENCE, FPVOS_ROW_ZONE, /* fpvos_ui_region.h; the zone is kept by its name */
     FPVOS_ROW_AREA, FPVOS_ROW_COUNTRY,  /* the zone's: not kept */
     /* camera and encoder: sent once, kept here and sent again to an air unit that reports another value */
@@ -73,12 +74,13 @@ typedef enum {
     /* kept by the air unit itself */
     FPVOS_ROW_MODE = FPVOS_ROW_KEPT, FPVOS_ROW_ASPECT, FPVOS_ROW_PWR_MODE, FPVOS_ROW_PWR, FPVOS_ROW_STANDBY,
     FPVOS_ROW_CHANNEL, FPVOS_ROW_CHANNEL_MODE, FPVOS_ROW_BIND, FPVOS_ROW_SEARCH, FPVOS_ROW_RECORD, FPVOS_ROW_STATS,
+    FPVOS_ROW_TRICK_LIBRARY,
     FPVOS_ROW_COUNT,
     FPVOS_ROW_NONE = -1
 } fpvos_ui_menu_set;
 
 /* What the menu asks of its owner */
-typedef enum { FPVOS_ACT_SEND, FPVOS_ACT_BIND, FPVOS_ACT_MOVE, FPVOS_ACT_SAVE, FPVOS_ACT_SEARCH, FPVOS_ACT_RECORD, FPVOS_ACT_CH_MODE } fpvos_act_type;
+typedef enum { FPVOS_ACT_SEND, FPVOS_ACT_BIND, FPVOS_ACT_MOVE, FPVOS_ACT_SAVE, FPVOS_ACT_SEARCH, FPVOS_ACT_RECORD, FPVOS_ACT_CH_MODE, FPVOS_ACT_TRICK_RESET } fpvos_act_type;
 typedef struct {
     uint8_t type, cmd, len, data[6]; /* SEND: an air command */
     int     channel;                 /* MOVE; CH_MODE: FPVOS_CH_AUTO, FPVOS_CH_HOP or FPVOS_UI_CH_FIXED */
@@ -117,6 +119,7 @@ typedef struct {
     int channel_count;
     const fpvos_ui_air *air;
     int strips_failed; /* a number of strips that is not tried again, 0: none */
+    int trick_unlocked, trick_total, trick_best; /* Trick Library summary for the menu */
 } fpvos_ui_menu_world;
 
 typedef struct {

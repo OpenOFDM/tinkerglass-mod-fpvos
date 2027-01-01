@@ -124,6 +124,7 @@
           "service/fpvos_ar_flow.c",
           "service/fpvos_ar_session.c",
           "service/fpvos_ar_render.c",
+          "service/fpvos_trick.c",
           "service/fpvos_ui*.c"
         ],
         "include": [

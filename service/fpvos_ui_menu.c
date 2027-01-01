@@ -70,6 +70,7 @@ static const setting_t SETTINGS[] = {
     { FPVOS_ROW_AR_GHOST, "AR Ghost", "ar_ghost", 0, 0, 0 },
     { FPVOS_ROW_AR_FOV, "AR Lens FOV", "ar_fov_deg", 0, 0, 0 },
     { FPVOS_ROW_AR_RECORD, "AR Record (.kar)", "ar_record", 0, 0, 0 },
+    { FPVOS_ROW_TRICK_SCORE, "Trick Score", "trick_score", 0, 0, 0 },
     { FPVOS_ROW_PICTURE, "Picture Size", "picture_size", 0, 0, 0 },
     { FPVOS_ROW_SYNC, "Refresh Sync", "refresh_sync", 0, 0, 0 },
     { FPVOS_ROW_LICENCE, "Amateur Licence", "amateur_licence", 0, 0, 0 },
@@ -101,6 +102,7 @@ static const setting_t SETTINGS[] = {
     { FPVOS_ROW_SEARCH, "Find Air Unit", "", 0, 0, 0 },
     { FPVOS_ROW_RECORD, "Record", "", 0, 0, 0 },
     { FPVOS_ROW_STATS, "Stats", "", 0, 0, 0 },
+    { FPVOS_ROW_TRICK_LIBRARY, "Trick Library", "", 0, 0, 0 },
 };
 
 static const char *const R_NO_LINK = "Connect an air unit.";
@@ -266,7 +268,8 @@ static int32_t value_now(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, i
     case FPVOS_ROW_WIDTH: return m->want[id] != FPVOS_UI_MENU_UNSET ? m->want[id] : m->width_default;
     case FPVOS_ROW_SOURCE: return m->want[id] != FPVOS_UI_MENU_UNSET ? m->want[id] : m->source_default;
     case FPVOS_ROW_PICTURE: case FPVOS_ROW_LICENCE: case FPVOS_ROW_SYNC: case FPVOS_ROW_DYNAMIC:
-    case FPVOS_ROW_AR_GATES: case FPVOS_ROW_AR_COURSE: case FPVOS_ROW_AR_GHOST: case FPVOS_ROW_AR_FOV: case FPVOS_ROW_AR_RECORD: return m->want[id];
+    case FPVOS_ROW_AR_GATES: case FPVOS_ROW_AR_COURSE: case FPVOS_ROW_AR_GHOST: case FPVOS_ROW_AR_FOV: case FPVOS_ROW_AR_RECORD:
+    case FPVOS_ROW_TRICK_SCORE: return m->want[id];
     case FPVOS_ROW_ZONE: return zone_of(m);
     case FPVOS_ROW_AREA: return zone_of(m) < 0 ? -1 : fpvos_zones[zone_of(m)].area;
     case FPVOS_ROW_COUNTRY: return zone_of(m) < 0 ? -1 : fpvos_zones[zone_of(m)].country;
@@ -345,7 +348,8 @@ void fpvos_ui_menu_list(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, in
     case FPVOS_ROW_DYNAMIC: add(c, 0, "OFF"); add(c, 1, "SMALL"); add(c, 2, "MEDIUM"); add(c, 3, "EXTREME"); break;
     case FPVOS_ROW_AR_GATES:
     case FPVOS_ROW_AR_GHOST:
-    case FPVOS_ROW_AR_RECORD: add(c, 0, "OFF"); add(c, 1, "ON"); break;
+    case FPVOS_ROW_AR_RECORD:
+    case FPVOS_ROW_TRICK_SCORE: add(c, 0, "OFF"); add(c, 1, "ON"); break;
     case FPVOS_ROW_AR_COURSE:
         add(c, 0, "NONE"); add(c, -4, "DEMO (NO GPS)"); add(c, -1, "RECORD NEW"); add(c, -2, "FINISH REC"); add(c, -3, "TO GATE 1");
         for (int i = 1; i <= 8; i++) { char b[16]; snprintf(b, sizeof b, "COURSE %d", i); add(c, i, b); }
@@ -712,7 +716,14 @@ static void other_rows(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, int
         control(m, w, out, n, FPVOS_ROW_AR_GHOST, NULL);
         control(m, w, out, n, FPVOS_ROW_AR_FOV, NULL);
         control(m, w, out, n, FPVOS_ROW_AR_RECORD, NULL);
-        LATER("Trick Score", "Trick Library");
+        control(m, w, out, n, FPVOS_ROW_TRICK_SCORE, NULL);
+        {
+            fpvos_ui_menu_row *r = row_new(out, n, "Trick Library");
+            const int total = w->trick_total > 0 ? w->trick_total : 8;
+            r->id = FPVOS_ROW_TRICK_LIBRARY;
+            r->action = w->trick_unlocked > 0 || w->trick_best > 0;
+            snprintf(r->value, sizeof r->value, "%d/%d  BEST %d", w->trick_unlocked, total, w->trick_best);
+        }
         break;
     case FPVOS_TAB_DISPLAY:
         control(m, w, out, n, FPVOS_ROW_THEME, NULL);
@@ -863,6 +874,8 @@ static const char *help_of(const char *name) {
         { "Max Bandwidth", "Widest radio channel to use. Wider carries more bitrate and reaches less far." },
         { "VRX Radio Firmware", "The radio program these goggles run." },
         { "Auto Standby", "The air unit sends at low power until you arm." },
+        { "Trick Score", "Detects freestyle flips, rolls, yaw spins, split-S, powerloops and inverted hangs in flight." },
+        { "Trick Library", "Unlocked freestyle tricks and best session score. Press OK to reset." },
     };
     for (int i = 0; i < COUNT(help); i++)
         if (!strcmp(help[i].name, name)) return help[i].text;
@@ -1006,6 +1019,7 @@ static void choose(fpvos_ui_menu *m, const fpvos_ui_menu_world *w, int id, int32
 int fpvos_ui_menu_live(int id) {
     return id == FPVOS_ROW_HUD || id == FPVOS_ROW_OSD || id == FPVOS_ROW_THEME || id == FPVOS_ROW_CROSSHAIR || id == FPVOS_ROW_DYNAMIC ||
            id == FPVOS_ROW_AR_GATES || id == FPVOS_ROW_AR_GHOST || id == FPVOS_ROW_AR_FOV || id == FPVOS_ROW_AR_RECORD ||
+           id == FPVOS_ROW_TRICK_SCORE ||
            (id >= FPVOS_ROW_VOLTS && id <= FPVOS_ROW_ALERT_LINK);
 }
 
@@ -1128,6 +1142,9 @@ void fpvos_ui_menu_key(fpvos_ui_menu *m, const fpvos_ui_menu_world *w, fpvos_btn
         } else if (r && r->action && r->id == FPVOS_ROW_RECORD) {
             const fpvos_ui_menu_act a = { .type = FPVOS_ACT_RECORD };
             act(m, &a);
+        } else if (r && r->action && r->id == FPVOS_ROW_TRICK_LIBRARY) {
+            const fpvos_ui_menu_act a = { .type = FPVOS_ACT_TRICK_RESET };
+            act(m, &a);
         } else if (r && r->editable) {
             fpvos_ui_menu_choices c;
             fpvos_ui_menu_list(m, w, r->id, &c);
@@ -1186,6 +1203,7 @@ void fpvos_ui_menu_init(fpvos_ui_menu *m) {
     m->want[FPVOS_ROW_AR_GHOST] = 1;
     m->want[FPVOS_ROW_AR_FOV] = 128;
     m->want[FPVOS_ROW_AR_RECORD] = 1;
+    m->want[FPVOS_ROW_TRICK_SCORE] = 0;
     m->want[FPVOS_ROW_PICTURE] = 100;
     m->want[FPVOS_ROW_SYNC] = 1;
     m->want[FPVOS_ROW_LICENCE] = 0;

@@ -2145,3 +2145,49 @@ void fpvos_ui_hud_label(const fpvos_ui_hud *h, uint32_t *px, int size, float x, 
     if (align) x -= (float)text_width(f, s) * (align == 1 ? 0.5f : 1.0f);
     glyphs(surf, f, x, base, s, rgb, 0.0f, 1.0f);
 }
+
+void fpvos_ui_hud_trick(const fpvos_ui_hud *h, uint32_t *px, int theme, const fpvos_trick_hud *tr) {
+    if (!h || !px || !tr || !tr->active) return;
+    const theme_t *t = &THEMES[theme >= 0 && theme < FPVOS_UI_HUD_THEMES ? theme : 0];
+
+    /* Top-right compact score badge (clear of top-left debug, top-center clock, and lower side panels). */
+    char score_str[32], best_str[32], combo_str[12];
+    snprintf(score_str, sizeof score_str, "TRICK %d", tr->score);
+    snprintf(best_str, sizeof best_str, "BEST %d", tr->best_score);
+    combo_str[0] = 0;
+    if (tr->combo > 1) snprintf(combo_str, sizeof combo_str, "%dX", tr->combo);
+
+    const float score_w = fpvos_ui_hud_advance(h, 23, score_str);
+    const float best_w = fpvos_ui_hud_advance(h, 17, best_str);
+    const float combo_w = combo_str[0] ? fpvos_ui_hud_advance(h, 23, combo_str) + 14.0f : 0.0f;
+    const float inner_w = fmaxf(score_w + combo_w, best_w);
+    const int pad = 16;
+    const int bw = (int)inner_w + pad * 2;
+    const int bh = 66;
+    const int x1 = FPVOS_UI_HUD_W - 28;
+    const int x0 = x1 - (bw < 176 ? 176 : bw);
+    const int y0 = 22;
+
+    fpvos_ui_hud_box(px, x0, y0, x1, y0 + bh, t->ground, 0.72f);
+    fpvos_ui_hud_box(px, x0, y0, x1, y0 + 3, t->accent, 0.95f);
+    if (combo_str[0]) {
+        fpvos_ui_hud_label(h, px, 23, (float)(x0 + pad), (float)(y0 + 32), 0, combo_str, t->accent, 1.0f);
+    }
+    fpvos_ui_hud_label(h, px, 23, (float)(x1 - pad), (float)(y0 + 32), 2, score_str, t->text, 1.0f);
+    fpvos_ui_hud_label(h, px, 17, (float)(x1 - pad), (float)(y0 + 56), 2, best_str, t->quiet, 0.95f);
+
+    /* Upper-center fading callout banner on newly landed tricks. */
+    if (tr->callout[0] && tr->callout_alpha > 0.01f) {
+        const float a = clamp01(tr->callout_alpha);
+        char banner[48];
+        snprintf(banner, sizeof banner, "%s  +%d", tr->callout, tr->callout_pts);
+        const float tw = fpvos_ui_hud_advance(h, 25, banner);
+        const int cw = (int)tw + 40;
+        const int cx = FPVOS_UI_HUD_W / 2;
+        const int cy0 = 96;
+        const int ch = 48;
+        fpvos_ui_hud_box(px, cx - cw / 2, cy0, cx + cw / 2, cy0 + ch, t->ground, 0.76f * a);
+        fpvos_ui_hud_box(px, cx - cw / 2, cy0 + ch - 3, cx + cw / 2, cy0 + ch, t->accent, 0.95f * a);
+        fpvos_ui_hud_label(h, px, 25, (float)cx, (float)(cy0 + 33), 1, banner, t->accent, a);
+    }
+}
