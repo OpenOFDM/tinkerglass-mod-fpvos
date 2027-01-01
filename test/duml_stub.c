@@ -198,7 +198,12 @@ int duss_hal_display_close(void *dev, void **disp) {
     pthread_mutex_unlock(&D.mu);
     return pthread_join(g_refresh, NULL);
 }
-int duss_hal_display_aquire_plane(void *disp, uint8_t mode, int8_t *plane) { (void)disp; (void)mode; (void)plane; return 0; }
+int duss_hal_display_aquire_plane(void *disp, uint8_t mode, int8_t *plane) {
+    static int asked;
+    const char *busy = getenv("STUB_PLANE_BUSY"); /* so often */
+    (void)disp; (void)mode; (void)plane;
+    return busy && asked++ < atoi(busy) ? -1 : 0;
+}
 int duss_hal_display_release_plane(void *disp, int8_t plane) { (void)disp; (void)plane; return 0; }
 int duss_hal_display_register_frame_cycle_callback(void *disp, int8_t plane, int (*cb)(void *, int8_t, void *, void *), void *user) {
     (void)disp;

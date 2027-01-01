@@ -200,6 +200,7 @@ int main(int argc, char **argv) {
     const int here = argc > 1 && !strcmp(argv[1], "here");
     if (here) setenv(VIDEO_DEC_ENV, "here", 1);
 
+    setenv("STUB_PLANE_BUSY", "3", 1); /* the screen before still has it */
     fpvos_video_out *v = fpvos_video_open(FPVOS_CODEC_HEVC, 1920, 1080, 0, 0);
     assert(v);
     void *s = dlsym(dlopen("libduml_hal.so", RTLD_NOW), "stub_shown");
