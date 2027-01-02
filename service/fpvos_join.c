@@ -2285,6 +2285,7 @@ static void *join_ctl_worker(void *arg) {
     const char *hurt = getenv("FPVOS_HURT"); /* 0, 1: that half of every 61st burst counts as unreadable, 2: both */
     const uint32_t without = (getenv("FPVOS_NO_AGAIN") ? FPVOS_RXGAIN_NO_AGAIN : 0u) | (getenv("FPVOS_NO_SWAY") ? FPVOS_RXGAIN_NO_SWAY : 0u) |
                              (getenv("FPVOS_NO_BEND") ? FPVOS_RXGAIN_NO_BEND : 0u) |
+                             (getenv("FPVOS_CP_MRC_40M") ? FPVOS_RXGAIN_CP_MRC_40M : 0u) |
                              (getenv("FPVOS_NO_CP_MRC") ? FPVOS_RXGAIN_NO_CP_MRC : 0u) |
                              (getenv("FPVOS_NO_IRC") ? FPVOS_RXGAIN_NO_IRC : 0u) |
                              (!hurt ? 0u : hurt[0] == '0' ? FPVOS_RXGAIN_HURT0 : hurt[0] == '1' ? FPVOS_RXGAIN_HURT1 : FPVOS_RXGAIN_HURT0 | FPVOS_RXGAIN_HURT1);
