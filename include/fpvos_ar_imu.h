@@ -92,6 +92,7 @@ int fpvos_ar_imu_velocity_at(fpvos_ar_imu *s, int64_t t_us, double u[3], double 
 int fpvos_ar_imu_resting_down(fpvos_ar_imu *s, double down[3]);
 int64_t fpvos_ar_imu_extend_stamp(fpvos_ar_imu *s, uint32_t cap32);
 uint64_t fpvos_ar_imu_resets(fpvos_ar_imu *s);
+uint64_t fpvos_ar_imu_messages(fpvos_ar_imu *s); /* with the camera's gyro, so far: none from a camera without one */
 
 /* Raw IMU tap for .kar recording. */
 void   fpvos_ar_imu_raw_tap(fpvos_ar_imu *s, int on);

@@ -129,6 +129,8 @@ void fpvos_ar_session_record(fpvos_ar_session *s, FILE *f) {
     s->rec = f;
     if (!f) return;
     fprintf(f, "# kar 1\n");
+    fprintf(f, "LM 0 %.2f %.2f %.2f\n", s->cfg.pose.tilt_deg, s->cfg.pose.yaw_deg, s->cfg.pose.roll_deg);
+    if (s->pf.stand_in) fprintf(f, "T 0 1\n");
     if (s->n_gates > 0) session_set_gates(s, s->gates, s->n_gates, 0.0);
 }
 
@@ -136,6 +138,16 @@ void fpvos_ar_session_set_tilt(fpvos_ar_session *s, double deg) {
     if (fabs(deg - s->cfg.pose.tilt_deg) < 0.5) return;
     s->cfg.pose.tilt_deg = deg;
     fpvos_ar_pose_configure(&s->pf, &s->cfg.pose);
+}
+
+void fpvos_ar_session_set_mount(fpvos_ar_session *s, double t, double tilt_deg, double yaw_deg, double roll_deg) {
+    fpvos_ar_pose_cfg *c = &s->cfg.pose;
+    if (c->tilt_deg == tilt_deg && c->yaw_deg == yaw_deg && c->roll_deg == roll_deg) return;
+    c->tilt_deg = tilt_deg;
+    c->yaw_deg = yaw_deg;
+    c->roll_deg = roll_deg;
+    fpvos_ar_pose_configure(&s->pf, c);
+    if (s->rec && !s->playing) fprintf(s->rec, "LM %.4f %.2f %.2f %.2f\n", t, tilt_deg, yaw_deg, roll_deg);
 }
 
 static void session_put_away(fpvos_ar_session *s, double t) {
@@ -197,6 +209,21 @@ void fpvos_ar_session_gyro_reset(fpvos_ar_session *s, double t) {
     session_clock(s, t);
     fpvos_ar_pose_gyro_reset(&s->pf);
     if (s->rec && !s->playing) fprintf(s->rec, "Z %.4f\n", t);
+}
+
+void fpvos_ar_session_gyro_gap(fpvos_ar_session *s, double t) {
+    session_clock(s, t);
+    fpvos_ar_pose_gyro_gap(&s->pf, t);
+    if (s->rec && !s->playing) fprintf(s->rec, "J %.4f\n", t);
+}
+
+void fpvos_ar_session_set_stand_in(fpvos_ar_session *s, double t, int on) {
+    on = on ? 1 : 0;
+    if (on == s->pf.stand_in) return;
+    session_clock(s, t);
+    fpvos_ar_pose_gyro_reset(&s->pf);
+    fpvos_ar_pose_set_stand_in(&s->pf, on);
+    if (s->rec && !s->playing) fprintf(s->rec, "T %.4f %d\n", t, on);
 }
 
 void fpvos_ar_session_accel(fpvos_ar_session *s, double t, fpvos_ar_vec3 u, double samples, double sum_g2) {
@@ -559,6 +586,12 @@ int fpvos_ar_session_play(fpvos_ar_session *s, const char *line, double *frame_t
         fpvos_ar_session_travel(s, t, a, ar_v3(b, c, d), i, e);
     } else if (line[0] == 'Z' && sscanf(line + 1, "%lf", &t) == 1) {
         fpvos_ar_session_gyro_reset(s, t);
+    } else if (line[0] == 'J' && sscanf(line + 1, "%lf", &t) == 1) {
+        fpvos_ar_session_gyro_gap(s, t);
+    } else if (line[0] == 'T' && sscanf(line + 1, "%lf %d", &t, &i) == 2) {
+        fpvos_ar_session_set_stand_in(s, t, i != 0);
+    } else if (line[0] == 'L' && line[1] == 'M' && sscanf(line + 2, "%lf %lf %lf %lf", &t, &a, &b, &c) == 4) {
+        fpvos_ar_session_set_mount(s, t, a, b, c);
     } else if (line[0] == 'A' && sscanf(line + 1, "%lf %lf %lf %lf", &t, &a, &b, &c) == 4) {
         fpvos_ar_session_fc_attitude(s, t, a, b, c);
     } else if (line[0] == 'P' && sscanf(line + 1, "%lf %lf %lf %d %d %lf %lf", &t, &a, &b, &i, &j, &c, &d) == 7) {

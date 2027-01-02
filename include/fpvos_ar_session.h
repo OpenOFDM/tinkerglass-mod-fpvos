@@ -154,10 +154,16 @@ void fpvos_ar_session_cfg_default(fpvos_ar_session_cfg *c);
 void fpvos_ar_session_init(fpvos_ar_session *s, const fpvos_ar_session_cfg *c);
 void fpvos_ar_session_record(fpvos_ar_session *s, FILE *f);
 void fpvos_ar_session_set_tilt(fpvos_ar_session *s, double deg);
+/* How the camera sits on the quad, degrees: up, right, clockwise. */
+void fpvos_ar_session_set_mount(fpvos_ar_session *s, double t, double tilt_deg, double yaw_deg, double roll_deg);
+/* The flight controller's gyro stands in for the camera's (fpvos_ar_fc_gyro.h): what comes by fpvos_ar_session_gyro is that from now on,
+ * and is lined up anew. */
+void fpvos_ar_session_set_stand_in(fpvos_ar_session *s, double t, int on);
 
 /* Sensor & FC inputs */
 void fpvos_ar_session_gyro(fpvos_ar_session *s, double t, fpvos_ar_quat q);
 void fpvos_ar_session_gyro_reset(fpvos_ar_session *s, double t);
+void fpvos_ar_session_gyro_gap(fpvos_ar_session *s, double t); /* some of it was lost: fpvos_ar_pose_gyro_gap */
 void fpvos_ar_session_accel(fpvos_ar_session *s, double t, fpvos_ar_vec3 u, double samples, double sum_g2);
 void fpvos_ar_session_travel(fpvos_ar_session *s, double t1, double t2, fpvos_ar_vec3 dir, int used, double parallax90_deg);
 void fpvos_ar_session_fc_attitude(fpvos_ar_session *s, double t, double roll, double pitch, double heading);

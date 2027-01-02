@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only
  */
 #include "fpvos_ar.h"
+#include "fpvos_ar_fc_gyro.h"
 #include "fpvos_ar_flow.h"
 
 #include <math.h>
@@ -23,6 +24,8 @@
 #define AR_VISION_MAX_W  480
 #define AR_VISION_MAX_H  360
 #define AR_VISION_MAX_GAP_S 0.25
+#define AR_CAM_GYRO_SHOW_S  3.0  /* the camera's gyro is given this long to show it is there */
+#define AR_FC_GYRO_WAIT_MS  400  /* the flight controller's answers come with the pictures after the one they were measured at */
 
 struct fpvos_ar {
     pthread_mutex_t   mu;
@@ -58,6 +61,14 @@ struct fpvos_ar {
     /* Last FC values to detect new updates */
     int               armed_prev;
     double            cam_tilt_deg;
+    /* The flight controller's gyro, for a camera without one */
+    fpvos_ar_fc_gyro  fcg;
+    int               stand_in;       /* it is what turns the view */
+    uint32_t          fcg_losses;
+    uint64_t          cam_messages;
+    double            cam_seen_s;     /* when the camera's last came; below 0: not looked yet */
+    double            fc_tilt_deg, fc_yaw_deg, fc_roll_deg; /* that camera's place on the quad, learned from the pictures */
+    double            fc_sd_deg;      /* and how well it is known; 0: not at all */
     /* Cached saved course list (refreshed lazily when courses_dirty is set) */
     fpvos_ar_course_info cached_courses[FPVOS_AR_MAX_COURSES];
     int               cached_n;
@@ -72,6 +83,8 @@ struct fpvos_ar {
     int               vw, vh;
     double            vt, vhfov;
     fpvos_ar_quat     vq;
+    int               vstand;         /* vq is not known yet: from the flight controller's gyro, when its answers are in */
+    fpvos_ar_mount_learn learn;       /* the worker's alone */
 };
 
 static double wall_to_ar_s(const fpvos_ar *ar, uint64_t wall_us) {
@@ -86,6 +99,8 @@ static void ar_save_state_locked(const fpvos_ar *ar) {
     FILE *f = fopen(tmp, "w");
     if (!f) return;
     fprintf(f, "cam_tilt_deg=%.2f\ncourse_id=%s\n", ar->cam_tilt_deg, ar->session.course_id);
+    if (ar->fc_sd_deg > 0.0)
+        fprintf(f, "cam_mount=%.2f %.2f %.2f %.2f\n", ar->fc_tilt_deg, ar->fc_yaw_deg, ar->fc_roll_deg, ar->fc_sd_deg);
     fclose(f);
     (void)rename(tmp, ar->state_path);
 }
@@ -102,6 +117,15 @@ static void ar_load_state_locked(fpvos_ar *ar, char *last_course, size_t cap) {
         if (strncmp(line, "cam_tilt_deg=", 13) == 0) {
             const double t = strtod(line + 13, NULL);
             if (t >= -10.0 && t <= 65.0) ar->cam_tilt_deg = t;
+        } else if (strncmp(line, "cam_mount=", 10) == 0) {
+            double a, b, c, sd;
+            if (sscanf(line + 10, "%lf %lf %lf %lf", &a, &b, &c, &sd) == 4 && fpvos_ar_mount_sane(a, b, c) &&
+                sd > 0.0 && sd <= FPVOS_AR_MOUNT_SD_DEG) {
+                ar->fc_tilt_deg = a;
+                ar->fc_yaw_deg = b;
+                ar->fc_roll_deg = c;
+                ar->fc_sd_deg = sd;
+            }
         } else if (strncmp(line, "course_id=", 10) == 0) {
             snprintf(last_course, cap, "%s", line + 10);
         }
@@ -161,8 +185,13 @@ fpvos_ar *fpvos_ar_create(const char *data_dir) {
         snprintf(ar->state_path, sizeof ar->state_path, "%s/ar_state.conf", data_dir);
     }
 
+    ar->cam_seen_s = -1.0;
+    fpvos_ar_mount_init(&ar->learn);
+
     char last_course[48] = { 0 };
     ar_load_state_locked(ar, last_course, sizeof last_course);
+    if (ar->fc_sd_deg <= 0.0) ar->fc_tilt_deg = ar->cam_tilt_deg;
+    fpvos_ar_fcg_init(&ar->fcg, ar_camera_mount3(ar->fc_tilt_deg, ar->fc_yaw_deg, ar->fc_roll_deg));
 
     fpvos_ar_session_cfg scfg;
     fpvos_ar_session_cfg_default(&scfg);
@@ -205,6 +234,7 @@ void fpvos_ar_set_enabled(fpvos_ar *ar, int enabled) {
     if (enabled != ar->enabled) {
         ar->enabled = enabled;
         if (enabled) {
+            ar->cam_seen_s = -1.0;
             ar_ensure_renderer_locked(ar);
             ar_open_kar_locked(ar);
         } else {
@@ -372,6 +402,76 @@ static int ar_flow_guess(float x, float y, float *gx, float *gy, void *ctx) {
     return fpvos_ar_turned_pixel(g->lens, g->turn, x, y, gx, gy);
 }
 
+/* The flight controller's answers that came with the video */
+static void ar_drain_fc_locked(fpvos_ar *ar) {
+    fpvos_ar_fc_answer ans[64];
+    const size_t n = fpvos_ar_imu_take_fc(&ar->imu, ans, 64u);
+    for (size_t i = 0u; i < n; i++) {
+        const double t = (double)ans[i].t_us * 1e-6;
+        fpvos_ar_session_fc_answer(&ar->session, t, ans[i].cmd, ans[i].p, ans[i].n);
+        if (ans[i].cmd == 102 && ans[i].n >= 12) { /* MSP_RAW_IMU: the accelerometer, then the gyro */
+            int16_t g[3];
+            for (int k = 0; k < 3; k++) g[k] = (int16_t)(ans[i].p[6 + 2 * k] | ((uint16_t)ans[i].p[7 + 2 * k] << 8));
+            fpvos_ar_fcg_add(&ar->fcg, t, g);
+        }
+    }
+}
+
+/* Which gyro turns the view: the camera's where there is one, else the flight controller's */
+static void ar_choose_gyro_locked(fpvos_ar *ar, double t, double wall_s, int camera) {
+    const uint64_t messages = fpvos_ar_imu_messages(&ar->imu);
+    if (camera || messages != ar->cam_messages || ar->cam_seen_s < 0.0 || wall_s < ar->cam_seen_s) ar->cam_seen_s = wall_s;
+    ar->cam_messages = messages;
+    int on = ar->stand_in;
+    fpvos_ar_quat q;
+    if (camera) on = 0;
+    else if (!on) on = wall_s - ar->cam_seen_s > AR_CAM_GYRO_SHOW_S && fpvos_ar_fcg_camera_at(&ar->fcg, t, &q);
+    if (on != ar->stand_in) {
+        __atomic_store_n(&ar->stand_in, on, __ATOMIC_RELAXED);
+        fpvos_ar_session_set_stand_in(&ar->session, t, on);
+        if (on) fpvos_ar_session_set_mount(&ar->session, t, ar->fc_tilt_deg, ar->fc_yaw_deg, ar->fc_roll_deg);
+        else fpvos_ar_session_set_mount(&ar->session, t, ar->cam_tilt_deg, 0.0, 0.0);
+        ar->fcg_losses = ar->fcg.losses;
+        printf("ar: the view turns by the %s gyro\n", on ? "flight controller's" : "camera's");
+    }
+}
+
+/* The camera's place on the quad as the pictures have it: taken when none was known, when it is known clearly better now, or when the
+ * camera has been moved (or this is another quad) */
+static void ar_take_mount_locked(fpvos_ar *ar, double t, const fpvos_ar_mount_learn *m) {
+    const fpvos_ar_quat now = ar_camera_mount3(m->tilt_deg, m->yaw_deg, m->roll_deg);
+    double r[3];
+    ar_qlog(ar_qmul(ar_qconj(ar->fcg.mount), now), r);
+    const double off = sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]) / FPVOS_AR_DEG;
+    if (ar->fc_sd_deg > 0.0 && off < FPVOS_AR_MOUNT_MOVED_DEG && !(m->sd_deg < 0.7 * ar->fc_sd_deg && off > 0.3)) return;
+    ar->fc_tilt_deg = m->tilt_deg;
+    ar->fc_yaw_deg = m->yaw_deg;
+    ar->fc_roll_deg = m->roll_deg;
+    ar->fc_sd_deg = m->sd_deg;
+    ar->fcg.mount = now;
+    fpvos_ar_session_set_mount(&ar->session, t, m->tilt_deg, m->yaw_deg, m->roll_deg);
+    ar_save_state_locked(ar);
+    printf("ar: camera mount from the pictures: tilt %.2f yaw %.2f roll %.2f deg, +-%.2f (lens about %.0f deg wide, set to %d)\n",
+           m->tilt_deg, m->yaw_deg, m->roll_deg, m->sd_deg, m->hfov_deg, ar->fov_deg);
+}
+
+/* Until the flight controller's answers reach past t. 0: they do not come. */
+static int ar_wait_fc_gyro(fpvos_ar *ar, double t) {
+    for (int ms = 0; ms <= AR_FC_GYRO_WAIT_MS; ms += 10) {
+        pthread_mutex_lock(&ar->mu);
+        const int in = fpvos_ar_fcg_newest(&ar->fcg) >= t, on = ar->enabled && ar->stand_in;
+        pthread_mutex_unlock(&ar->mu);
+        if (in || !on) return in;
+        pthread_mutex_lock(&ar->vmu);
+        const int quit = ar->vquit;
+        pthread_mutex_unlock(&ar->vmu);
+        if (quit) return 0;
+        const struct timespec nap = { 0, 10 * 1000 * 1000 };
+        nanosleep(&nap, NULL);
+    }
+    return 0;
+}
+
 static void *ar_vision_worker(void *ctx) {
     fpvos_ar *ar = ctx;
     (void)setpriority(PRIO_PROCESS, 0, 10); /* low priority: never compete with RX/decode/render */
@@ -379,7 +479,7 @@ static void *ar_vision_worker(void *ctx) {
     fpvos_ar_flow_init(&ft, NULL);
     uint8_t local[AR_VISION_MAX_W * AR_VISION_MAX_H];
     fpvos_ar_tracked_pt pairs[FPVOS_AR_FLOW_MAX_CORNERS];
-    int have_prev = 0;
+    int have_prev = 0, prev_stand = 0;
     double prev_t = 0.0;
     fpvos_ar_quat prev_q = ar_qident();
 
@@ -390,15 +490,25 @@ static void *ar_vision_worker(void *ctx) {
         const int w = ar->vw, h = ar->vh;
         const double t = ar->vt, hfov = ar->vhfov;
         const fpvos_ar_quat q = ar->vq;
+        const int stand = ar->vstand;
         memcpy(local, ar->vgrey, (size_t)w * (size_t)h);
         ar->vhave_job = 0;
         ar->vbusy = 1;
         pthread_mutex_unlock(&ar->vmu);
 
-        const int pair = have_prev && t > prev_t && t - prev_t <= AR_VISION_MAX_GAP_S;
+        int pair = have_prev && stand == prev_stand && t > prev_t && t - prev_t <= AR_VISION_MAX_GAP_S;
+        fpvos_ar_quat turn0 = ar_qident(), airframe = ar_qident();
+        if (pair && stand) {
+            pair = ar_wait_fc_gyro(ar, t);
+            pthread_mutex_lock(&ar->mu);
+            pair = pair && fpvos_ar_fcg_turn(&ar->fcg, prev_t, t, &airframe);
+            turn0 = ar_qnorm(ar_qmul(ar_qmul(ar_qconj(ar->fcg.mount), airframe), ar->fcg.mount));
+            pthread_mutex_unlock(&ar->mu);
+        } else if (pair) {
+            turn0 = ar_qnorm(ar_qmul(ar_qconj(prev_q), q));
+        }
         if (!pair) fpvos_ar_flow_reset(&ft);
         const fpvos_ar_lens lens = ar_lens_fisheye_hfov(w, h, hfov);
-        const fpvos_ar_quat turn0 = pair ? ar_qnorm(ar_qmul(ar_qconj(prev_q), q)) : ar_qident();
         ar_flow_guess_ctx gc = { &lens, turn0 };
         int usable = 0;
         const int np = fpvos_ar_flow_step(&ft, local, NULL, w, h, pairs, FPVOS_AR_FLOW_MAX_CORNERS,
@@ -407,12 +517,15 @@ static void *ar_vision_worker(void *ctx) {
             fpvos_ar_travel_fit fit;
             if (fpvos_ar_fit_travel(&lens, pairs, np, turn0, &fit)) {
                 const double par90_deg = (fit.parallax90_px / lens.f) / FPVOS_AR_DEG;
+                const int known = stand && fpvos_ar_mount_seen(&ar->learn, t, airframe, fit.turn, fit.used, hfov);
                 pthread_mutex_lock(&ar->mu);
                 if (ar->enabled) fpvos_ar_session_travel(&ar->session, prev_t, t, fit.dir, fit.used, par90_deg);
+                if (ar->enabled && ar->stand_in && known) ar_take_mount_locked(ar, t, &ar->learn);
                 pthread_mutex_unlock(&ar->mu);
             }
         }
         have_prev = 1;
+        prev_stand = stand;
         prev_t = t;
         prev_q = q;
 
@@ -429,8 +542,9 @@ void fpvos_ar_on_luma(const uint8_t *y_plane, int w, int h, int stride, uint64_t
     if (!ar || !y_plane || w < 320 || h < 180 || stride < w || !air_cap_us) return;
     if (!fpvos_ar_needs_luma(ar)) return;
 
-    fpvos_ar_quat q;
-    if (!fpvos_ar_imu_orientation_at(&ar->imu, (int64_t)air_cap_us, &q)) return;
+    fpvos_ar_quat q = ar_qident();
+    const int stand = __atomic_load_n(&ar->stand_in, __ATOMIC_RELAXED);
+    if (!stand && !fpvos_ar_imu_orientation_at(&ar->imu, (int64_t)air_cap_us, &q)) return;
 
     int f = w / AR_VISION_MAX_W;
     if (f < 1) f = 1;
@@ -462,6 +576,7 @@ void fpvos_ar_on_luma(const uint8_t *y_plane, int w, int h, int stride, uint64_t
         ar->vh = sh;
         ar->vt = (double)air_cap_us * 1e-6;
         ar->vq = q;
+        ar->vstand = stand;
         ar->vhfov = (double)__atomic_load_n(&ar->fov_deg, __ATOMIC_RELAXED);
         ar->vhave_job = 1;
         pthread_cond_signal(&ar->vcv);
@@ -496,7 +611,7 @@ void fpvos_ar_on_fc(fpvos_ar *ar, const fpvos_ui_fc *fc, uint64_t wall_us) {
                 const double tilt = atan2(down[2], down[1]) / FPVOS_AR_DEG;
                 if (tilt >= -10.0 && tilt <= 65.0) {
                     ar->cam_tilt_deg = tilt;
-                    fpvos_ar_session_set_tilt(&ar->session, tilt);
+                    if (!ar->stand_in) fpvos_ar_session_set_tilt(&ar->session, tilt);
                     ar_save_state_locked(ar);
                 }
             }
@@ -551,11 +666,7 @@ void fpvos_ar_on_fc(fpvos_ar *ar, const fpvos_ui_fc *fc, uint64_t wall_us) {
     }
 
     /* Drain air-clock-stamped MSP1 answers from video SEI */
-    fpvos_ar_fc_answer ans[64];
-    const size_t n_ans = fpvos_ar_imu_take_fc(&ar->imu, ans, 64u);
-    for (size_t i = 0u; i < n_ans; i++) {
-        fpvos_ar_session_fc_answer(&ar->session, (double)ans[i].t_us * 1e-6, ans[i].cmd, ans[i].p, ans[i].n);
-    }
+    ar_drain_fc_locked(ar);
     /* Drain raw 1000 Hz IMU samples into .kar when recording */
     if (ar->rec) {
         fpvos_ar_imu_raw raw[256];
@@ -677,9 +788,18 @@ static int ar_render_step_locked(fpvos_ar *ar, uint64_t wall_us) {
             fpvos_ar_session_gyro_reset(&ar->session, use_t);
         }
 
+        ar_drain_fc_locked(ar); /* every picture: a gyro standing in is wanted now, not at the next look at the values */
         const int64_t t_us = (int64_t)llround(use_t * 1e6);
         fpvos_ar_quat q;
-        if (fpvos_ar_imu_orientation_at(&ar->imu, t_us, &q)) {
+        const int camera = fpvos_ar_imu_orientation_at(&ar->imu, t_us, &q);
+        ar_choose_gyro_locked(ar, use_t, wall_s, camera);
+        if (ar->stand_in) {
+            if (ar->fcg.losses != ar->fcg_losses) {
+                ar->fcg_losses = ar->fcg.losses;
+                fpvos_ar_session_gyro_gap(&ar->session, use_t);
+            }
+            if (fpvos_ar_fcg_camera_at(&ar->fcg, use_t, &q)) fpvos_ar_session_gyro(&ar->session, use_t, q);
+        } else if (camera) {
             fpvos_ar_session_gyro(&ar->session, use_t, q);
             double u[3], samples = 0.0, sum_g2 = 0.0;
             if (fpvos_ar_imu_velocity_at(&ar->imu, t_us, u, &samples, &sum_g2)) {

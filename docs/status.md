@@ -1018,6 +1018,7 @@ Added 2027-01-01 (`feat/ar-gates`; how it works: [architecture.md](architecture.
 
 - **AR racing & Demo Mode:** Air-unit `AR8030_CMD_AR` (`0x47`) signalling, SEI 1 kHz IMU + MSP GPS/baro/attitude pose EKF, `c2d` `480×270` NV12 luma tap for background optical flow, `960×540` dirty-tile NEON renderer with 4 ms budget guard, `USER1` course recording (tap to drop gate, 2 s hold to finish), `.kar` flight logging, and `DEMO (NO GPS)` synthetic 4-gate oval are wired into `fpvos_view` and the fpvOS menu.
 - **Offline `.kar` replay:** `tools/ar_replay.c` compiles cleanly for host/ARM64 (`-std=c11 -Wall -Wextra -Werror`) and replays `.kar` logs through `fpvos_ar_session` and `fpvos_ar_render`, reporting gate/lap/pose coverage and optional `960×540` PPM snapshots (`--ppm-dir`).
+- **Cameras without a gyro:** the flight controller's gyro in its place and the camera's mount learned from the pictures (`fpvos_ar_fc_gyro.c`, host-tested with drawn pictures and synthetic SEI). Not yet run on goggles.
 - **Trick Score HUD:** `fpvos_trick.c` implements 8 freestyle tricks, 1×–5× combo scoring, callout fade, and persistent library state (`trick_state.conf`).
 - **Verified on Goggles N3 (`zv300`, Demo Mode over live video):** sustained **60 fps** video with **0 dropped frames** and **1.5–3.5 ms** AR render time on `GFX1` (dirty-tile NEON fallback, staying within the 4 ms budget guard).
 - **Open items:**

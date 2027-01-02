@@ -179,6 +179,12 @@ static inline fpvos_ar_quat ar_camera_mount(double tilt_deg) {
     return ar_from_matrix(m);
 }
 
+/* With how far it looks to the right and leans clockwise */
+static inline fpvos_ar_quat ar_camera_mount3(double tilt_deg, double yaw_deg, double roll_deg) {
+    if (yaw_deg == 0.0 && roll_deg == 0.0) return ar_camera_mount(tilt_deg);
+    return ar_qmul(ar_from_euler(roll_deg, tilt_deg, yaw_deg), ar_camera_mount(0.0));
+}
+
 static inline double ar_angle_diff(double a, double b) {
     double d = fmod(a - b, 360.0);
     if (d > 180.0) d -= 360.0;
