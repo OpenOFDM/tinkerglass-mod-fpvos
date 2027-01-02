@@ -4,6 +4,10 @@
  * It sends one again, unchanged and under the same number, when it misses our answer; fpvos_again.h has it do so for a burst that could not
  * be read. The good copy comes a burst or two later, behind newer ones. So after a damaged or lost block what follows waits for it, up to
  * FPVOS_ORDER_WAIT blocks (14 ms at 20 MHz). Nothing waits otherwise: the air unit skips numbers now and then without anything missing.
+ * A block that is damaged meanwhile can have been that copy, which then comes once more: so much longer from there on, up to FPVOS_ORDER_MOST in
+ * all. Flights of 2027-01-01, with no such rule: three of the damaged pictures had their good copy 6, 7 and 10 blocks after the damaged
+ * packet, and for others the modem (fpvos_lost.h) no longer asked. Each took 0.1 to 0.3 s and a keyframe. With 13 blocks at most one came after
+ * 7 and was of use, and one after 15 and was not.
  *
  * Pure logic with no I/O, for the host test.
  *
@@ -16,13 +20,18 @@
 #include <string.h>
 
 #define FPVOS_ORDER_WAIT    5u      /* blocks, two in a burst: its burst's other one, and the next two bursts */
-#define FPVOS_ORDER_HELD    16u
+#ifndef FPVOS_ORDER_MOST
+#define FPVOS_ORDER_MOST    20u     /* the longest, if others are damaged meanwhile: 56 ms at 20 MHz, 42 at 40. Less than FPVOS_ORDER_HELD */
+#endif
+#define FPVOS_ORDER_MOST_LOST 13u   /* the same for one whose number is not known: it can be one that is not sent again, and all behind it wait */
+#define FPVOS_ORDER_HELD    24u
 #define FPVOS_ORDER_BYTES   9216u   /* the largest block, MCS 10 at 20 and 40 MHz */
 #define FPVOS_ORDER_BACK    31      /* a number further back than this: the air unit has started anew */
 
 typedef struct {
     uint8_t  seq, whole;
     uint32_t until;                 /* it is not kept for longer than this */
+    uint32_t since;                 /* kept since then */
     uint32_t len;
     uint8_t  data[FPVOS_ORDER_BYTES];
 } fpvos_order_packet;
@@ -43,6 +52,7 @@ typedef struct {
     uint32_t seen;                  /* bit i: number out - i was */
     uint32_t now;                   /* blocks so far */
     uint32_t lost, until;           /* blocks lost without their number, still waited for until then */
+    uint32_t lost_at;               /* the last of them */
     uint32_t n;
     uint8_t  at[FPVOS_ORDER_HELD];  /* those held, by number; behind them the free places */
     fpvos_order_packet held[FPVOS_ORDER_HELD];
@@ -61,6 +71,20 @@ static inline void fpvos_order_init(fpvos_order *o) {
 
 static inline int fpvos_order_waits(uint32_t now, uint32_t until) { return (int32_t)(until - now) > 0; }
 
+/* A damaged block at `now`, and one is waited for since `since`: until when then */
+static inline uint32_t fpvos_order_longer(uint32_t until, uint32_t since, uint32_t most, uint32_t now) {
+    uint32_t to = now + FPVOS_ORDER_WAIT;
+    if ((int32_t)(to - (since + most)) > 0) to = since + most;
+    return (int32_t)(to - until) > 0 ? to : until;
+}
+static inline void fpvos_order_damaged(fpvos_order *o) {
+    for (uint32_t i = 0u; i < o->n; i++) {
+        fpvos_order_packet *p = &o->held[o->at[i]];
+        p->until = fpvos_order_longer(p->until, p->since, FPVOS_ORDER_MOST, o->now);
+    }
+    if (o->lost && (int32_t)(o->until - o->now) >= 0) o->until = fpvos_order_longer(o->until, o->lost_at, FPVOS_ORDER_MOST_LOST, o->now);
+}
+
 /* Before each block, right or not */
 static inline void fpvos_order_block(fpvos_order *o) { o->now++; }
 
@@ -71,14 +95,17 @@ static inline void fpvos_order_say(fpvos_order *o, uint8_t what, uint8_t seq, ui
 /* It was so bad that not even its number is known */
 static inline void fpvos_order_lost(fpvos_order *o) {
     fpvos_order_say(o, FPVOS_ORDER_LOST, 0u, 0u, 0u);
+    fpvos_order_damaged(o);
     if (!fpvos_order_waits(o->now, o->until)) o->lost = 0u;
     o->lost++;
+    o->lost_at = o->now;
     o->until = o->now + FPVOS_ORDER_WAIT;
 }
 
 /* A packet, `whole` or with a good header only. Take out what is ready (fpvos_order_next()) after each. */
 static inline void fpvos_order_put(fpvos_order *o, uint8_t seq, int whole, const uint8_t *data, uint32_t len) {
     if (len > FPVOS_ORDER_BYTES || o->n >= FPVOS_ORDER_HELD) return;
+    if (!whole) fpvos_order_damaged(o);
     const uint32_t after = o->now + 1u - o->first[seq];
     if (o->first[seq] && after < 128u) { /* else the number is a new one's, the count has gone round */
         fpvos_order_say(o, whole ? FPVOS_ORDER_COPY : FPVOS_ORDER_COPY_HURT, seq, o->hurt[seq], after);
@@ -119,7 +146,9 @@ static inline void fpvos_order_put(fpvos_order *o, uint8_t seq, int whole, const
         o->at[i] = place;
         p = &o->held[place];
         p->seq = seq;
-        p->until = i + 1u < o->n ? o->held[o->at[i + 1u]].until : o->now + FPVOS_ORDER_WAIT; /* those behind it wait no longer for it */
+        const fpvos_order_packet *next = i + 1u < o->n ? &o->held[o->at[i + 1u]] : NULL;
+        p->until = next ? next->until : o->now + FPVOS_ORDER_WAIT; /* those behind it wait no longer for it */
+        p->since = next ? next->since : o->now;
     }
     p->whole = whole != 0;
     p->len = len;
@@ -133,7 +162,7 @@ static inline const fpvos_order_packet *fpvos_order_next(fpvos_order *o) {
     const fpvos_order_packet *p = &o->held[place];
     const uint32_t ahead = (uint8_t)(p->seq - o->out);
     if (o->n < FPVOS_ORDER_HELD && fpvos_order_waits(o->now, p->until) &&
-        (!p->whole || (ahead > 1u && o->lost && fpvos_order_waits(o->now, o->until)))) return NULL;
+        (!p->whole || (ahead > 1u && o->lost && fpvos_order_waits(o->now, o->until) && fpvos_order_waits(o->now, p->since + FPVOS_ORDER_MOST_LOST)))) return NULL;
     o->missing += ahead - 1u;
     o->seen = (ahead < 32u ? o->seen << ahead : 0u) | 1u;
     o->out = p->seq;

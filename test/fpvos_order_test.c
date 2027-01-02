@@ -74,6 +74,24 @@ int main(void) {
     good(10); is("");
     assert(O.late == 1u);
 
+    /* others are damaged meanwhile, and one of them can have been the copy: on from there. As in the flights of 2027-01-01, where each of these was
+     * given up 3 or 4 blocks before its copy came */
+    start(); for (int s = 200; s < 206; s++) good(s);
+    n = 0, got[0] = 0;
+    hurt(206); good(207); good(205); lost(); good(208); good(209); hurt(206); good(208); is(""); good(206); is("206 207 208 209 ");
+    assert(O.mended == 1u);
+    start(); good(10); good(11); n = 0, got[0] = 0;
+    hurt(12); good(10); good(11); good(10); lost(); good(13); lost(); hurt(12); good(13); is(""); good(12); is("12 13 ");
+    start(); good(10); n = 0, got[0] = 0; /* (11 never comes: 13 and 15 are right meanwhile, and nothing waits beyond the most) */
+    lost(); good(12); hurt(13); good(10); good(12); good(10); lost(); good(14); hurt(15); hurt(13); lost(); good(13); good(15); good(16); is(""); good(17); is("12 13 14 15 16 17 ");
+    /* the one of the flight with 13 blocks at most: whole after 15 */
+    start(); good(9); n = 0, got[0] = 0;
+    hurt(10); good(8); good(9); lost(); good(8); lost(); good(8); hurt(10); hurt(11); good(8); lost(); good(8); lost(); good(8); hurt(11); is(""); good(10); is("10 "); good(11); is("11 ");
+    /* but not for ever: 20 blocks */
+    start(); hurt(10); for (int i = 0; i < 19; i++) hurt(10); is(""); hurt(10); is("10! ");
+    /* nor for what is only late */
+    start(); hurt(10); hurt(11); good(12); good(13); good(14); good(15); is(""); good(16); is("10! 11! 12 13 14 15 16 "); /* (11 was damaged one block after 10) */
+
     /* the air unit starts anew */
     start(); good(200); is("200 "); good(201); is("201 "); hurt(202); good(5); is(""); good(100); is("100 ");
 
@@ -92,7 +110,7 @@ int main(void) {
         const fpvos_order_packet *p;
         while ((p = fpvos_order_next(&O))) { const int up = (int8_t)(uint8_t)(p->seq - (uint8_t)last); assert(last < 0 || up > 0); last = p->seq; held = 0; }
         held = O.n ? held + 1 : 0;
-        assert(O.n < FPVOS_ORDER_HELD && held <= (int)FPVOS_ORDER_WAIT);
+        assert(O.n < FPVOS_ORDER_HELD && held <= (int)FPVOS_ORDER_MOST);
     }
     assert(O.mended > 1000u);
     printf("fpvos_order_test: ok\n");
