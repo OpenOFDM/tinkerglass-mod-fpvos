@@ -32,6 +32,7 @@
 #include <unistd.h>
 
 #include "fpvos_beep.h"
+#include "fpvos_big.h"
 #include "fpvos_bind.h"
 #include "fpvos_channels.h"
 #include "fpvos_layers.h"
@@ -684,8 +685,8 @@ static void *ui_mover(void *ctx) {
 }
 
 static void ui_screen_free(ui_screen *s) {
-    free(s->px);
-    for (int i = 0; i < 2; i++) free(s->fixed[i]), free(s->pan[i]);
+    fpvos_big_free(s->px);
+    for (int i = 0; i < 2; i++) fpvos_big_free(s->fixed[i]), fpvos_big_free(s->pan[i]);
 }
 
 static void *ui_thread(void *arg) {
@@ -1076,9 +1077,9 @@ fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) {
     ui->picture_pct = fpvos_ui_picture_size(cfg->data_dir);
     const size_t bytes = (size_t)FPVOS_UI_HUD_W * FPVOS_UI_HUD_H * 4u;
     pthread_mutex_init(&ui->sc.mu, NULL);
-    ui->sc.px = calloc(1, bytes);
+    ui->sc.px = fpvos_big_get(bytes, "HUD");
     for (int i = 0; i < 2; i++)
-        ui->sc.fixed[i] = calloc(1, bytes), ui->sc.pan[i] = calloc(1, (size_t)FPVOS_PAN_STRIDE * FPVOS_UI_HUD_H * 4u);
+        ui->sc.fixed[i] = fpvos_big_get(bytes, "HUD without its panels"), ui->sc.pan[i] = fpvos_big_get((size_t)FPVOS_PAN_STRIDE * FPVOS_UI_HUD_H * 4u, "HUD panels");
     const int roomy = ui->sc.px && ui->sc.fixed[0] && ui->sc.fixed[1] && ui->sc.pan[0] && ui->sc.pan[1];
     if (!roomy || layer != 0 || pthread_create(&ui->thread, NULL, ui_thread, ui) != 0) {
         printf("join: ui: no screen layer: no fpvOS UI\n");

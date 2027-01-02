@@ -92,6 +92,8 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -Iinclude service/ar8030_dsp_rx.c service/ar8030_ldpc.c service/open8030_mac.c \
             test/fpvos_lost_test.c -lm -o /tmp/fpvos_lost_test
           /tmp/fpvos_lost_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen test/fpvos_big_test.c -lpthread -o /tmp/fpvos_big_test
+          /tmp/fpvos_big_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_order_test.c -o /tmp/fpvos_order_test
           /tmp/fpvos_order_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_rate_test.c -o /tmp/fpvos_rate_test
@@ -158,7 +160,7 @@ jobs:
             service/fpvos_session.c test/fpvos_supervisor_test.c -o /tmp/fpvos_supervisor_test
           timeout 60 /tmp/fpvos_supervisor_test
           cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude -Igen -Itinkerglass/device/sdk \
-            service/fpvos_join.c service/fpvos_session.c service/fpvos_osd_link.c service/fpvos_reply.c service/ar8030_tx.c \
+            service/fpvos_join.c service/fpvos_big.c service/fpvos_session.c service/fpvos_osd_link.c service/fpvos_reply.c service/ar8030_tx.c \
             service/ar8030_ldpc.c service/ar8030_osd.c service/ar8030_burst.c service/ar8030_rx_wide.c service/ar8030_dsp_rx.c \
             service/open8030_mac.c service/open8030_dev.c test/fpvos_relink_test.c -lm -lpthread -o /tmp/fpvos_relink_test
           timeout 60 /tmp/fpvos_relink_test
