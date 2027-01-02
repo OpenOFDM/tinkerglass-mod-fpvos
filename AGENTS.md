@@ -25,7 +25,7 @@
 | `include/` | Shared C headers (`open8030_mac.h`, DSP/USB wire structs) |
 | `channels.c` | The channel list (`tg_ui`) |
 | `preload/` | `dji_glasses` preload library: Select Aircraft row, DJI UI, OSD, recorder, radio guard (`fpvos_preload.c`) |
-| `service/` | Out-of-process `fpvos_view` binary (session supervisor, radio loader, Open8030 MAC, video/HUD) |
+| `service/` | Out-of-process `fpvos_view` binary (session supervisor, radio loader, Open8030 MAC, video/HUD, Kestrel UI & Companion) |
 | `dsp/` | Sparrow2 CEVA-XC DSP & Cortex-M7 bridge sources / assembler tooling |
 | `test/` | Host C unit tests (`cc -std=c11 -Wall -Wextra -Werror`) |
 | `docs/` | `architecture.md` (how it works, air interface), `status.md` (state, how to run it, open items), `n3.md` (Goggles N3) and `tx_power_and_cal.md` (transmit power) |
@@ -38,9 +38,11 @@ cc -std=c11 -Wall -Wextra -Werror -Iinclude \
   service/open8030_mac.c test/open8030_mac_test.c -o /tmp/open8030_mac_test
 /tmp/open8030_mac_test
 
-# 2. Validate manifest, regenerate contract header, and build ARM64 release zip
-cd /path/to/tinkerglass
-./tg dev pack --dir=/path/to/tinkerglass-mod-fpvos
+# 2. Build the release ZIPs with kestrel-gnd's library, and run every test (CONTRIBUTING.md)
+cd /path/to/fpvOS
+TINKERGLASS_MOD_SITE=/path/to/this/checkout TINKERGLASS_MOD_PIN=my-branch ./build.sh dji-goggles-3
+# Or, with kestrel/libkestrel_goggles.a and kestrel/goggles.h staged in place:
+# cd /path/to/tinkerglass && ./tg dev pack --dir=/path/to/tinkerglass-mod-fpvos
 
 # 3. On-device hardware + live video-frame evaluation (after DSP/radio changes)
 python3 test/bench_eval.py --serial <SERIAL> --tg-dir /path/to/tinkerglass

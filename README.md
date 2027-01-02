@@ -9,7 +9,7 @@ The goggles' own radio receives the video. No receiver module, no PC, nothing to
 [![CI](https://img.shields.io/github/actions/workflow/status/OpenOFDM/tinkerglass-mod-fpvos/ci.yml?branch=main&label=CI)](https://github.com/OpenOFDM/tinkerglass-mod-fpvos/actions/workflows/ci.yml)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-informational)](LICENSE)
 
-[What works](#what-works) · [Install](#install) · [Fly](#fly) · [Options](#options) · [Known problems](#known-problems) · [Develop](#developing-locally)
+[What works](#what-works) · [Install](#install) · [Fly](#fly) · [Options](#options) · [Known problems](#known-problems) · [Develop](CONTRIBUTING.md)
 
 </div>
 
@@ -18,6 +18,7 @@ The goggles' own radio receives the video. No receiver module, no PC, nothing to
 A [tinkerglass](https://github.com/tinkerglass-org/tinkerglass) mod that receives
 [fpvOS](https://github.com/gehee/fpvOS) / [Open8030](https://github.com/gehee/Open8030) digital FPV links.
 **FPVOS** becomes one more aircraft in the goggles' Select Aircraft menu.
+The HUD, menus, and pages are powered by [kestrel-gnd](https://github.com/gehee/kestrel-gnd), the same UI code as on fpvOS's receivers.
 
 **Beta.** It runs on the Goggles 3 and the Goggles N3. The picture can still break up or freeze, so fly within line of sight and where losing it does no harm.
 The goggles transmit on 5.8 GHz during a session, to answer the air unit. Follow the radio rules where you are.
@@ -25,11 +26,12 @@ The goggles transmit on 5.8 GHz during a session, to answer the air unit. Follow
 ## What works
 
 - **Goggles:** DJI Goggles 3 (`zv902`), firmware `01.00.1600`. DJI Goggles N3 (`zv300`), firmware `01.00.0900` and `01.00.1500`, see [below](#goggles-n3)
-- **Air unit:** BETAFPV P1 with fpvOS. Others, such as the Caddx Ascent, are untested
+- **Air unit:** BETAFPV P1 and Caddx Ascent Lite+, both with fpvOS. **An air unit with two antennas, such as the Ascent GT Pro 4W, does not pair yet**
 - **Video:** Flown at up to 100 pictures a second (4:3 720p). The menu offers the modes your air unit has
 - **Link:** 5 to 40 MHz wide (up to 20 unless you allow more), rate and width chosen by the signal. The Goggles 3 receives with the best four of its six antennas, the Goggles N3 with all four
-- **On screen:** The flight controller's OSD, and a reception HUD: antennas, channel, signal, goggles battery. Or the fpvOS HUD, with its own menu and Stats screen
+- **On screen:** The flight controller's OSD, and the fpvOS HUD (`kestrel-gnd`), with its own menu and Stats screen. Or a small reception HUD: antennas, channel, signal, goggles battery
 - **Recording:** To the SD card, also by itself from arming to disarming
+- **AR games:** fpvOS's own, off until you turn them on in **HUD > AR Games**. They need a GPS and a barometer on the quad, a 16:9 picture and Picture Size 100 %, and have no sound
 - **Settings:** Channel, video mode, air unit power, camera, bitrate and more, all from the goggles
 
 ### Goggles N3
@@ -40,7 +42,7 @@ The N3 is supported too, from release 0.2.0 beta 1 on.
 |---|---|---|
 | **Firmware** | `01.00.1600` | `01.00.0900`, `01.00.1500` |
 | **Package** | `fpvos-G3-<version>.zip` | `fpvos-N3-<version>.zip` |
-| **HUD, unless you choose** | Reception HUD | fpvOS HUD, with the menu on the goggles' buttons |
+| **HUD, unless you choose** | fpvOS HUD (`kestrel-gnd`), with the menu on the goggles' buttons | The same |
 | **Transmit power of the goggles** | Controlled, with a stop when the amplifier gets hot | The same |
 | **Antennas** | Receives with the best 4 of 6, sends on the best of 4 or on two | Receives with 4, sends on the best of 2 or on both |
 | **Screen** | 100 Hz | 60 Hz |
@@ -86,17 +88,27 @@ Both need a tinkerglass newer than v0.4.0. To build the packages yourself, see
 
 ## Fly
 
-1. **Pair, once:** Mods > fpvOS > **Pair**, then press the air unit's pairing button.
-2. **Start:** in Select Aircraft, choose **FPVOS**. If the Analog mod is running, fpvOS asks first, then stops it and starts.
-3. **Stop:** choose another aircraft there. BACK does not end a session. DJI's own radio firmware is loaded again.
+1. **Start:** in Select Aircraft, choose **FPVOS**. If the Analog mod is running, fpvOS asks first, then stops it and starts.
+2. **Pair, once:** with no air unit paired yet the pairing window opens by itself, for two minutes: press the air unit's pairing button.
+   One BACK cancels it.
+   Later, for another one: OK, then the air unit's side, **RADIO > Bind**, with the linked one off (or Mods > fpvOS > **Pair**).
+   Several air units can be paired with the goggles: the one that is on links, with its own settings. *Paired to another receiver* on the
+   idle screen means that the one heard belongs to another receiver: Bind it, or switch it off.
+3. **Settings:** OK opens the menu.
+   BACK, with nothing open, opens the gallery: the live picture and **STATS**, whose page OK opens. Recordings are not shown in it yet.
+4. **Stop:** in the menu, the goggles' side, **SYSTEM > Exit to DJI**, with the aircraft disarmed. Or choose another aircraft in Select Aircraft.
+   BACK does not end a session. DJI's own radio firmware is loaded again.
 
 To record by itself from arming to disarming, turn on **Record on Arm** in the fpvOS menu, or DJI's setting for that. With the Reception HUD, keep
 **Low power while disarmed** on too: it is how the goggles know that the aircraft is armed. DJI's **Camera View Recording** has to be on to record what
 the goggles show. Those files have up to 50 pictures a second on the Goggles 3 and 60 on the Goggles N3.
 
+The HUD's layout can also be set from a computer, in Chrome or Edge: start FPVOS, connect the goggles over USB, and connect on
+the fpvOS Companion's page. It needs TinkerGlass's USB mode, as TinkerGlass's own page does, and both pages can be open.
+
 ## Options
 
-Under **More > tinkerglass > Mods > fpvOS**. They take effect at once, also during a session. The defaults are a good start; the ones
+In fpvOS's own menu, or under **More > tinkerglass > Mods > fpvOS**: it is the same setting in both. They take effect at once, also during a session. The defaults are a good start; the ones
 worth knowing first are channel, video mode, air unit power and max bandwidth. Air unit power, video mode and the camera's settings are
 kept for each air unit. What an air unit cannot do is left out.
 
@@ -141,13 +153,16 @@ kept for each air unit. What an air unit cannot do is left out.
 
 | Option | Default | What it does |
 |---|---|---|
-| **Reception HUD** | Center | Center, Right, Left or Off. Green, amber and red say how much gets lost. It is in recordings too |
+| **Reception HUD** | Center | Only with **HUD and menu** on Reception HUD, as the next one. Center, Right, Left or Off. Green, amber and red say how much gets lost. It is in recordings too |
 | **HUD position, HUD size** | Top, Medium | Move it if it covers part of your flight controller's OSD |
-| **Tones** | On | Beeps for recordings, pairing and the aircraft's low battery |
-| **HUD and menu** | Automatic | Reception HUD or fpvOS: a HUD, an on-screen menu, a Stats screen, a Dynamic HUD and a recorder of the camera's stream. Automatic is fpvOS on the Goggles N3 and Reception HUD on the Goggles 3, where the fpvOS HUD has not been tried yet |
+| **Tones** | On | Beeps for recordings, pairing and the aircraft's low battery. **ALERTS > All Tones** in fpvOS's menu |
+| **HUD and menu** | Automatic | Reception HUD or fpvOS: a HUD, an on-screen menu, a Stats screen, a Dynamic HUD and a recorder of the camera's stream. Automatic is fpvOS; should its screen stay empty, choose Reception HUD here |
 
 ## Known problems
 
+- **An air unit with two antennas does not pair** (the Ascent GT Pro 4W): it wants replies sent from two antennas, and the goggles send from one.
+- **The radio sometimes stops while it waits** for an air unit. It is loaded again by itself, in some 7 seconds.
+- **Recordings do not play in fpvOS's gallery.** They are in DJI's.
 - **Short breaks at 40 MHz**, some 50 ms each, also with a good signal. That is why **Max bandwidth** is 20 MHz unless you change it.
 - **Strips** have crashed the goggles' decoder driver once and restarted them. Leave them off in flight.
 - **Goggles N3:** the recorder is set to the N3's 60 pictures a second. If a recording still plays too slowly, please report it.
@@ -174,8 +189,10 @@ fpvOS / AR8030 air unit (5 GHz OFDM, 5 to 40 MHz)
 
 ## Developing locally
 
-Requires an upstream [tinkerglass](https://github.com/tinkerglass-org/tinkerglass)
-checkout (`main`, Node ≥ 24, `pnpm`, Android NDK r25+).
+Building the full mod package requires `kestrel-gnd`'s static library (`libkestrel_goggles.a`) via fpvOS's builder; see [CONTRIBUTING.md](CONTRIBUTING.md) for the full build, test, and contribution workflow.
+
+For host unit tests and TinkerGlass packaging once `kestrel/` artifacts are staged, an upstream [tinkerglass](https://github.com/tinkerglass-org/tinkerglass)
+checkout (`main`, Node ≥ 24, `pnpm`, Android NDK r25+) is used:
 
 ```sh
 # 1. Host unit tests: this one is the Open8030 MAC/control codec, the others are in test/
@@ -208,6 +225,7 @@ ln -s /path/to/tinkerglass-mod-fpvos mods-external/fpvos
 - [Status, how to run it, open items](docs/status.md)
 - [Goggles N3](docs/n3.md)
 - [Sparrow2 DSP & M7 staging notes](dsp/README.md)
+- [Build, test and help](CONTRIBUTING.md)
 - [Agent & contributor rules](AGENTS.md)
 
 ## Credits
