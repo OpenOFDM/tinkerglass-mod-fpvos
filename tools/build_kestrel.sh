@@ -50,6 +50,9 @@ if grep -q KESTREL_MODHOST "$KESTREL_SRC/cmake/ar.cmake" 2>/dev/null; then
     cmake -S "$KESTREL_SRC" -B "$BUILD_DIR/modhost" -DCMAKE_BUILD_TYPE=Release -DKESTREL_HAL=goggles3 \
       -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
       -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++ \
+      -DCMAKE_C_FLAGS="-Os -ffunction-sections -fdata-sections" \
+      -DCMAKE_CXX_FLAGS="-Os -ffunction-sections -fdata-sections" \
+      -DCMAKE_EXE_LINKER_FLAGS="-Wl,--gc-sections" \
       "${ART_ARGS[@]}" "${VERSION[@]}"
     cmake --build "$BUILD_DIR/modhost" --target kestrel-modhost -j"$(nproc)"
     MODHOST=(-DKESTREL_MODHOST="$BUILD_DIR/modhost/kestrel-modhost")
@@ -58,9 +61,15 @@ if grep -q KESTREL_MODHOST "$KESTREL_SRC/cmake/ar.cmake" 2>/dev/null; then
   fi
 fi
 
+# Optional: set SLIM_AR_MODS=1 to omit the 2 largest 3D-mesh built-in AR packs (~4.4 MB raw / ~2.2 MB compressed).
+MODS_ARGS=()
+if [ "${SLIM_AR_MODS:-0}" = "1" ]; then
+  MODS_ARGS=(-DKESTREL_MODS_EXCLUDE="freestyle-playground;lockdown")
+fi
+
 # Stage 2: native host build to generate ui-assets (fonts/sprites/backgrounds).
 cmake -S "$KESTREL_SRC" -B "$BUILD_DIR/host" -DCMAKE_BUILD_TYPE=Release -DKESTREL_HAL=goggles3 \
-  "${ART_ARGS[@]}" "${VERSION[@]}"
+  "${ART_ARGS[@]}" "${MODS_ARGS[@]}" "${VERSION[@]}"
 cmake --build "$BUILD_DIR/host" -j"$(nproc)"
 
 LVGL="${KESTREL_LVGL:-$BUILD_DIR/host/_deps/lvgl-src}"
@@ -69,9 +78,10 @@ LVGL="${KESTREL_LVGL:-$BUILD_DIR/host/_deps/lvgl-src}"
 cmake -S "$KESTREL_SRC" -B "$BUILD_DIR/goggles" -DCMAKE_BUILD_TYPE=Release -DKESTREL_HAL=goggles3 \
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_static \
-  -DCMAKE_C_FLAGS="-mcpu=cortex-a55 -g0" -DCMAKE_CXX_FLAGS="-mcpu=cortex-a55 -g0" \
-  -DCMAKE_C_FLAGS_RELEASE="-O3 -DNDEBUG" -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG" \
-  -DKESTREL_LVGL_SOURCE_DIR="$LVGL" "${MODHOST[@]}" "${VERSION[@]}"
+  -DCMAKE_C_FLAGS="-mcpu=cortex-a55 -g0 -ffunction-sections -fdata-sections" \
+  -DCMAKE_CXX_FLAGS="-mcpu=cortex-a55 -g0 -ffunction-sections -fdata-sections" \
+  -DCMAKE_C_FLAGS_RELEASE="-Os -DNDEBUG" -DCMAKE_CXX_FLAGS_RELEASE="-Os -DNDEBUG" \
+  -DKESTREL_LVGL_SOURCE_DIR="$LVGL" "${MODHOST[@]}" "${MODS_ARGS[@]}" "${VERSION[@]}"
 cmake --build "$BUILD_DIR/goggles" --target kestrel_goggles -j"$(nproc)"
 
 rm -rf "$OUT_DIR"

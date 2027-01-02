@@ -89,7 +89,7 @@
         ]
       },
       "fpvos_view": {
-        "cflags": ["-O3", "-mcpu=cortex-a55", "-Lmods-external/fpvos/kestrel", "-Wl,--export-dynamic-symbol=debug_hub_*"],
+        "cflags": ["-O3", "-mcpu=cortex-a55", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", "-Lmods-external/fpvos/kestrel", "-Wl,--export-dynamic-symbol=debug_hub_*"],
         "src": [
           "service/fpvos_view.c",
           "service/open8030_mac.c",

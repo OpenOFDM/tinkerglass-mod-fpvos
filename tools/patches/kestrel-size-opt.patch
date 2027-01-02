@@ -1,0 +1,146 @@
+diff --git a/cmake/ar.cmake b/cmake/ar.cmake
+index 6a8f1b2..b4e9c31 100644
+--- a/cmake/ar.cmake
++++ b/cmake/ar.cmake
+@@ -18,12 +18,13 @@ add_library(kg_luau STATIC ${_luau_srcs})
+ target_include_directories(kg_luau PUBLIC third_party/luau/VM/include third_party/luau/Compiler/include
+     PRIVATE third_party/luau/VM/src third_party/luau/Ast/include third_party/luau/Bytecode/include
+             third_party/luau/Common/include third_party/luau/Compiler/src)
+-target_compile_options(kg_luau PRIVATE -O2 -w -fno-math-errno)
++target_compile_options(kg_luau PRIVATE -Os -w -fno-math-errno -ffunction-sections -fdata-sections)
+ # The mods that come with the goggles, their files built into the program: mods2/, or what KESTREL_MODS says.
+ set(KESTREL_MODS mods2 CACHE STRING "The folder of the mods that are built in")
++set(KESTREL_MODS_EXCLUDE "" CACHE STRING "Semicolon-separated mod folder names to omit from armod_builtin.cpp")
+ file(GLOB_RECURSE _mod_files CONFIGURE_DEPENDS ${KESTREL_MODS}/*)
+ add_custom_command(OUTPUT ${PROJECT_BINARY_DIR}/armod_builtin.cpp
+-    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/${KESTREL_MODS} -DOUT=${PROJECT_BINARY_DIR}/armod_builtin.cpp -P ${CMAKE_SOURCE_DIR}/cmake/embed_mods.cmake
++    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/${KESTREL_MODS} -DOUT=${PROJECT_BINARY_DIR}/armod_builtin.cpp "-DEXCLUDE=${KESTREL_MODS_EXCLUDE}" -P ${CMAKE_SOURCE_DIR}/cmake/embed_mods.cmake
+     DEPENDS ${_mod_files} cmake/embed_mods.cmake armod/default-sounds.json
+     COMMENT "AR mods built in")
+ set(KESTREL_ARMOD_SRC armod/unzip.cpp armod/package.cpp armod/content.cpp armod/recipe.cpp armod/vm.cpp armod/script_game.cpp armod/library.cpp armod/sha256.cpp armod/program.cpp armod/saves.cpp armod/mod_host.cpp armod/scene.cpp armod/shader.cpp ${PROJECT_BINARY_DIR}/armod_builtin.cpp)
+@@ -43,10 +44,10 @@ function(kestrel_mod_host armod)
+     endif()
+     add_executable(kestrel-modhost modhost/main.cpp modhost/host.cpp modhost/model.cpp modhost/touch.cpp modhost/saved.cpp armod/vm.cpp armod/program.cpp armod/unzip.cpp)
+     target_include_directories(kestrel-modhost PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/third_party)
+-    target_compile_options(kestrel-modhost PRIVATE -O2)
++    target_compile_options(kestrel-modhost PRIVATE -Os -ffunction-sections -fdata-sections)
+     target_link_libraries(kestrel-modhost PRIVATE kg_luau)
+     target_link_libraries(kestrel-modhost PRIVATE pthread)   # (armod/program has the goggles' side in it too)
+-    target_link_options(kestrel-modhost PRIVATE -static -s)
++    target_link_options(kestrel-modhost PRIVATE -static -s -Wl,--gc-sections)
+     add_dependencies(${armod} kestrel-modhost)
+     set_source_files_properties(armod/mod_host.cpp PROPERTIES OBJECT_DEPENDS ${PROJECT_BINARY_DIR}/kestrel-modhost)
+     target_compile_definitions(${armod} PRIVATE MOD_HOST_ELF="${PROJECT_BINARY_DIR}/kestrel-modhost")
+diff --git a/cmake/embed_mods.cmake b/cmake/embed_mods.cmake
+index 1d4a7e8..9c2f5b1 100644
+--- a/cmake/embed_mods.cmake
++++ b/cmake/embed_mods.cmake
+@@ -9,6 +9,9 @@ foreach(f IN LISTS files)
+         continue()
+     endif()
+     set(mod "${CMAKE_MATCH_1}")
++    if(EXCLUDE AND mod IN_LIST EXCLUDE)
++        continue()
++    endif()
+     set(name "${CMAKE_MATCH_2}")
+     file(READ ${SRC}/${f} hex HEX)
+     string(LENGTH "${hex}" len)
+diff --git a/tools/goggles_assets.py b/tools/goggles_assets.py
+index 9f4e2a1..c8a53d2 100644
+--- a/tools/goggles_assets.py
++++ b/tools/goggles_assets.py
+@@ -34,6 +34,21 @@ def squeezed(pixels: bytes, w: int, h: int) -> bytes:
+     return zlib.compress(b"".join(plane(pixels, w, h, c) for c in range(3)), 9)
+ 
+ 
++def half_box(pixels: bytes, w: int, h: int) -> bytes:
++    """2x2 box-filter downscale (ARGB8888/BGRA8888) for compact idle backgrounds."""
++    w2, h2 = w // 2, h // 2
++    out = bytearray(w2 * h2 * 4)
++    for y in range(h2):
++        r0, r1 = (2 * y) * w * 4, (2 * y + 1) * w * 4
++        o = y * w2 * 4
++        for x in range(w2):
++            i0, i1, i2, i3 = r0 + x * 8, r0 + x * 8 + 4, r1 + x * 8, r1 + x * 8 + 4
++            for c in range(3):
++                out[o + x * 4 + c] = (pixels[i0 + c] + pixels[i1 + c] + pixels[i2 + c] + pixels[i3 + c] + 2) >> 2
++            out[o + x * 4 + 3] = 255
++    return bytes(out)
++
++
+ def scenes(data: bytes) -> bytes:
+     magic, version, w, h, themes = struct.unpack_from("<4s4I", data)
+     if magic != b"KUIB" or version != 1:
+@@ -41,11 +55,15 @@ def scenes(data: bytes) -> bytes:
+     size = w * h * 4
+     if len(data) != 20 + themes * (32 + size):
+         sys.exit("idle-scenes.kui: wrong length")
+-    out = [struct.pack("<4s4I", b"KUIB", 3, w, h, themes)]
+     at = [20 + i * (32 + size) for i in range(themes)]
+     pixels = [data[a + 32:a + 32 + size] for a in at]
+     if any(p[3::4].count(255) != w * h for p in pixels):
+         sys.exit("idle-scenes.kui: a pixel is not opaque")
++    if w >= 1920 and h >= 1080 and (w & 1) == 0 and (h & 1) == 0:
++        with ProcessPoolExecutor() as pool:
++            pixels = list(pool.map(half_box, pixels, [w] * themes, [h] * themes))
++        w, h = w // 2, h // 2
++    out = [struct.pack("<4s4I", b"KUIB", 3, w, h, themes)]
+     with ProcessPoolExecutor() as pool:   # some seconds a theme
+         for a, z in zip(at, pool.map(squeezed, pixels, [w] * themes, [h] * themes)):
+             out += [data[a:a + 32], struct.pack("<I", len(z)), z]
+diff --git a/ui_lvgl/idle_scene.cpp b/ui_lvgl/idle_scene.cpp
+index 7a1c3d9..e4b28f0 100644
+--- a/ui_lvgl/idle_scene.cpp
++++ b/ui_lvgl/idle_scene.cpp
+@@ -133,9 +133,41 @@ void IdleScene::drop_image() {
+     lv_image_cache_drop(&image_); lv_image_header_cache_drop(&image_);
+     pixels_.clear(); image_ = {};
+ }
++// Smooth integer bilinear upscale for compact (e.g. 960x540) idle scenes.
++static std::vector<uint8_t> bilinear_upscale(const std::vector<uint8_t>& in, int iw, int ih, int w, int h) {
++    std::vector<uint8_t> out(size_t(w) * h * 4);
++    std::vector<int> x0(w), x1(w), tx(w);
++    for (int x = 0; x < w; ++x) {
++        const float fx = std::clamp((x + 0.5f) * float(iw) / float(w) - 0.5f, 0.0f, float(iw - 1));
++        x0[x] = int(fx);
++        x1[x] = std::min(x0[x] + 1, iw - 1);
++        tx[x] = int((fx - float(x0[x])) * 256.0f + 0.5f);
++    }
++    for (int y = 0; y < h; ++y) {
++        const float fy = std::clamp((y + 0.5f) * float(ih) / float(h) - 0.5f, 0.0f, float(ih - 1));
++        const int y0 = int(fy), y1 = std::min(y0 + 1, ih - 1);
++        const int ty = int((fy - float(y0)) * 256.0f + 0.5f), ity = 256 - ty;
++        const uint8_t* r0 = in.data() + size_t(y0) * iw * 4;
++        const uint8_t* r1 = in.data() + size_t(y1) * iw * 4;
++        uint8_t* o = out.data() + size_t(y) * w * 4;
++        for (int x = 0; x < w; ++x) {
++            const uint8_t* p00 = r0 + x0[x] * 4, *p01 = r0 + x1[x] * 4;
++            const uint8_t* p10 = r1 + x0[x] * 4, *p11 = r1 + x1[x] * 4;
++            const int a = tx[x], ia = 256 - a;
++            for (int c = 0; c < 3; ++c) {
++                const int top = p00[c] * ia + p01[c] * a;
++                const int bot = p10[c] * ia + p11[c] * a;
++                o[x * 4 + c] = uint8_t((top * ity + bot * ty + 32768) >> 16);
++            }
++            o[x * 4 + 3] = 255;
++        }
++    }
++    return out;
++}
+ // The artwork is in pixels_, as baked: shown from now on.
+ void IdleScene::use_pixels(const std::string& theme, int baked_w, int baked_h, const Model& model) {
+-    if (baked_w != width_ || baked_h != height_) pixels_ = shrink(pixels_, baked_w, baked_h, width_, height_);
++    if (baked_w < width_ || baked_h < height_) pixels_ = bilinear_upscale(pixels_, baked_w, baked_h, width_, height_);
++    else if (baked_w != width_ || baked_h != height_) pixels_ = shrink(pixels_, baked_w, baked_h, width_, height_);
+     image_.header.magic = LV_IMAGE_HEADER_MAGIC;
+     image_.header.cf = LV_COLOR_FORMAT_ARGB8888;
+     image_.header.w = width_; image_.header.h = height_; image_.header.stride = width_ * 4;
+@@ -188,7 +217,7 @@ bool IdleScene::prepare(const Model& model, uint64_t now) {
+     auto word = [&](int offset) { return uint32_t(header[offset]) | uint32_t(header[offset + 1]) << 8 |
+         uint32_t(header[offset + 2]) << 16 | uint32_t(header[offset + 3]) << 24; };
+     if (!file.read(reinterpret_cast<char*>(header), sizeof(header)) || std::memcmp(header, "KUIB", 4) ||
+-        (word(4) != 1 && word(4) != 2 && word(4) != 3) || word(8) < unsigned(width_) || word(12) < unsigned(height_) ||
++        (word(4) != 1 && word(4) != 2 && word(4) != 3) || word(8) < 1 || word(12) < 1 || word(8) * 4 < unsigned(width_) || word(12) * 4 < unsigned(height_) ||
+         word(8) > 4096 || word(12) > 2160 || width_ < 1 || height_ < 1 || !word(16) || word(16) > 64)
+         throw std::runtime_error("Invalid static idle artwork: " + path_);
+     // Baked at the screen's size; a smaller view (Picture Size) takes it
