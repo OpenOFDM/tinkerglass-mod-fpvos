@@ -35,6 +35,7 @@
 #include "fpvos_hop.h"
 #include "fpvos_l1c_lite.h"
 #include "fpvos_beep.h"
+#include "fpvos_big.h"
 #include "fpvos_ui.h"
 #include "fpvos_rec.h"
 #include "fpvos_reply_loop.h"
@@ -3317,7 +3318,7 @@ int cmd_join(int argc, char **argv) {
     pthread_mutex_init(&c->au_mu, NULL);
     pthread_cond_init(&c->au_cv, NULL);
     c->burst = calloc(1u, FPVOS_SLOT_MSG_AT);
-    c->rxq = malloc((size_t)JOIN_RXQ_SLOTS * S2_FIQ_SLOT_BYTES);
+    c->rxq = fpvos_big_get((size_t)JOIN_RXQ_SLOTS * S2_FIQ_SLOT_BYTES, "what waits for the receiver");
     int mem_ok = c->burst && c->rxq;
 
     size_t ap_len = 0, l1c_len = 0, cp_len = 0;
@@ -3771,7 +3772,7 @@ again: /* here for every link of a session */
     free(cp);
 
     free(c->burst);
-    free(c->rxq);
+    fpvos_big_free(c->rxq);
     pthread_mutex_destroy(&c->rx_mu);
     pthread_mutex_destroy(&c->q_mu);
     pthread_cond_destroy(&c->q_cv);

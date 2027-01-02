@@ -15,6 +15,8 @@
     "told_file": "told",
     "conf_file": "fpvos.conf",
     "version": "0.2.0",
+    "ion_dev": { "zv902": "", "zv300": "/dev/ion" },
+    "ion_heap": { "zv902": 0, "zv300": 2 },
     "settings_file": "fpvos.conf",
     "width_key": "max_bandwidth",
     "width_default_mhz": 20,
