@@ -220,7 +220,7 @@ int s2_bridge_stream_fiq(uint32_t ant_select, uint32_t n_frames,
 #define S2_FIQ_RATE_BLK_OFF  61672u /* 1 word: next-rate backoff cooldown telemetry (fpvos_rate_block_report) */
 #define S2_FIQ_SFO_OFF       61676u /* 1 word: signed sfo_q32 (Q32 turns/tone/sym, + TX clock faster) */
 #define S2_FIQ_PWR_OFF       61596u /* 1 word: FPVOS_PWR_REPORT */
-#define S2_FIQ_CORRECT_OFF   61580u /* 2 words: a wide link's correction jobs so far: their time in ticks of 122.88 MHz; their passes (20 bits) and how many (12) */
+#define S2_FIQ_CORRECT_OFF   61580u /* 2 words: a wide link's correction jobs so far: their time in ticks of 122.88 MHz; their passes (18 bits) and how many (14) */
 #define S2_DUPLEX_MAX_FRAMES 65535u
 #define S2_DUPLEX_CONTINUOUS 0xffffffffu /* unlimited continuous duplex streaming (standalone DWC3 AP) */
 #define S2_DUPLEX_MAX_CHUNK  16384u

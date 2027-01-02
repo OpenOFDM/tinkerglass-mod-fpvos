@@ -2718,7 +2718,7 @@ static void *join_ctl_worker(void *arg) {
                 uint32_t h[16];
                 memcpy(h, c->burst_head, sizeof h);
                 const uint32_t now0 = c->correct[0], now1 = c->correct[1];
-                const uint32_t jobs = ((now1 >> 20) - (k->correct[1] >> 20)) & 0xfffu; /* (in this second) */
+                const uint32_t jobs = ((now1 >> 18) - (k->correct[1] >> 18)) & 0x3fffu; /* (in this second) */
                 const int32_t sfo_q32 = __atomic_load_n(&c->sfo_q32, __ATOMIC_RELAXED);
                 const double sfo_ppm = (double)fpvos_wide_sfo_ppm10(sfo_q32) / 10.0;
                 const double h0p = st.half_cnt[0] ? (double)st.half_passes[0] / (double)st.half_cnt[0] : 0.0;
@@ -2728,7 +2728,7 @@ static void *join_ctl_worker(void *arg) {
                        (int32_t)h[8] / 4294967296.0 * 11.2e6 * ((h[6] & 0xffu) == 40u ? 4.0 : (h[6] & 0xffu) == 20u ? 2.0 : 1.0) + 480062.5,
                        sfo_ppm, h0p, h1p,
                        h[11] & 0xfffffu, h[11] >> 20, h[12], h[13], h[14] & 0xffffffu, h[14] >> 24 & 15u, (unsigned)((h[15] & 0xffffffu) / 123u),
-                       jobs, jobs ? (now0 - k->correct[0]) / 122.88 / jobs : 0.0, jobs ? (double)(((now1 & 0xfffffu) - (k->correct[1] & 0xfffffu)) & 0xfffffu) / jobs : 0.0);
+                       jobs, jobs ? (now0 - k->correct[0]) / 122.88 / jobs : 0.0, jobs ? (double)(((now1 & 0x3ffffu) - (k->correct[1] & 0x3ffffu)) & 0x3ffffu) / jobs : 0.0);
                 const uint32_t bend = c->burst_bend; /* fpvos_bend.h */
                 if ((h[6] & 0xffu) >= 20u) printf("join: wide: peaks squashed by %.2f%s, phase within a symbol %s\n", (int16_t)bend / 4096.0, bend >> 16 & 1u ? " (corrected)" : "",
                                                   bend >> 24 ? "corrected" : "left as it is");

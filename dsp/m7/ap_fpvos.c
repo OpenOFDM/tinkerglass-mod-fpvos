@@ -1913,7 +1913,7 @@ static void stream_tlm(uint32_t at) {
     tw[21] = (g_hurt.tried[0] & 0xffu) | (g_hurt.came[0] & 0xffu) << 8 | (g_hurt.tried[1] & 0xffu) << 16 | (g_hurt.came[1] & 0xffu) << 24;
     tw[22] = (g_hurt.took[0] & 0xffffu) | (g_hurt.took[1] & 0xffffu) << 16;
     tw[19] = g_correct_bb;          /* how long a pass of the correction takes: the jobs' ticks, */
-    tw[20] = (g_correct_passes & 0xfffffu) | g_correct_jobs << 20; /* their passes and how many they were */
+    tw[20] = (g_correct_passes & 0x3ffffu) | g_correct_jobs << 18; /* their passes (18 bits) and how many they were (14) */
     tw[18] = FPVOS_KEYS_REPORT(g_loop.keys, g_loop.lost.mended, g_loop.lost.gone, g_loop.lost.spared);
     tw[23] = !g_loop.pwr.on ? 0u : FPVOS_PWR_REPORT(g_loop.pwr.is, g_loop.pwr.asked, g_loop.pwr.why, g_loop.pwr.requests, g_loop.pwr.last > 0 ? g_loop.pwr.last / 10 : 0);
     tw[24] = g_rxg_tlm[0];
