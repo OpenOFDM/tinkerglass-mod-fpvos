@@ -292,7 +292,7 @@ int fpvos_ui_au(fpvos_ui *ui, const uint8_t *annexb, size_t len, int keyframe, u
     if (!ui) return 0;
     __atomic_add_fetch(&ui->kg_users, 1, __ATOMIC_ACQ_REL);
     kg_goggles *kg = __atomic_load_n(&ui->kg, __ATOMIC_ACQUIRE);
-    if (kg) kg_goggles_picture(kg, annexb, len);
+    if (kg && !ui_demo_on(ui)) kg_goggles_picture(kg, annexb, len);
     __atomic_sub_fetch(&ui->kg_users, 1, __ATOMIC_RELEASE);
     if (!ui->srec) return 0;
     fpvos_srec_au(ui->srec, annexb, len, keyframe, time_us);
@@ -303,7 +303,7 @@ void fpvos_ui_strip(fpvos_ui *ui, const uint8_t *annexb, size_t len) {
     if (!ui) return;
     __atomic_add_fetch(&ui->kg_users, 1, __ATOMIC_ACQ_REL);
     kg_goggles *kg = __atomic_load_n(&ui->kg, __ATOMIC_ACQUIRE);
-    if (kg) kg_goggles_picture(kg, annexb, len);
+    if (kg && !ui_demo_on(ui)) kg_goggles_picture(kg, annexb, len);
     __atomic_sub_fetch(&ui->kg_users, 1, __ATOMIC_RELEASE);
 }
 
