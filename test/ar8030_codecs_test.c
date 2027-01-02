@@ -409,7 +409,7 @@ static void test_osd_and_air_commands(void) {
     ver[7] = 'K', ver[8] = 'A', ver[10] = 0x80u;     /* kestrel-air with the finer levels of power */
     assert(ar8030_osd_push(&p, ver, sizeof ver) == 0 && p.air.fine_power == 1 && p.air.versions == versions + 1u);
     ver[10] = 0x7fu;
-    assert(ar8030_osd_push(&p, ver, sizeof ver) == 0 && p.air.fine_power == 0);
+    assert(ar8030_osd_push(&p, ver, sizeof ver) == 0 && p.air.fine_power == 0 && p.air.refresh == (ver[10] >> 1 & 1));
     ver[7] = ver[8] = ver[10] = 0u;
     assert(ar8030_osd_push(&p, ver, 21) == 0 && p.air.low_setting == 0); /* cut short */
 

@@ -129,6 +129,7 @@ typedef struct {
     int free_panel;                 /* --free-panel: with --video, do not lock the panel to the camera */
     ar8030_picture_mode mode;       /* --video: the one to ask for; width 0: take what comes, as 1920x1080 */
     ar8030_picture_mode mode_seen;  /* under au_mu: of the last picture */
+    int              key_last;      /* and that was a keyframe (the decode thread's) */
     int              gain_req;   /* under a_mu: send gain_down */
     fpvos_rx_order   orders[JOIN_ORDERS], order_out; /* under a_mu: what the DSP is to be told */
     unsigned         order_head, order_tail;
@@ -401,11 +402,28 @@ static void join_note_capture(join_ctx *c) {
     if (t) fpvos_capgap_add(&c->capgap, t->capture_us, __atomic_load_n(&c->damaged, __ATOMIC_RELAXED));
 }
 
+#define JOIN_REFRESH_WIDE_US 250000u /* as WIDTH_GONE_US */
 /* The receiver's own report of a loss: join_on_damage() is also how a keyframe is asked for */
 static void join_on_lost(void *ctx) {
     join_ctx *c = (join_ctx *)ctx;
+    const uint64_t now = join_now_us(), came = __atomic_load_n(&c->burst_us, __ATOMIC_RELAXED);
     __atomic_add_fetch(&c->damaged, 1u, __ATOMIC_RELAXED);
-    join_on_damage(c);
+    /* Will intra refresh do (fpvos_rate.h)? If the air unit says that it has it; at 20 MHz, where that was seen; the decoder has to be at it; a keyframe that is
+     * damaged itself takes two sweeps. (This is called from the receiver, which has rx_mu) */
+    const ar8030_air_report *air = &fpvos_rx_osd(c->rx)->air;
+    const int mhz = came && now < came + JOIN_REFRESH_WIDE_US ? (int)(__atomic_load_n(&c->burst_head[6], __ATOMIC_RELAXED) & 0xffu) : 5;
+    pthread_mutex_lock(&c->au_mu);
+    uint32_t frame_us = mhz == 20 && c->strips_use <= 1 && !c->au_wait_key && c->mode_seen.fps ? 1000000u / c->mode_seen.fps : 0u;
+    pthread_mutex_unlock(&c->au_mu);
+    pthread_mutex_lock(&c->s_mu);
+    if (air->refresh != 1 || air->versions == c->air.versions) frame_us = 0u;
+    const int was = c->key.broken;
+    if (c->key_last) fpvos_key_hurt(&c->key, now, frame_us);
+    else fpvos_key_lost(&c->key, now, frame_us);
+    const int begins = !was && c->key.refresh;
+    pthread_mutex_unlock(&c->s_mu);
+    if (begins) printf("join: a picture was lost: intra refresh first\n");
+    join_key(c, now);
 }
 
 static void join_on_osd(const ar8030_osd_screen *s, void *ctx) {
@@ -488,6 +506,11 @@ static void join_on_au(const uint8_t *annexb, size_t len, int is_keyframe, void 
     __atomic_store_n(&c->last_video_us, now, __ATOMIC_RELAXED);
     __atomic_store_n(&c->strips_seen, 1, __ATOMIC_RELAXED);
     if (is_keyframe) join_whole_again(c, now);
+    c->key_last = is_keyframe;
+    pthread_mutex_lock(&c->s_mu);
+    const uint64_t took = fpvos_key_picture(&c->key, now);
+    pthread_mutex_unlock(&c->s_mu);
+    if (took) printf("join: pictures whole again %u ms after a loss, by intra refresh\n", (unsigned)(took / 1000u));
     const ar8030_air_times *at = c->ui ? fpvos_rx_air_times(c->rx) : NULL;
     if (fpvos_ui_au(c->ui, annexb, len, is_keyframe, at ? at->capture_us : now) && now - c->rec_key_us >= 500000u) {
         c->rec_key_us = now; /* the recorder begins with one */

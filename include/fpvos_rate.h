@@ -208,24 +208,69 @@ static inline int fpvos_gap_over(fpvos_gap *g, uint64_t n, uint64_t bad) {
 }
 
 /* Pictures build on each other: a damaged or missing one spoils all after it until a keyframe, or for the 17 pictures in which intra refresh
- * goes over the whole picture. So ask for a keyframe at once, and again until one has come whole: the request or the keyframe can get lost. */
+ * goes over the whole picture. So ask for a keyframe at once, and again until one has come whole: the request or the keyframe can get lost.
+ *
+ * But a keyframe is large, and what has just lost something may be slow: of 37 in the logs of a Lite+ (N3, 1080p60, until 2026-12-31) the 15 over 100 kB waited
+ * 0.24 s in the air unit in the middle and 0.6 at the most, and all pictures behind them as well. Intra refresh was over in 0.25 to 0.31 s, 16 times of 16.
+ * So where a refresh fits (`refresh`), it is given that time first, and only then a keyframe is asked for. */
 #define FPVOS_KEY_AGAIN_US     150000u  /* one takes some 85 ms to come */
 #define FPVOS_KEY_LATER_US     500000u  /* after three in vain */
-typedef struct { int broken; uint32_t asks; uint64_t since, asked; } fpvos_key;
+#define FPVOS_KEY_REFRESH_N    17u      /* pictures */
+#define FPVOS_KEY_REFRESH_US   350000u  /* they take 283 ms at 60 a second, and the next one shows that the last was whole. At 50 it does not fit */
+#define FPVOS_KEY_MEND_N       34u      /* after a keyframe that came damaged itself: two sweeps, as more of the picture can be wrong */
+#define FPVOS_KEY_MEND_US      750000u  /* they take 567 ms at 60 a second */
+#define FPVOS_KEY_STILL_US     100000u  /* no whole picture for so long: no refresh either */
+typedef struct { int broken; uint32_t asks; uint64_t since, asked, refresh /* waiting for one until then, 0: not */, seen, before /* the last whole picture, and the one before */; uint32_t whole, need; } fpvos_key;
+/* It takes a keyframe */
 static inline void fpvos_key_broken(fpvos_key *k, uint64_t now_us) {
+    k->refresh = 0u;
     if (k->broken) return;
     k->broken = 1;
     k->asks = 0u;
     k->since = now_us;
 }
+/* A picture is damaged or missing. `frame_us`: from one to the next, if a refresh may do, else 0. The time for it is not made longer by the next ones: one that
+ * leaves too little for all its pictures ends it */
+static inline void fpvos_key_lost(fpvos_key *k, uint64_t now_us, uint32_t frame_us) {
+    const uint64_t until = k->broken ? k->refresh : now_us + FPVOS_KEY_REFRESH_US, seen = k->broken ? k->before : now_us;
+    if (!k->broken) k->need = FPVOS_KEY_REFRESH_N;
+    fpvos_key_broken(k, now_us);
+    k->whole = 0u;
+    k->seen = k->before = seen; /* (a damaged one was counted as seen when it came) */
+    if (frame_us && now_us + (k->need + 1u) * (uint64_t)frame_us <= until) k->refresh = until;
+}
+/* A keyframe has come (fpvos_key_whole() first) and is damaged itself. The refresh goes on behind it and mends it as well. Asked for again until one came
+ * whole, each request stopped the picture for some 130 ms and mostly brought another damaged one: an N3 with a Lite+ had 31 s of that in a flight
+ * (2027-01-02), with 60 whole pictures a second in between. */
+static inline void fpvos_key_hurt(fpvos_key *k, uint64_t now_us, uint32_t frame_us) {
+    fpvos_key_broken(k, now_us);
+    k->whole = 0u;
+    k->need = FPVOS_KEY_MEND_N;
+    k->seen = k->before = now_us;
+    if (frame_us && (FPVOS_KEY_MEND_N + 1u) * (uint64_t)frame_us <= FPVOS_KEY_MEND_US) k->refresh = now_us + FPVOS_KEY_MEND_US;
+}
+/* A picture has come; if it is damaged, fpvos_key_lost() follows, so it is the next one that shows it was whole. How long it took if that ends a refresh, else 0 */
+static inline uint64_t fpvos_key_picture(fpvos_key *k, uint64_t now_us) {
+    k->before = k->seen;
+    k->seen = now_us;
+    if (!k->broken || !k->refresh || k->whole++ < k->need) return 0u;
+    k->broken = 0;
+    k->refresh = 0u;
+    return now_us - k->since;
+}
 /* A keyframe has come; if it is damaged itself, fpvos_key_broken() follows. How long it took, 0: nothing was broken */
 static inline uint64_t fpvos_key_whole(fpvos_key *k, uint64_t now_us) {
     const uint64_t us = k->broken ? now_us - k->since : 0u;
     k->broken = 0;
+    k->refresh = 0u;
     return us;
 }
 /* Nonzero: ask now */
 static inline int fpvos_key_due(fpvos_key *k, uint64_t now_us) {
+    if (k->broken && k->refresh) {
+        if (now_us < k->refresh && now_us < k->seen + FPVOS_KEY_STILL_US) return 0;
+        k->refresh = 0u;
+    }
     if (!k->broken || (k->asked && now_us - k->asked < (k->asks < 3u ? FPVOS_KEY_AGAIN_US : FPVOS_KEY_LATER_US))) return 0;
     k->asked = now_us;
     k->asks++;

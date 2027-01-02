@@ -258,6 +258,8 @@ correction passes a half burst at each step. `passes=` in the status line is the
 ## Things to know before changing the receiver
 
 - **Speed.** MCS 6 needs about 2.2 ms of CPU per 1 ms slot on the A55, hence the worker threads.
+- **Refresh before a keyframe** (2027-01-01, `fpvos_rate.h`). At 20 MHz with whole pictures at 60 a second and more, and an air unit that says it does intra refresh, a lost picture is given that first, 350 ms at most, and only then a keyframe is asked for; at once if another loss leaves too little time. From the
+  logs of an N3 with a Lite+: 16 of 16 were over in 0.25 to 0.31 s, while keyframes over 100 kB waited 0.24 s in the air unit in the middle, 0.6 at most. Not run on goggles in this tree.
 - **Keyframes.** The login's keyframe requests are answered at MCS -1, and with intra refresh no other keyframe
   follows. If that one is lost, `join` asks again every 0.5 s until a picture comes. The air unit ignores a message number
   it has seen.

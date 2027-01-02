@@ -104,6 +104,7 @@ typedef struct {
     uint32_t versions;   /* its version messages (type 4) */
     int8_t   fine_power; /* 1: it has the levels of 150, 200 and 316 mW, from the last one */
     int8_t   p864;       /* 1: it has 864p at 120, from the last one too */
+    int8_t   refresh;    /* 1: it refreshes its pictures bit by bit (intra refresh), from that one as well */
     uint32_t videos;     /* the video modes its last info lists or has a key for, by the rows of fpvos_video.h */
     uint8_t  strips, strips_now; /* the most strips it can send a picture in, and how many it does; 0: it says nothing of them. From the last info */
     float    camlock;    /* the most pictures a second its camera makes when it is held to a screen, 0: it cannot. From the last info */
