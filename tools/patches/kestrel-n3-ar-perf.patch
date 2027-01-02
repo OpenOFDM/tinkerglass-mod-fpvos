@@ -1,7 +1,16 @@
 diff --git a/app/goggles_ar.cpp b/app/goggles_ar.cpp
-index ab8e4e1..8fdcc2c 100644
+index ab8e4e1..c143f22 100644
 --- a/app/goggles_ar.cpp
 +++ b/app/goggles_ar.cpp
+@@ -244,7 +244,7 @@ struct GogglesAr::State : ArFollow {
+     // How it goes, for the log.
+     double work_us = 12000;            // what a picture takes, the last ones more than those before
+     uint64_t told_us = 0;
+-    int drawn = 0, late = 0;
++    int drawn = 0, late = 0, overload = 0;
+     double sum_ms = 0, most_ms = 0;
+ };
+ 
 @@ -545,7 +545,7 @@ void GogglesAr::run() {
          const uint64_t began = monotonic_us();
          auto all = std::make_shared<armod::Library>();
@@ -20,6 +29,30 @@ index ab8e4e1..8fdcc2c 100644
                  if (period < 4000 || period > 60000) any = draw = false;
                  else {
                      target = shots_.back().capture;
+@@ -841,6 +841,21 @@ void GogglesAr::picture(uint64_t target, uint64_t up, bool draw) {
+         a.told_us = done, a.drawn = a.late = 0, a.sum_ms = a.most_ms = 0;
+     }
+     if (done + kFlipUs < up) std::this_thread::sleep_for(std::chrono::microseconds(up - kFlipUs - done));
+-    std::lock_guard<std::mutex> k(layer_);
+-    if (owns_) c_.layer_show(c_.ctx, buffer);
++    {
++        std::lock_guard<std::mutex> k(layer_);
++        if (owns_) c_.layer_show(c_.ctx, buffer);
++    }
++    /* Flight-safety watchdog: if AR render sustains >40 ms or >20 ms past deadline for 10 frames,
++     * abort the AR game cleanly so SoftMesh/modhost never starve the radio or video decoder. */
++    const double took_ms = took / 1000.0;
++    if (took_ms > 40.0 || done > up + 20000) a.overload++;
++    else if (took_ms < 25.0 && done <= up && a.overload > 0) a.overload--;
++    if (a.overload >= 10) {
++        printf("ar: SAFETY ABORT: render overload (%d slow frames, last %.1f ms, max %.1f ms) - stopping AR game to protect radio/video\n",
++               a.overload, took_ms, a.most_ms);
++        fflush(stdout);
++        release();
++        std::lock_guard<std::mutex> ml(mu_);
++        power_ = false;
++    }
+ }
 diff --git a/armod/program.cpp b/armod/program.cpp
 index 9e2ba12..fbee284 100644
 --- a/armod/program.cpp
