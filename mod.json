@@ -138,17 +138,18 @@
       "fpvos_ap.bin": {
         "src": "dsp/m7/ap_fpvos.c",
         "ld": "dsp/m7/ap_fpvos.ld",
-        "max": 163840
+        "max": 307200
       },
       "fpvos_l1c_standalone.bin": {
         "src": "dsp/m7/l1c_fpvos.c",
         "ld": "dsp/m7/l1c_fpvos.ld",
-        "max": 65536
+        "max": 307200
       },
       "fpvos_cp.bin": {
+        "cflags": ["-mfloat-abi=hard", "-mfpu=fpv5-sp-d16", "-ffp-contract=fast", "-fno-math-errno", "-fno-trapping-math"],
         "src": "dsp/m7/cp_fpvos.c",
         "ld": "dsp/m7/cp_fpvos.ld",
-        "max": 65536
+        "max": 409600
       }
     }
   },
@@ -159,7 +160,7 @@
       "default": "20 MHz",
       "options": ["5 MHz", "10 MHz", "20 MHz", "40 MHz"],
       "live": true,
-      "help": "The link starts at 5 MHz and goes wider by itself while the signal is strong enough, up to this. Wider carries more video and reaches less far. 40 MHz takes a strong signal and Open8030 on the air unit; the picture is gone for a moment at each change to or from it."
+      "help": "Starts at 5 MHz and widens up to this when signal allows. Wider carries more video with less range; 40 MHz needs strong signal and Open8030."
     },
     "low_power": {
       "type": "bool",

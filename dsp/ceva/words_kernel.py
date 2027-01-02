@@ -53,7 +53,8 @@ RESULT_BYTES = 64 + 6 * PAIRS * 64
 CODES = {"r12": 0, "r34": 1, "r23": 2}      # ar8030_ldpc_rate
 PASSES = {1: 12, 2: 12, 3: 12, 4: 12, 5: 6, 6: 12, 7: 12}
 BUDGET = {rate: int(DEFINES["FPVOS_WORDS_PASSES6" if rate == SIX else "FPVOS_WORDS_PASSES"]) for rate in RATES}   # for all pairs, for a job to end in time
-HOPELESS = {1: 440, 2: 260, 3: 440, 4: 260, 5: 330, 6: 500, 7: 500} # so many checks fail at first: noise, or another rate
+HOPELESS = {1: 500, 2: 260, 3: 500, 4: 260, 5: 330, 6: 500, 7: 500} # so many checks fail at first: noise, or another rate (1 and 3 had 440 until
+                                                                    # 2026-12-31: build_fpvos_burst.py, RATES)
 assert (int(DEFINES["FPVOS_WORDS_PAIRS"]), int(DEFINES["FPVOS_WORDS_FAILS"]), int(DEFINES["FPVOS_WORDS_WIDE"]), int(DEFINES["FPVOS_WORDS_RATES"])) == (PAIRS, FAILS, SIX, SLOW)
 assert int(DEFINES["FPVOS_MAPS_FIRST"]) == 12 and int(DEFINES["FPVOS_MAPS_WORDS"]) == 21 and TOOK == FAILS + PAIRS
 AXES = 9                        # vectors to a sum in 16 bits
@@ -1132,6 +1133,7 @@ def unpack(words: list[int], code: str) -> list[list[int]]:
 # half, the pilots' sum up to, noise. The last one is hopeless, or for the base rates as weak as they can take
 CASES = ((0, 2500, 0.12), (1, 700, 0.10), (1, 12000, 0.03), (0, 2500, 3.0))
 WEAK = {BASE: 0.75, SLOW: 1.1}
+NEAR = {1: 0.55, 3: 0.30}       # one case more, about where they fail: pairs whose words both begin with 440 to 500 checks failing get their passes
 WEAK6 = {0.12: 0.08, 0.10: 0.06}   # at the first one the passes run out: MCS 10 stands fewer hits
 FLAT = {(3, 0.10): 0.86, (SIX, 0.03): 1.10}        # Q against I, so that it could be a base rate at first, but is not
 
@@ -1267,7 +1269,7 @@ def verify(rates: list[int]) -> None:
     encode = {c: encoder(b) for c, b in bases.items()}
     for rate, (code, _, pairs, _) in ((r, RATES[r]) for r in rates):
         rnd = random.Random(11)         # (the same for a rate whatever ran before it)
-        for half, up, noise in CASES:
+        for half, up, noise in CASES + (((0, 2500, NEAR[rate]),) if rate in NEAR else ()):
             noise = WEAK6.get(noise, noise) if rate == SIX else min(noise, WEAK.get(rate, noise))
             mem, llr, sent = example(lib, rnd, w, rate, half, up, noise, encode[code])
             sim = Sim(words, base_addr=0x1000, strict_timing=True, allow_loop_tail=True)
@@ -1291,7 +1293,12 @@ def verify(rates: list[int]) -> None:
             sim.run(start_addr=here, stop_at={a.labels["stop"]}, max_packets=10 ** 6)
             head = [sim.read_u32(w.result + 4 * i) for i in range(16)]
             assert head[:3] == [rate, half, pairs], head
-            wrong, size = 0, OUT_VECS[code] * 16
+            wrong, size, begin = 0, OUT_VECS[code] * 16, []
+            for i in range(2 * pairs):
+                begin.append(lib.ar8030_ldpc_syndrome_at(CODES[code], (ctypes.c_uint8 * 2304)(*[v < 0 for v in llr[i]]), None, None))
+            for p in range(pairs):              # no pass only if both words are over the limit, or there was nothing to do, or none were left
+                gone = min(begin[p], begin[p + pairs]) > HOPELESS[rate]
+                assert (head[TOOK + p] == 0) == (gone or not (begin[p] or begin[p + pairs]) or sum(head[TOOK:TOOK + p]) == BUDGET[rate]), (rate, p, begin)
             for i in range(2 * pairs):          # the C decoder has as many checks left after as many passes
                 bits, soft, n = (ctypes.c_uint8 * 2304)(), llr[i], head[TOOK + i % pairs]
                 if n:
@@ -1308,6 +1315,10 @@ def verify(rates: list[int]) -> None:
                     wrong += not ok
             print(f"rate {rate}, half {half}, noise {noise}: soft bits as in C; {wrong} of {2 * pairs} words wrong, all known to be; checks failing "
                   f"{[(x & 0xFFFF, x >> 16) for x in head[FAILS:FAILS + pairs]]}, passes {head[TOOK:TOOK + pairs]}; packets {sim.pkt}, before each pair's first check {taken}")
+            if noise == NEAR.get(rate):
+                print(f"    checks failing at first {begin}")
+                assert any(440 < min(begin[p], begin[p + pairs]) <= HOPELESS[rate] and head[TOOK + p] and (rate != 1 or not head[FAILS + p]) for p in range(pairs)), "no such pair"
+                continue
             assert noise > 1 or (sum(head[TOOK:]) == BUDGET[rate] if (rate, noise) == (SIX, 0.08) else not wrong)
 
 

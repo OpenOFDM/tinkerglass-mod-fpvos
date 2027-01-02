@@ -17,8 +17,10 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "fpvos_again.h"
 #include "fpvos_ant_sel.h"
 #include "fpvos_cp_mrc.h"
+#include "fpvos_harq.h"
 #include "fpvos_tx_cal.h"
 #include "fpvos_tx_pwr.h"
 #include "fpvos_tx_sched.h"
@@ -143,6 +145,7 @@ typedef struct {
     uint32_t         tx_tlm_w[4]; /* live L1C solved_word0/1, temps_word, flags from duplex slots */
     uint32_t         tpc_report, tpc_was; /* FPVOS_TPC_REPORT from AP (atomic / last logged) */
     uint32_t         ant_div, ant_rssi;   /* S2_FIQ_ANT_DIV_OFF / S2_FIQ_ANT_RSSI_OFF (atomic) */
+    int32_t          sfo_q32;             /* S2_FIQ_SFO_OFF (atomic) */
     pthread_mutex_t  au_mu;
     pthread_cond_t   au_cv;
     pthread_mutex_t  rx_mu;         /* guards rx (push_slot vs rhythm/stat reads) */
@@ -178,6 +181,7 @@ typedef struct {
     int              slot_for;      /* the air unit whose burst is in the slots, -1: none */
     int              air_id;        /* 1 + the air unit's fpvos_reply_identity(), 0: not known. __atomic */
     int              burst_for;     /* the one whose symbol 0 is in the image for wide links, as above; atomic */
+    int              burst_for10;   /* the same for those of 10 MHz, which come first */
     uint32_t         burst_row[AR8030_BURST_TONES];
     uint8_t         *burst;         /* FPVOS_SLOT_MSG_AT bytes: the samples and the carrier's turns */
     /* orders to the modem's reply loop, one at a time; what comes next: SAY_* */
@@ -207,6 +211,7 @@ typedef struct {
     uint32_t         correct[2];    /* S2_FIQ_CORRECT_OFF, for the log */
     uint32_t         hurt[2];       /* S2_FIQ_HURT_OFF */
     uint32_t         early[2];      /* S2_FIQ_EARLY_OFF */
+    uint32_t         not_asked[2];  /* S2_FIQ_NOT_ASKED_OFF */
     int              say_key;       /* the modem's count of keyframes for which it has a packet to ask with, -1: none; s_mu */
     uint64_t         width_since, width_halves, width_passes; /* when it last wanted another one, and the receiver's counters then */
     int              width_narrow;  /* it is at 5 MHz and wants no other: the image can be written to; atomic */
@@ -987,11 +992,6 @@ static void join_width_setting(join_ctx *c) {
     const int most = fpvos_setting_width();
     if ((!c->session && !getenv("FPVOS_AIR")) || c->widths.fixed || !c->widths.most || most == c->widths.most) return;
     printf("join: width: up to %d MHz from now on\n", most);
-    if (c->width && (most == 10) != (c->width == 10)) { /* another program */
-        c->end = FPVOS_END_SETTING;
-        g_stop = 1;
-        return;
-    }
     fpvos_width_most(&c->widths, most);
 }
 
@@ -1517,13 +1517,14 @@ static double wide_hz(const fpvos_wide_shape *s, int32_t step) { return step / 4
 
 /* USB thread */
 static void join_fall_slot(join_ctx *c, const uint8_t *slot) {
-    uint32_t gain[4], comb[2];
+    uint32_t gain[4], comb[2], ant;
     if (__atomic_load_n(&c->falls_due, __ATOMIC_ACQUIRE)) return; /* it is not in the log yet */
     memcpy(gain, slot + S2_FIQ_RXGAIN_OFF, 8u);
     memcpy(gain + 2, slot + S2_FIQ_RXGAIN2_OFF, 8u);
     memcpy(comb, slot + S2_FIQ_COMB_OFF, 4u);
     memcpy(comb + 1, slot + S2_FIQ_COMB2_OFF, 4u);
-    if (fpvos_fall_put(&c->falls_kept, (const uint32_t *)(const void *)slot, gain, comb)) __atomic_store_n(&c->falls_due, 1, __ATOMIC_RELEASE);
+    memcpy(&ant, slot + S2_FIQ_ANT_DIV_OFF, 4u);
+    if (fpvos_fall_put(&c->falls_kept, (const uint32_t *)(const void *)slot, gain, comb, ant)) __atomic_store_n(&c->falls_due, 1, __ATOMIC_RELEASE);
 }
 static void join_fall_report(join_ctx *c) {
     if (!__atomic_load_n(&c->falls_due, __ATOMIC_ACQUIRE)) return;
@@ -1657,6 +1658,9 @@ static int join_fiq_cb(const uint8_t *slot, void *ctx) {
     __atomic_store_n(&c->ant_div, say, __ATOMIC_RELAXED);
     memcpy(&say, slot + S2_FIQ_ANT_RSSI_OFF, sizeof say);
     __atomic_store_n(&c->ant_rssi, say, __ATOMIC_RELAXED);
+    int32_t sfo_w = 0;
+    memcpy(&sfo_w, slot + S2_FIQ_SFO_OFF, sizeof sfo_w);
+    __atomic_store_n(&c->sfo_q32, sfo_w, __ATOMIC_RELAXED);
     memcpy(&say, slot + S2_FIQ_SAY_OFF, sizeof say);
     c->say_done = say & 0xffffu;
     __atomic_store_n(&c->falls, (uint8_t)(say >> 24), __ATOMIC_RELAXED);
@@ -1671,6 +1675,7 @@ static int join_fiq_cb(const uint8_t *slot, void *ctx) {
     memcpy(c->correct, slot + S2_FIQ_CORRECT_OFF, sizeof c->correct);
     memcpy(c->hurt, slot + S2_FIQ_HURT_OFF, sizeof c->hurt);
     memcpy(c->early, slot + S2_FIQ_EARLY_OFF, sizeof c->early);
+    memcpy(c->not_asked, slot + S2_FIQ_NOT_ASKED_OFF, sizeof c->not_asked);
     memcpy(&say, slot + S2_FIQ_KEYS_OFF, sizeof say);
     __atomic_store_n(&c->keys_report, say, __ATOMIC_RELAXED);
     if (c->say_step == SAY_NEWS && c->say_done) c->packet = (uint8_t)(say >> 16);
@@ -1987,9 +1992,11 @@ static int join_pull_cb(void *ctx, s2_duplex_pkt *pk) {
     const int air_id = __atomic_load_n(&c->air_id, __ATOMIC_ACQUIRE);
     /* What the modem needs before it may go wide: this air unit's symbol 0 in the image, and when the replies are due at each width */
     if (c->width && air_id && air_id != c->burst_for && __atomic_load_n(&c->width_narrow, __ATOMIC_ACQUIRE)) {
-        const int words = ar8030_burst_sym0_row(c->width >= 20 ? 4 : c->width / 5, (uint8_t)(air_id - 1), c->burst_row);
-        __atomic_store_n(&c->burst_for, air_id, __ATOMIC_RELEASE);
-        pk->a0 = s2_bridge_burst_sym0(c->burst_row, (size_t)words);
+        const int link = c->width < 10 ? 1 : c->burst_for10 != air_id ? 2 : 4; /* one packet each */
+        const int words = ar8030_burst_sym0_row(link, (uint8_t)(air_id - 1), c->burst_row);
+        if (link == 2) c->burst_for10 = air_id;
+        else __atomic_store_n(&c->burst_for, air_id, __ATOMIC_RELEASE);
+        pk->a0 = s2_bridge_burst_sym0(link, c->burst_row, (size_t)words);
         if (pk->a0) {
             pk->op = S2_DUPLEX_OP_WRITE;
             pk->a1 = pk->len = 4u * (uint32_t)words;
@@ -2804,9 +2811,14 @@ static void *join_ctl_worker(void *arg) {
                 memcpy(h, c->burst_head, sizeof h);
                 const uint32_t now0 = c->correct[0], now1 = c->correct[1];
                 const uint32_t jobs = ((now1 >> 20) - (k->correct[1] >> 20)) & 0xfffu; /* (in this second) */
-                printf("join: wide: %u MHz %u dB over the noise slots=%llu halves=%llu taken=%u missed=%u finds=%u again=%u late=%+.2f carrier=%+.1f Hz place=%u lag=%u power=%u/%u over=%x state=%u longest=%u us, correction jobs %u of %.0f us and %.2f passes\n", h[6] & 0xffu, h[15] >> 24,
+                const int32_t sfo_q32 = __atomic_load_n(&c->sfo_q32, __ATOMIC_RELAXED);
+                const double sfo_ppm = (double)fpvos_wide_sfo_ppm10(sfo_q32) / 10.0;
+                const double h0p = st.half_cnt[0] ? (double)st.half_passes[0] / (double)st.half_cnt[0] : 0.0;
+                const double h1p = st.half_cnt[1] ? (double)st.half_passes[1] / (double)st.half_cnt[1] : 0.0;
+                printf("join: wide: %u MHz %u dB over the noise slots=%llu halves=%llu taken=%u missed=%u finds=%u again=%u late=%+.2f carrier=%+.1f Hz sfo=%+.1fppm h0=%.1f h1=%.1f place=%u lag=%u power=%u/%u over=%x state=%u longest=%u us, correction jobs %u of %.0f us and %.2f passes\n", h[6] & 0xffu, h[15] >> 24,
                        (unsigned long long)st.slots_wide, (unsigned long long)st.halves_wide, h[5], h[9] & 0xffffu, h[9] >> 16 & 0xffu, h[9] >> 24, (int32_t)h[10] / 16.0,
-                       (int32_t)h[8] / 4294967296.0 * 11.2e6 * ((h[6] & 0xffu) == 40u ? 4.0 : (h[6] & 0xffu) == 20u ? 2.0 : 1.0) + 480062.5,
+                       (int32_t)h[8] / 4294967296.0 * 11.2e6 * ((h[6] & 0xffu) == 40u ? 4.0 : (h[6] & 0xffu) == 5u ? 1.0 : 2.0) + 480062.5,
+                       sfo_ppm, h0p, h1p,
                        h[11] & 0xfffffu, h[11] >> 20, h[12], h[13], h[14] & 0xffffffu, h[14] >> 24 & 15u, (unsigned)((h[15] & 0xffffffu) / 123u),
                        jobs, jobs ? (now0 - k->correct[0]) / 122.88 / jobs : 0.0, jobs ? (double)(((now1 & 0xfffffu) - (k->correct[1] & 0xfffffu)) & 0xfffffu) / jobs : 0.0);
                 const uint32_t bend = c->burst_bend; /* fpvos_bend.h */
@@ -2815,6 +2827,9 @@ static void *join_ctl_worker(void *arg) {
                 const uint32_t e0 = c->early[0], e1 = c->early[1]; /* (they wrap: 16 and 8 bits) */
                 if (e0 | e1) printf("join: wide: looks at the first half before its reply: %u jobs, the last over %u us after the burst's begin; asked for before it was through %u (%u by what a pair had left); "
                                     "headers taken away %u; no time to unpack %u\n", e0 & 0xffffu, (e1 >> 24) * 16u, e0 >> 16 & 0xffu, e0 >> 24, e1 & 0xffffu, e1 >> 16 & 0xffu);
+                const uint32_t na = c->not_asked[0]; /* (they wrap: 8 bits) */
+                if (na) printf("join: wide: not asked for again: first halves known too late %u, second halves %u (the last %u us after its burst's begin, the limit is %u); "
+                               "the reply was spoilt already %u; too many in a row %u\n", na & 0xffu, na >> 8 & 0xffu, c->not_asked[1], (unsigned)FPVOS_AGAIN_TO, na >> 16 & 0xffu, na >> 24);
                 const uint32_t hu = c->hurt[0], took = c->hurt[1];
                 if (hu) printf("join: bench: made unreadable and come again: first halves %u, %u (%.1f blocks later), second halves %u, %u (%.1f)\n", hu & 0xffu, hu >> 8 & 0xffu,
                                hu >> 8 & 0xffu ? (double)(took & 0xffffu) / (hu >> 8 & 0xffu) : 0.0, hu >> 16 & 0xffu, hu >> 24, hu >> 24 ? (double)(took >> 16) / (hu >> 24) : 0.0);
@@ -3043,7 +3058,7 @@ static int join_receivers(join_ctx *c, const fpvos_rx_config *cfg, int width) {
         fpvos_rx_maps(c->rx, maps);
         fpvos_rx_use_maps(c->rx, s2_bridge_dsp_maps(maps, FPVOS_MAPS_WORDS));
     }
-    c->width = width && own_dsp && fpvos_burst_image_load(width >= 20 ? 4 : width / 5) == 0 ? width : 0;
+    c->width = width && own_dsp && fpvos_burst_image_load(width >= 10 ? 4 : 1) == 0 ? width : 0;
     c->rx_bind = fpvos_rx_create(&probe);
     return 1;
 }
@@ -3060,7 +3075,7 @@ static void join_link_new(join_ctx *c, const join_ctx *fresh, const uint8_t grou
     }
     pthread_mutex_lock(&c->s_mu);
     AS_NEW(refused); AS_NEW(key); AS_NEW(rate); AS_NEW(probe_rate); AS_NEW(tlm); AS_NEW(tlm_valid); AS_NEW(track); AS_NEW(next_seq);
-    AS_NEW(slot_for); AS_NEW(air_id); AS_NEW(burst_for); AS_NEW(burst_row); AS_NEW(gain_tlm); AS_NEW(comb_tlm); AS_NEW(comb_tlm2); AS_NEW(comb_excl);
+    AS_NEW(slot_for); AS_NEW(air_id); AS_NEW(burst_for); AS_NEW(burst_for10); AS_NEW(burst_row); AS_NEW(gain_tlm); AS_NEW(comb_tlm); AS_NEW(comb_tlm2); AS_NEW(comb_excl);
     AS_NEW(say_step); AS_NEW(say_at); AS_NEW(say_no); AS_NEW(say_done); AS_NEW(say_again); AS_NEW(say_kind); AS_NEW(say_count); AS_NEW(say_msg);
     AS_NEW(say_one); AS_NEW(say_us); AS_NEW(say_t0); AS_NEW(say_login); AS_NEW(say_rates); AS_NEW(say_pwrs); AS_NEW(say_asks); AS_NEW(say_tx_step); AS_NEW(say_ant_done);
     AS_NEW(policy_want); AS_NEW(say_policy); AS_NEW(widths_want); AS_NEW(say_widths); AS_NEW(air_most); AS_NEW(air_rough); AS_NEW(air_standby); AS_NEW(say_most); AS_NEW(say_fixed);
@@ -3103,11 +3118,11 @@ static void join_link_new(join_ctx *c, const join_ctx *fresh, const uint8_t grou
     pthread_mutex_unlock(&c->au_mu);
 }
 
-/* The settings that are read only at the start are as they were then: the video's, and which program for wide links the DSP has */
-static int join_as_set(const join_ctx *c, int width) {
+/* The settings that are read only at the start are as they were then: the video's */
+static int join_as_set(const join_ctx *c) {
     ar8030_picture_mode m;
     (void)fpvos_setting_video(&m);
-    return memcmp(&m, &c->mode_set, sizeof m) == 0 && fpvos_setting_strips() == c->strips && (!width || (fpvos_setting_width() == 10) == (width == 10));
+    return memcmp(&m, &c->mode_set, sizeof m) == 0 && fpvos_setting_strips() == c->strips;
 }
 
 /* join: as the menu starts it, but at 5 MHz unless --width= says so, and without transmitting unless --live-tx does. The options
@@ -3766,15 +3781,42 @@ again: /* here for every link of a session */
             memset(&cpc, 0, sizeof cpc);
             if (s2_bridge_read_shm((uint32_t)TG_S2DSP_CP_CTRL_GLOBAL, &cpc, sizeof cpc, 1000) == 0 &&
                 cpc.magic == FPVOS_CP_MRC_MAGIC) {
-                printf("join: cp magic=0x%08x ver=%u rdy=%u hb=%u seq=%u/%u wgen=%u wslot=%u hdr=%u pil=%u cyc(hdr=%.1fus max=%.1fus pil=%.1fus) irc=%u last(sgn=%d rate=%d along=%d/%d pwr=%d sh=%u/%u/%u/%u) fault=(0x%08x,0x%08x)\n",
+                printf("join: cp magic=0x%08x ver=%u rdy=%u hb=%u seq=%u/%u wgen=%u hdr=%u cyc(hdr=%.1fus max=%.1fus) irc=%u last(sgn=%d rate=%d along=%d/%d pwr=%d sh=%u/%u/%u/%u) spur=%u/%u eo=%u bad=%u fault=(0x%08x,0x%08x)\n",
                        cpc.magic, cpc.version, cpc.ready, cpc.heartbeat, cpc.req_seq, cpc.ack_seq,
-                       cpc.w_gen, cpc.w_slot, cpc.header_cnt, cpc.pilot_cnt,
+                       cpc.w_gen, cpc.header_cnt,
                        cpc.last_header_cyc / (double)FPVOS_CP_CLK_MHZ,
                        cpc.max_header_cyc / (double)FPVOS_CP_CLK_MHZ,
-                       cpc.last_pilot_cyc / (double)FPVOS_CP_CLK_MHZ,
                        cpc.irc_used_cnt, cpc.out_signs, cpc.out_rate, cpc.out_along, cpc.out_all,
                        cpc.out_power_sum, cpc.out_share_q8[0], cpc.out_share_q8[1],
-                       cpc.out_share_q8[2], cpc.out_share_q8[3], cpc.fault_cfsr, cpc.fault_hfsr);
+                       cpc.out_share_q8[2], cpc.out_share_q8[3],
+                       cpc.out_spur & 0xffffu, cpc.out_spur >> 16,
+                       cpc.out_sym0_eo_q8, cpc.out_bad_tones,
+                       cpc.fault_cfsr, cpc.fault_hfsr);
+            }
+            struct fpvos_rx_iqmc_tlm iqt;
+            memset(&iqt, 0, sizeof iqt);
+            if (s2_bridge_read_shm(FPVOS_L1C_RX_IQMC_TLM_ADDR, &iqt, sizeof iqt, 1000) == 0 &&
+                iqt.magic == FPVOS_L1C_RX_IQMC_TLM_MAGIC) {
+                printf("join: rx-iqmc en=0x%x gen=%u upd=%u rb=%u a0=(%+d,%u e=%u->%u) a1=(%+d,%u e=%u->%u) a2=(%+d,%u e=%u->%u) a3=(%+d,%u e=%u->%u) calls=%u ok=%u solv=%u v2=%u\n",
+                       iqt.en_mask & 0x0fu, (iqt.en_mask >> 8) & 0xffu, iqt.updates, iqt.rollbacks,
+                       (int16_t)(iqt.w[0] & 0xffffu), iqt.w[0] >> 16, iqt.err[0] & 0xffffu, iqt.err[0] >> 16,
+                       (int16_t)(iqt.w[1] & 0xffffu), iqt.w[1] >> 16, iqt.err[1] & 0xffffu, iqt.err[1] >> 16,
+                       (int16_t)(iqt.w[2] & 0xffffu), iqt.w[2] >> 16, iqt.err[2] & 0xffffu, iqt.err[2] >> 16,
+                       (int16_t)(iqt.w[3] & 0xffffu), iqt.w[3] >> 16, iqt.err[3] & 0xffffu, iqt.err[3] >> 16,
+                       iqt.calls, iqt.ok_bursts, iqt.solves, iqt.last_var);
+            }
+            struct fpvos_harq_tlm ht;
+            memset(&ht, 0, sizeof ht);
+#ifdef TG_S2DSP_DSP_HARQ_TLM_BASE
+            const uint32_t harq_tlm_addr = (uint32_t)TG_S2DSP_DSP_HARQ_TLM_BASE;
+#else
+            const uint32_t harq_tlm_addr = 0x733f8700u;
+#endif
+            if (s2_bridge_read_shm(harq_tlm_addr, &ht, sizeof ht, 1000) == 0 &&
+                ht.magic == FPVOS_HARQ_TLM_MAGIC) {
+                printf("join: harq saved=%u spoil=%u seq=%u ok=%u fail=%u skip=%u blind=%u\n",
+                       ht.saved, ht.matched_spoil, ht.matched_seq,
+                       ht.chase_ok, ht.chase_fail, ht.hard_skip, ht.blind_ok);
             }
         }
         rc = stream_ok || g_stop ? 0 : 1;
@@ -3787,7 +3829,7 @@ again: /* here for every link of a session */
      * at the start only, is for the session: it starts the program again. */
     const int asked_for = __atomic_load_n(&c->reload_ask, __ATOMIC_SEQ_CST);
     if (asked_for && g_stop == JOIN_STOP_LINK && c->end == FPVOS_END_STOPPED) c->end = FPVOS_END_SETTING; /* join_stop_link() is just between the two */
-    if (fresh && rx_thr_ok && join_as_set(c, width) && fpvos_session_reloads(c->end, asked_for, &radio_stops, join_now_us())) {
+    if (fresh && rx_thr_ok && join_as_set(c) && fpvos_session_reloads(c->end, asked_for, &radio_stops, join_now_us())) {
         const int word = asked_for || c->end == FPVOS_END_STREAM || c->end == FPVOS_END_LOST;
         __atomic_store_n(&c->reloading, word ? JOIN_RELOAD_SHOWN : JOIN_RELOAD_QUIET, __ATOMIC_SEQ_CST);
     }

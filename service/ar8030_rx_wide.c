@@ -147,7 +147,7 @@ static int decode_half(int mhz, const ar8030_cf (*z)[N], const float weight[N], 
     const int tones = ar8030_width_of(mhz)->data, words = ar8030_interleaver_wide(mhz, b->mcs, map);
     const int own = b->mcs == -1 ? tones / 2 : tones, held = words * L / (S * own), each = held / 2; /* MCS -1: each bit on two tones */
     const ar8030_ldpc_rate rate = b->mcs == 10 ? AR8030_LDPC_R23 : b->mcs == 8 || b->mcs == 5 ? AR8030_LDPC_R34 : AR8030_LDPC_R12;
-    const int k = L - ar8030_ldpc_checks(rate), hopeless = b->mcs <= 0 ? 500 : rate == AR8030_LDPC_R12 ? 440 : rate == AR8030_LDPC_R34 ? 260 : 330;
+    const int k = L - ar8030_ldpc_checks(rate), hopeless = rate == AR8030_LDPC_R12 ? 500 : rate == AR8030_LDPC_R34 ? 260 : 330;
     /* The outer point to 3/4 of the DSP's limit */
     const float outer = held == 1 ? 1.0f : held == 2 ? 1.0f / sqrtf(2.0f) : held == 4 ? 3.0f / sqrtf(10.0f) : 7.0f / sqrtf(42.0f), border = held == 4 ? 2.0f / sqrtf(10.0f) : 4.0f / sqrtf(42.0f);
     memset(air, 0, sizeof air);

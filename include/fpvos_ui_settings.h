@@ -60,7 +60,8 @@ static inline int fpvos_ui_send(const fpvos_ui_menu_act *a, fpvos_ui_write *w) {
         return FPVOS_UI_TO_VIDEO;
     }
     if (a->cmd == FPVOS_UI_CMD_POWER) {
-        snprintf(w->file, sizeof w->file, "%u\n", (unsigned)raw);
+        /* 25 mW AUTO (26) has a single wire/file level (25): fpvos_air_level(26) is -1. */
+        snprintf(w->file, sizeof w->file, "%u\n", (unsigned)(raw == 26u ? 25u : raw));
         return FPVOS_UI_TO_POWER;
     }
     if (a->cmd == FPVOS_UI_CMD_STANDBY) {

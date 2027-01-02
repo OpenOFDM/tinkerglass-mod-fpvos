@@ -86,6 +86,7 @@ typedef struct {
     uint64_t bursts_locked;
     uint64_t peak_sum;       /* of every locked burst's largest sample, middle half (full scale 2047) */
     uint64_t halves, passes; /* half bursts the DSP has corrected, and the passes it took for all of them */
+    uint64_t half_passes[2], half_cnt[2]; /* wide-link per-half passes and counts (half 0 / half 1) */
     uint64_t coded_blocks[FPVOS_RATE_STATS], coded_bad[FPVOS_RATE_STATS]; /* at MCS 3, 5, 6, 8, 10, 0 and -1: all, and those not verified by the error correction */
     uint64_t bursts_clipped; /* locked bursts that hit the converter's limit: another antenna or less gain */
     uint64_t bursts_missing;  /* due while locked, but the radio did not deliver enough of the slot */

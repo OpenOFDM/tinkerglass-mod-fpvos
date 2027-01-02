@@ -266,6 +266,16 @@ static void test_txdfe_flush_rfc_and_safety(void) {
     CHECK(fpvos_l1c_door2_lane_addr_word(0x732e0000u, 3u, FPVOS_L1C_DOOR2_LANE_STRIDE) == ((0x732e0000u + 3u * 286720u) >> 2));
     CHECK(0x732e0000u + FPVOS_L1C_DOOR2_LANE_STRIDE * 4u == 0x733f8000u); /* four long rings, up to the control block */
     CHECK(FPVOS_L1C_DOOR2_RING_LONG * 4u == FPVOS_L1C_DOOR2_LANE_STRIDE && FPVOS_L1C_DOOR2_RING_WORDS < FPVOS_L1C_DOOR2_RING_LONG);
+    /* The link's ring holds a whole burst (27 symbols) at every width, and the clock's wrap (1,024 ms) is a whole number of rings: burst_ring() */
+    static const struct { uint32_t rate, per_ms, symbol, words; } k_ring[] = {
+        { FPVOS_L1C_RATE_11M2, 11200u, 1088u, FPVOS_L1C_DOOR2_RING_WORDS },
+        { FPVOS_L1C_RATE_22M4, 22400u, 2176u, FPVOS_L1C_DOOR2_RING_LONG },
+        { FPVOS_L1C_RATE_44M8, 44800u, 2176u, FPVOS_L1C_DOOR2_RING_LONG } };
+    for (uint32_t i = 0u; i < 3u; i++) {
+        const uint32_t words = fpvos_l1c_door2_words(k_ring[i].rate, 1u);
+        CHECK(words == k_ring[i].words && words >= 27u * k_ring[i].symbol && 1024u * k_ring[i].per_ms % words == 0u);
+        CHECK(fpvos_l1c_door2_words(k_ring[i].rate, 0u) == FPVOS_L1C_DOOR2_RING_WORDS);
+    }
     CHECK(fpvos_l1c_rxdfe_hw_power(0xdeadbeefu) == 0x00adbeefu);
     CHECK(fpvos_l1c_rxdfe_hw_power(0x00000000u) == 0u);
     CHECK(FPVOS_L1C_FLAG_DOOR2 == (1u << 16));

@@ -162,6 +162,8 @@ struct fpvos_video_out {
     uint32_t            luma_interval_us;
     uint64_t            luma_last_us;
     void               *luma_desc; /* allocated via make_shown(), retired on fpvos_video_again() */
+    void               *luma_src;  /* 1080p direct-path frame pinned while enlarge_worker scales luma */
+    int                 luma_src_rel; /* 1: display already popped luma_src; enlarge_worker must return it */
     int buf_n;
     int paused, working; /* under mu: nobody takes a picture up; who has one in hand */
     int w, h, stride;
@@ -656,6 +658,13 @@ static void release_shown(fpvos_video_out *v, void *fb) {
         pthread_mutex_unlock(&v->mu);
         return;
     }
+    pthread_mutex_lock(&v->mu);
+    if (v->luma_src == fb) {
+        v->luma_src_rel = 1;
+        pthread_mutex_unlock(&v->mu);
+        return;
+    }
+    pthread_mutex_unlock(&v->mu);
     queue_frame_return(v, fb);
 }
 
@@ -1203,6 +1212,41 @@ static void *enlarge_worker(void *arg) {
         join_strips(v);
         work_done(v);
         if (v->paused) continue;
+        /* Direct-path (1080p 100%) async luma tap: runs off the display critical path so picture_ready() has 0 jitter. */
+        if (v->luma_src) {
+            void *lsrc = v->luma_src;
+            void *ldesc = (v->luma_cb && v->luma_desc && !v->engine_failed) ? v->luma_desc : NULL;
+            const uint8_t *lva = ldesc ? buf_seen(v, ldesc) : NULL;
+            uint64_t lcap = 0u;
+            const uint64_t lpts = U64(lsrc, FRM_PTS);
+            if (ldesc && lva) {
+                for (int i = 0; i < N_TIMINGS; i++) {
+                    if (v->captured[i].us && v->captured[i].pts == lpts) { lcap = v->captured[i].us; break; }
+                }
+            } else {
+                ldesc = NULL;
+            }
+            v->working++;
+            pthread_mutex_unlock(&v->mu);
+            const int lok = (ldesc && !atomic_load(&v->stop)) ? (fpvos_enlarge_scaled(&v->enlarge, ldesc, lsrc, AR_LUMA_W, AR_LUMA_H) == 0) : 0;
+            pthread_mutex_lock(&v->mu);
+            v->luma_src = NULL;
+            const int do_rel = v->luma_src_rel;
+            v->luma_src_rel = 0;
+            pthread_mutex_unlock(&v->mu);
+            if (do_rel) queue_frame_return(v, lsrc);
+            if (lok && lva && !atomic_load(&v->stop)) {
+                pthread_mutex_lock(&v->luma_mu);
+                if (v->luma_cb) {
+                    if (H.mem_sync) (void)H.mem_sync(PTR(ldesc, FRM_MEM), 0);
+                    v->luma_cb(lva, AR_LUMA_W, AR_LUMA_H, align_up(AR_LUMA_W, STRIDE_ALIGN), lcap ? lcap : lpts, v->luma_ctx);
+                }
+                pthread_mutex_unlock(&v->luma_mu);
+            }
+            pthread_mutex_lock(&v->mu);
+            work_done(v);
+            continue;
+        }
         const int slot = v->box && v->slot_on && !v->engine_failed, big = !slot && v->big && !v->engine_failed;
         int b = -1;
         /* The longest free: one that only just came back may still be on the panel, and writing into it tears the picture */
@@ -1211,12 +1255,15 @@ static void *enlarge_worker(void *arg) {
         void **to = slot ? v->slot_frame : v->big_frame;
         for (int i = 0; v->todo && (big || slot) && i < N_BIG_BUFS; i++)
             if (!busy[i] && (b < 0 || freed[i] < freed[b])) b = i;
-        if (!v->todo || ((big || slot) && b < 0)) {
+        if ((!v->todo || ((big || slot) && b < 0)) && !v->luma_src) {
             pthread_cond_wait(&v->big_cv, &v->mu);
             continue;
         }
+        if (!v->todo || ((big || slot) && b < 0)) continue;
         void *from = v->todo;
         v->todo = NULL;
+    v->luma_src = NULL;
+    v->luma_src_rel = 0;
         if (b >= 0) busy[b] = 1;
         void *still = v->still_is == STILL_ASKED && !v->engine_failed ? v->still : NULL;
         if (still) v->still_is = STILL_DRAWN;
@@ -1296,8 +1343,15 @@ static void whole_frame(fpvos_video_out *v, void *desc) {
     pthread_mutex_lock(&v->mu);
     const int boxed = v->box && (v->slot_on || v->still_is == STILL_ASKED) && !v->engine_failed;
     const int want_luma = v->luma_cb && v->luma_desc && v->engine && !v->engine_failed && (now - v->luma_last_us >= v->luma_interval_us);
+    const int direct = !v->big && !boxed;
+    if (direct && want_luma && !v->luma_src) {
+        v->luma_src = desc;
+        v->luma_src_rel = 0;
+        v->luma_last_us = now;
+        pthread_cond_broadcast(&v->big_cv);
+    }
     pthread_mutex_unlock(&v->mu);
-    if (!v->big && !boxed && !want_luma) {
+    if (direct) {
         picture_ready(v, desc, U64(desc, FRM_PTS), now);
         return;
     }
@@ -1803,6 +1857,8 @@ int fpvos_video_again(fpvos_video_out *v, int codec, int width, int height, int 
     pthread_mutex_lock(&v->mu);
     while (v->working) pthread_cond_wait(&v->big_cv, &v->mu); /* the display giving a picture back: moments */
     v->todo = NULL;
+    v->luma_src = NULL;
+    v->luma_src_rel = 0;
     memset(&v->coming, 0, sizeof v->coming);
     memset(&v->complete, 0, sizeof v->complete);
     atomic_fetch_add(&v->pushed, (unsigned)v->waiting_n); /* never shown */

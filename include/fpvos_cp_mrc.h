@@ -31,8 +31,8 @@
  *   - Because E[Z[k] | s_k] = (1/c_h) * power[k] * s_k and Var(noise in Z[k]) = (beta/c_h^2) * power[k],
  *     Z[k] is ALREADY the exact SNR-weighted matched-filter equalized spectrum matching
  *     ar8030_burst.c's post-channel-multiply stage (for ants==1, Q=1, beta=1 it is bit-identical).
- *   - During data symbols d=0..23, per-antenna scattered pilots (4 x 24*m bins/sym) update
- *     each antenna's H_a[k] independently and refresh W[a][k] + power[k] asynchronously on CP.
+ *   - During the data symbols the weights stay the header's: the DSP follows the combined signal itself,
+ *     ar8030_burst_rest().
  */
 #ifndef FPVOS_CP_MRC_H
 #define FPVOS_CP_MRC_H
@@ -40,16 +40,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "fpvos_bend.h"
 #include "fpvos_burst.h"
 #include "fpvos_combine.h"
 #include "fpvos_hop.h"
 
 #define FPVOS_CP_MRC_MAGIC        0x4d435046u /* 'FPCM' */
-#define FPVOS_CP_MRC_VERSION      1u
+#define FPVOS_CP_MRC_VERSION      2u
 #define FPVOS_CP_CLK_MHZ          624u        /* 1248 MHz / 2 via PMU 0x40004114 (stock cp_bllk 0xb8cc) */
 #define FPVOS_CP_MRC_MAX_ANTS     4u
 #define FPVOS_CP_MRC_MAX_TONES    (4u * FPVOS_BURST_TONES)  /* 1728 */
-#define FPVOS_CP_MRC_MAX_PILOTS   (4u * FPVOS_BURST_PILOTS) /* 96 */
 
 /* Uncached AP <-> CP control block in CP DTCM (624 MHz Cortex-M7 CP has 440 KiB DTCM). */
 #define FPVOS_CP_CTRL_LOCAL       0x20000100u
@@ -58,15 +58,14 @@
 /* CP request bitmask (written by AP before incrementing req_seq). */
 #define FPVOS_CP_REQ_RESET        (1u << 0) /* reset state for new width/session */
 #define FPVOS_CP_REQ_HEADER       (1u << 1) /* estimate H[a][k] from Y_head[3][4][tones] + build W_BUF */
-#define FPVOS_CP_REQ_PILOTS       (1u << 2) /* update H[a][k] from data symbol d's 4-ant pilots + refresh W_BUF */
 
 /* Mode flags in req_flags[31:16]. */
 #define FPVOS_CP_F_IRC            (1u << 16) /* enable 4x4 regularized MMSE-IRC (else diagonal inverse-noise MRC) */
-#define FPVOS_CP_F_FOLLOW         (1u << 17) /* enable per-antenna scattered-pilot channel tracking */
 #define FPVOS_CP_F_NEED_HALF      (1u << 18) /* populate said[1] half-symbol check tones (first burst after width switch) */
 #define FPVOS_CP_F_NEED_SAYS      (1u << 19) /* populate said[1] width-change says tones (width switch pending) */
 #define FPVOS_CP_F_SKIP_SWAY      (1u << 20) /* skip said[0..2] 96-tone sway bins (sway disabled) */
 #define FPVOS_CP_F_HOP_LATER      (1u << 21) /* of a hop's message only the command, the rest once the header is acknowledged: `said_seq` */
+#define FPVOS_CP_F_CIR            (1u << 22) /* enable 128-pt float CIR denoiser in header (low/medium SNR) */
 
 /* Bitmask of optional `said_out` tone sets computed by fpvos_cp_mrc_header_ex(). */
 #define FPVOS_CP_SAID_SWAY        (1u << 0)
@@ -91,7 +90,7 @@ typedef struct {
 
 /*
  * Lock-free AP <-> CP control mailbox in uncached CP DTCM (0x20000100 local / 0x70200100 global).
- * Strict single-writer per field: CP writes magic/ready/ack_seq/w_gen/w_slot/out_*;
+ * Strict single-writer per field: CP writes magic/ready/ack_seq/w_gen/out_*;
  * AP writes req_* only when req_seq == ack_seq.
  */
 struct fpvos_cp_ctrl {
@@ -101,31 +100,32 @@ struct fpvos_cp_ctrl {
     volatile uint32_t heartbeat;        /* +0x0c: incremented in CP main loop */
     volatile uint32_t req_seq;          /* +0x10: AP increments after filling req_* */
     volatile uint32_t ack_seq;          /* +0x14: CP sets = req_seq after finishing job */
-    volatile uint32_t w_gen;            /* +0x18: CP increments after cleaning W_BUF[w_slot] */
-    volatile uint32_t w_slot;           /* +0x1c: 0 or 1: active W_BUF slot for CEVA-XC */
+    volatile uint32_t w_gen;            /* +0x18: CP increments after writing W_BUF */
+    volatile uint32_t unused0;          /* +0x1c */
 
     /* CP timing & health counters (624 MHz DWT cycles) */
     volatile uint32_t header_cnt;       /* +0x20 */
-    volatile uint32_t pilot_cnt;        /* +0x24 */
+    volatile uint32_t unused1;          /* +0x24 */
     volatile uint32_t last_header_cyc;  /* +0x28 */
     volatile uint32_t max_header_cyc;   /* +0x2c */
-    volatile uint32_t last_pilot_cyc;   /* +0x30 */
+    volatile uint32_t unused2;          /* +0x30 */
     volatile uint32_t irc_used_cnt;     /* +0x34: bursts where off-diag IRC was active */
     volatile uint32_t fault_cfsr;       /* +0x38 */
     volatile uint32_t fault_hfsr;       /* +0x3c */
 
     /* AP -> CP request arguments */
     uint32_t req_flags;                 /* +0x40: FPVOS_CP_REQ_* | FPVOS_CP_F_* */
-    uint32_t req_m;                     /* +0x44: 2 (10 MHz) or 4 (20/40 MHz) */
+    uint32_t req_m;                     /* +0x44: 2 (10 MHz) or 4 (20/40 MHz). A row in SHARERAM is 1,728 tones at either, the link's own from FPVOS_BURST_ON(m) on */
     uint32_t req_ants;                  /* +0x48: 1, 2, or 4 */
-    uint32_t req_sym_d;                 /* +0x4c: data symbol index 0..23 for REQ_PILOTS */
+    uint32_t unused3;                   /* +0x4c */
     uint32_t req_signs_hint;            /* +0x50: last good sym0 sign table (0 or 1) */
     uint32_t req_clip_mask;             /* +0x54: bit a = antenna a clipped -> exclude */
     uint32_t req_air_id;                /* +0x58: air unit XOR id for sym0 table */
-    uint32_t req_y_head_addr;           /* +0x5c: SHARERAM addr of Y_head[3][4][tones] */
-    uint32_t req_pilot_addr;            /* +0x60: SHARERAM addr of Y_pilots[4][24*m] */
-    uint32_t req_w_buf_addr[2];         /* +0x64..+0x6b: SHARERAM addr of W_BUF[0..1] */
-    uint32_t req_said_addr;             /* +0x6c: SHARERAM addr for output said[3][tones] (0=skip) */
+    uint32_t req_y_head_addr;           /* +0x5c: SHARERAM addr of Y_head[3][4][row] */
+    uint32_t unused4;                   /* +0x60 */
+    uint32_t req_w_buf_addr;            /* +0x64: SHARERAM addr of W_BUF */
+    uint32_t unused5;                   /* +0x68 */
+    uint32_t req_said_addr;             /* +0x6c: SHARERAM addr for output said[3][row] (0=skip) */
     uint32_t req_rates_mask;            /* +0x70: bitmask of allowed rates (0x7f) */
     uint32_t req_lead[3];               /* +0x74..+0x7f: packed Q15 header phase LEAD[0..2] */
     fpvos_comb_cov req_quiet;           /* +0x80: pre-burst 4x4 quiet covariance R_nn */
@@ -141,35 +141,45 @@ struct fpvos_cp_ctrl {
     int32_t  out_shift;                 /* soft-value shift */
     int32_t  out_due;                   /* expected pilot sum / (16 * m) */
     uint32_t out_share_q8[4];           /* per-antenna average combining share (sum ~256) */
-    uint32_t out_irc_active;            /* 1 if 4x4 MMSE-IRC off-diag whitening was active */
+    int32_t  out_irc_active;            /* 1 if 4x4 MMSE-IRC off-diag whitening was active */
     volatile uint32_t said_seq;         /* FPVOS_CP_F_HOP_LATER: the header whose hop message is in said[1] in full */
+
+    /* SFO lookahead & pilot telemetry (appended; preserves existing field offsets). */
+    int32_t  req_sfo_q32;               /* AP -> CP: Q32 turns/tone/sym (+ when TX clock faster) */
+    int32_t  req_sfo_lead;              /* AP -> CP: lookahead symbols for published W_BUF */
+    int32_t  out_pil_sum[2];            /* CP -> AP: unshifted joint pilot sum (Re, Im) */
+    uint32_t out_pil_sym_d;             /* CP -> AP: data symbol index d of out_pil_sum */
+    int32_t  out_sfo_q32;               /* CP -> AP: current refined SFO estimate */
+
+    /* Async sym0 sparse spur scanner & outlier SINR telemetry (appended; preserves offsets). */
+    uint32_t out_spur;                  /* CP -> AP: d0 | (d1 << 16) in [13..431], 0 = off */
+    uint32_t out_sym0_eo_q8;            /* CP -> AP: sym0 even/odd power ratio in Q8 (sat 0xffff) */
+    uint32_t out_bad_tones;             /* CP -> AP: count of downweighted 8-tone groups */
 };
 
 /*
- * SHARERAM W_BUF slot layout (64-byte aligned, written by CP + dcache_clean, read by CEVA-XC DDMA_IN):
- *   +0x0000: W[0][tones]      (4 * tones bytes; 6,912 B for m=4, stride 7,168 B = 0x1C00)
+ * SHARERAM W_BUF layout (64-byte aligned, written by CP + dcache_clean, read by CEVA-XC DDMA_IN):
+ *   +0x0000: W[0][row]        (4 * row bytes; 6,912 B for m=4, stride 7,168 B = 0x1C00)
  *   +0x1C00: W[1][tones]
  *   +0x3800: W[2][tones]
  *   +0x5400: W[3][tones]
  *   +0x7000: power_dup[tones] (4 * tones bytes: each tone's int16 power duplicated in lo & hi 16b,
  *                              matching CEVA-XC DMEM POWER layout directly with zero DSP unpack!)
- *   Total per slot: 0x8C00 = 35,840 B (rounded to 0x9000 = 36 KiB; 2 slots = 72 KiB in 0x731a4000..0x731b5fff).
+ *   Total: 0x8C00 = 35,840 B (rounded to 0x9000 = 36 KiB from 0x731a4000 on).
  */
 #define FPVOS_CP_W_ANT_STRIDE     0x1c00u /* 7,168 B >= 4 * 1,728 = 6,912 B, 64B aligned */
 #define FPVOS_CP_W_POWER_OFF      (4u * FPVOS_CP_W_ANT_STRIDE) /* 0x7000 */
-#define FPVOS_CP_W_SLOT_BYTES     0x9000u /* 36 KiB per double-buffer slot */
+#define FPVOS_CP_W_BYTES          0x9000u /* 36 KiB */
 
 /* Private CP DTCM working state (~92 KiB; CP has 440 KiB DTCM). */
 struct fpvos_cp_mrc_state {
     uint32_t m;
     uint32_t tones;
-    uint32_t n_pilots;
     uint32_t ants;
     uint32_t signs;
     uint32_t sure;                      /* the last header was the air unit's, by these signs */
     uint32_t air_id;
     uint32_t valid_tables;
-    uint32_t cur_slot;
     uint32_t irc_active;
     uint32_t excl_mask;
 
@@ -186,14 +196,37 @@ struct fpvos_cp_mrc_state {
     uint32_t bq_conj[FPVOS_CP_MRC_MAX_ANTS][FPVOS_CP_MRC_MAX_ANTS];  /* packed {re, -im} for SMLAD/SMLSDX */
     int32_t  bq_shift;                  /* right-shift to recover Q15 W_a[k] from bq * H */
     int32_t  due;                       /* expected pilot sum / (16 * m) */
+    int32_t  sfo_q32;                   /* Q32 turns/tone/sym (+ when TX clock faster) */
+    int32_t  sfo_lead;                  /* lookahead symbols applied to published W_BUF */
+    int32_t  sfo_sym;                   /* symbol index st->h currently reflects */
+    int32_t  w_sym;                     /* symbol index w_local currently reflects */
+    int32_t  last_pil_sum[2];           /* last unshifted joint pilot sum from follow() */
+
+    /* Sparse sym0 spur scanner hysteresis & per-8-tone-group outlier SINR weights. */
+    uint16_t grp_w_q8[FPVOS_CP_MRC_MAX_TONES / 8u]; /* Q8 scale in [32..256], 256 = clean */
+    uint16_t spur_cand[2];
+    uint16_t spur_active[2];
+    uint8_t  spur_hits;
+    uint8_t  spur_miss;
+    uint16_t bad_grps;
+    uint32_t sym0_eo_q8;
 
     /* Per-antenna, per-subcarrier complex channel estimate H_a[k] (matching ar8030_burst.c scale). */
     fpvos_cp_ci16 h[FPVOS_CP_MRC_MAX_ANTS][FPVOS_CP_MRC_MAX_TONES];
+    fpvos_cp_ci16 h_dc[FPVOS_CP_MRC_MAX_ANTS]; /* denoised DC (q=0) channel estimate per antenna */
+    uint32_t w_dc[FPVOS_CP_MRC_MAX_ANTS];      /* packed Q15 DC (q=0) combining weight (slope-invariant) */
+    uint8_t  cir_enable;                       /* 1: run 128-pt float CIR denoiser in header (default 1) */
+    uint8_t  cir_pad[3];
+
+    /* DTCM .bss CIR denoiser tables (populated at boot in fpvos_cp_mrc_init_tables(); zero .rodata/.data). */
+    float    cir_cos[128];
+    float    cir_sin[128];
+    uint8_t  cir_bitrev[128];
+    float    cir_herm[19][4];
+    float    cir_tukey[128];
 
     /* Cached burst geometry tables (regenerated only when m or air_id changes). */
     int8_t   sym0[2][FPVOS_CP_MRC_MAX_TONES];
-    uint16_t pilots[24][FPVOS_CP_MRC_MAX_PILOTS];
-    int8_t   pilot_signs[24][FPVOS_CP_MRC_MAX_PILOTS];
     uint32_t n_marks;
     fpvos_cp_mark marks[56];
 
@@ -344,19 +377,111 @@ static inline float fpvos_cp_sqrtf(float x) {
 }
 
 static inline int16_t fpvos_cp_round_i16(float x) {
+#if defined(__arm__) && defined(__ARM_FP) && (__ARM_FP & 0x4)
+    float tmp;
+    int32_t v;
+    __asm__("vcvtr.s32.f32 %0, %1" : "=t"(tmp) : "t"(x));
+    __asm__("vmov %0, %1" : "=r"(v) : "t"(tmp));
+    return fpvos_cp_sat16(v);
+#else
     int32_t v = (int32_t)(x >= 0.0f ? (x + 0.5f) : (x - 0.5f));
     return fpvos_cp_sat16(v);
+#endif
 }
 
-/* ---- Wide-link pilot & rate-mark table generators (freestanding, mirrors ar8030_rx_wide.c) ---- */
+/* ---- Wide-link symbol 0 & rate-mark tables (freestanding, mirrors ar8030_rx_wide.c) ---- */
+
+static inline void fpvos_cp_mrc_reset_spur(struct fpvos_cp_mrc_state *st) {
+    for (uint32_t g = 0u; g < (FPVOS_CP_MRC_MAX_TONES / 8u); g++) st->grp_w_q8[g] = 256u;
+    st->spur_cand[0] = st->spur_cand[1] = 0u;
+    st->spur_active[0] = st->spur_active[1] = 0u;
+    st->spur_hits = st->spur_miss = 0u;
+    st->bad_grps = 0u;
+    st->sym0_eo_q8 = 0u;
+}
+
+static inline void fpvos_cp_mrc_init_cir_tables(struct fpvos_cp_mrc_state *st) {
+    /* 1. 128-entry full-circle float twiddle table [0, 2*pi) generated via fpvos_turn(). */
+    const float inv_q30 = 1.0f / 1073741824.0f;
+    for (uint32_t i = 0u; i < 64u; i++) {
+        int32_t c, s;
+        fpvos_turn(i << 25, &c, &s);
+        const float cf = (float)c * inv_q30;
+        const float sf = (float)s * inv_q30;
+        st->cir_cos[i]       =  cf;
+        st->cir_sin[i]       =  sf;
+        st->cir_cos[i + 64u] = -cf;
+        st->cir_sin[i + 64u] = -sf;
+    }
+
+    /* 2. 7-bit binary bit-reversal table for 128-pt radix-2 + 3x radix-4 DIT FFT. */
+    for (uint32_t n = 0u; n < 128u; n++) {
+        uint32_t x = n, r = 0u;
+        for (uint32_t b = 0u; b < 7u; b++) {
+            r = (r << 1) | (x & 1u);
+            x >>= 1;
+        }
+        st->cir_bitrev[n] = (uint8_t)r;
+    }
+
+    /* 3. 19x4 C1 cubic Hermite basis weights across guard bins q = +55..+73 (L = 20).
+     *    p(u) = h00*H[54] + h10*(L*m0) + h01*H[-54] + h11*(L*m1)
+     *    with m0 = 0.5*(H[54]-H[53]), m1 = 0.5*(H[-53]-H[-54]) -> 0.5*L = 10.0f. */
+    for (uint32_t g = 0u; g < 19u; g++) {
+        const float u  = (float)(g + 1u) * 0.05f;
+        const float u2 = u * u;
+        const float u3 = u2 * u;
+        const float h00 =  2.0f * u3 - 3.0f * u2 + 1.0f;
+        const float h10 =  u3 - 2.0f * u2 + u;
+        const float h01 = -2.0f * u3 + 3.0f * u2;
+        const float h11 =  u3 - u2;
+        const float c0  = 10.0f * h10;
+        const float c1  = 10.0f * h11;
+        st->cir_herm[g][0] = h00 + c0; /* H[+54] */
+        st->cir_herm[g][1] = -c0;      /* H[+53] */
+        st->cir_herm[g][2] = h01 - c1; /* H[-54] */
+        st->cir_herm[g][3] = c1;       /* H[-53] */
+    }
+
+    /* 4. Smooth Tukey window over [-28..+40] with 8-tap raised-cosine tapers [-28..-21] & [+33..+40].
+     *    Flat 1.0f on [-20..+32], 0.0f outside [-28..+40]; noise tail measured on [44..83]. */
+    for (uint32_t n = 0u; n < 128u; n++) {
+        const int32_t k = (n < 64u) ? (int32_t)n : ((int32_t)n - 128);
+        if (k < -28 || k > 40) {
+            st->cir_tukey[n] = 0.0f;
+        } else if (k <= -21) {
+            const float t = (float)(k + 29) * (1.0f / 9.0f);
+            int32_t c, s;
+            fpvos_turn((uint32_t)(t * 2147483648.0f), &c, &s);
+            st->cir_tukey[n] = 0.5f * (1.0f - (float)c * inv_q30);
+        } else if (k >= 33) {
+            const float t = (float)(41 - k) * (1.0f / 9.0f);
+            int32_t c, s;
+            fpvos_turn((uint32_t)(t * 2147483648.0f), &c, &s);
+            st->cir_tukey[n] = 0.5f * (1.0f - (float)c * inv_q30);
+        } else {
+            st->cir_tukey[n] = 1.0f;
+        }
+    }
+}
 
 static inline void fpvos_cp_mrc_init_tables(struct fpvos_cp_mrc_state *st, uint32_t m, uint32_t air_id,
                                             const fpvos_cp_mark *marks, uint32_t n_marks) {
     if (m != 1u && m != 2u && m != 4u) return;
     st->m = m;
     st->tones = m * FPVOS_BURST_TONES;
-    st->n_pilots = m * FPVOS_BURST_PILOTS;
     st->air_id = air_id & 0xffu;
+    st->sfo_q32 = 0;
+    st->sfo_lead = 0;
+    st->sfo_sym = 1;
+    st->w_sym = 1;
+    st->cir_enable = 1u;
+    for (uint32_t a = 0u; a < FPVOS_CP_MRC_MAX_ANTS; a++) {
+        st->h_dc[a].i = 0;
+        st->h_dc[a].q = 0;
+    }
+    fpvos_cp_mrc_init_cir_tables(st);
+    fpvos_cp_mrc_reset_spur(st);
 
     /* Symbol 0 reference signs (both paired air_id and unpaired id=0). */
     uint8_t u[FPVOS_BURST_PERIOD], v[FPVOS_BURST_PERIOD];
@@ -365,36 +490,6 @@ static inline void fpvos_cp_mrc_init_tables(struct fpvos_cp_mrc_state *st, uint3
         int id = (w == 0u) ? (int)(air_id & 0xffu) : 0;
         for (uint32_t i = 0u; i < st->tones; i++) {
             st->sym0[w][i] = (int8_t)fpvos_burst_sym0(u, v, (int)m, id, (int)i);
-        }
-    }
-
-    /* Pilot positions & signs (exact match to ar8030_tones_wide / ar8030_burst_tables_make). */
-    uint8_t aseq[FPVOS_BURST_PERIOD];
-    static const uint8_t k_ainit[11] = { 0, 1, 0, 1, 1, 0, 1, 1, 1, 1, 0 };
-    for (uint32_t i = 0u; i < 11u; i++) aseq[i] = k_ainit[i];
-    for (uint32_t i = 11u; i < FPVOS_BURST_PERIOD; i++) {
-        aseq[i] = aseq[i - 2u] ^ aseq[i - 3u] ^ aseq[i - 10u] ^ aseq[i - 11u];
-    }
-
-    const int mid = (int)(216u * m + 1u);
-    const int p_start = (m >= 4u) ? 0 : (m == 2u ? 96 : 144);
-    for (int s = 0; s < 24; s++) {
-        const int j = s + 2, p = j / 2, even = (j % 2 == 0);
-        const int phi = even ? (1903 + 1364 * p / 3) : (1903 + 1364 * (p - 1) / 3 - (p % 3 == 1));
-        const int parity = even ? (p % 3 != 2) : (p % 3 == 2);
-        int idx_m = 0, np = 0;
-        for (int t = 1 - mid; t < mid; t++) {
-            if (t == 0) continue;
-            if ((t + 864) % 9 == (8 + 3 * p) % 9) {
-                if ((t + 864) % 2 == parity && (uint32_t)np < st->n_pilots) {
-                    int raw = t + mid; /* 1..2*mid-1, skipping mid */
-                    int row_i = (m > 1u) ? (raw - 1 - (raw > mid ? 1 : 0)) : (raw - (raw > mid ? 1 : 0));
-                    st->pilots[s][np] = (uint16_t)row_i;
-                    st->pilot_signs[s][np] = aseq[(phi + p_start + idx_m) % FPVOS_BURST_PERIOD] ? 1 : -1;
-                    np++;
-                }
-                idx_m++;
-            }
         }
     }
 
@@ -843,19 +938,407 @@ static inline void fpvos_cp_weights_end(uint32_t *w, uint32_t n, uint32_t stp) {
     }
 }
 
-/* Exact 110-anchor active-sym0 grid (10/20/40 MHz):
- *   Lower half (even active tones): 0, stp, ..., half - stp, plus half - 2
- *   Upper half (odd  active tones): half + 1, half + 1 + stp, ..., n - stp + 1, plus n - 1
- * Every anchor sits on a true active sym0 tone at its exact index (zero +1 upper-half shift,
- * zero 18-tone cross-DC smear, zero 15-tone right-edge extrapolation). */
+/* Exact 108-anchor uniform active-sym0 grid (10/20/40 MHz):
+ *   Lower half (even active tones): 0, stp, ..., half - stp   (54 anchors, q = -54..-1)
+ *   Upper half (odd  active tones): half + stp - 1, ..., n - 1 (54 anchors, q = +1..+54)
+ * Paired with st->h_dc[a] at q = 0 (tone = 0), every span is an exact uniform `stp`-tone
+ * interval (16 for m=4, 8 for m=2) — zero irregular span14/span6, zero +1 shift, zero DC smear. */
 static inline uint32_t fpvos_cp_build_anchors(uint32_t n, uint32_t stp, uint16_t anc[128]) {
     const uint32_t half = n >> 1;
     uint32_t na = 0u;
     for (uint32_t k = 0u; k < half; k += stp) anc[na++] = (uint16_t)k;
-    anc[na++] = (uint16_t)(half - 2u);
-    for (uint32_t k = half + 1u; k < n; k += stp) anc[na++] = (uint16_t)k;
-    anc[na++] = (uint16_t)(n - 1u);
+    for (uint32_t k = half + stp - 1u; k < n; k += stp) anc[na++] = (uint16_t)k;
     return na;
+}
+
+/* ---- 128-point single-precision float radix-2 + 3x radix-4 DIT FFT/IFFT ---- */
+
+#if defined(__GNUC__) || defined(__clang__)
+#define FPVOS_CP_ALWAYS_INLINE __attribute__((always_inline))
+#define FPVOS_CP_NOINLINE      __attribute__((noinline, unused))
+#else
+#define FPVOS_CP_ALWAYS_INLINE
+#define FPVOS_CP_NOINLINE
+#endif
+
+static inline void fpvos_cp_cir_twiddle(const struct fpvos_cp_mrc_state *st, uint32_t idx, float *c, float *s) {
+    idx &= 127u;
+    *c = st->cir_cos[idx];
+    *s = st->cir_sin[idx];
+}
+
+/* In-place 128-point complex FFT (inv=0) or IFFT (inv=1).
+ * Shared noinline body keeps CP ITCM comfortably under 64 KiB while retaining
+ * specialized Stage 2 (q=2), j=0 zero-mul fast paths, and branchless cir_cos[128]. */
+static FPVOS_CP_NOINLINE void fpvos_cp_cir_fft128(const struct fpvos_cp_mrc_state *st,
+                                                  float re[128], float im[128], const int inv) {
+    /* Bit-reversal permutation in place. */
+    for (uint32_t i = 0u; i < 128u; i++) {
+        const uint32_t j = st->cir_bitrev[i];
+        if (j > i) {
+            const float tr = re[i], ti = im[i];
+            re[i] = re[j]; im[i] = im[j];
+            re[j] = tr;    im[j] = ti;
+        }
+    }
+
+    /* Stage 1: radix-2 (m = 2, half = 1) — pure add/sub, zero multiplies. */
+    for (uint32_t i = 0u; i < 128u; i += 2u) {
+        const float ar = re[i], ai = im[i];
+        const float br = re[i + 1u], bi = im[i + 1u];
+        re[i]      = ar + br; im[i]      = ai + bi;
+        re[i + 1u] = ar - br; im[i + 1u] = ai - bi;
+    }
+
+    /* Stage 2: radix-4 (q = 2, m = 8, 16 groups) — zero twiddle table loads. */
+    const float s2 = 0.7071067811865475244f;
+    for (uint32_t i = 0u; i < 128u; i += 8u) {
+        /* j = 0: pure add/sub, zero multiplies. */
+        {
+            const float a0r = re[i],      a0i = im[i];
+            const float b1r = re[i + 2u], b1i = im[i + 2u];
+            const float b2r = re[i + 4u], b2i = im[i + 4u];
+            const float b3r = re[i + 6u], b3i = im[i + 6u];
+            const float t0r = a0r + b1r, t0i = a0i + b1i;
+            const float t1r = a0r - b1r, t1i = a0i - b1i;
+            const float t2r = b2r + b3r, t2i = b2i + b3i;
+            const float t3r = b2r - b3r, t3i = b2i - b3i;
+            re[i]      = t0r + t2r; im[i]      = t0i + t2i;
+            re[i + 4u] = t0r - t2r; im[i + 4u] = t0i - t2i;
+            if (inv) {
+                re[i + 2u] = t1r - t3i; im[i + 2u] = t1i + t3r;
+                re[i + 6u] = t1r + t3i; im[i + 6u] = t1i - t3r;
+            } else {
+                re[i + 2u] = t1r + t3i; im[i + 2u] = t1i - t3r;
+                re[i + 6u] = t1r - t3i; im[i + 6u] = t1i + t3r;
+            }
+        }
+        /* j = 1: +/-j and +/-0.70710678f specialized. */
+        {
+            const uint32_t i0 = i + 1u;
+            const float a0r = re[i0],      a0i = im[i0];
+            const float x1r = re[i0 + 2u], x1i = im[i0 + 2u];
+            const float x2r = re[i0 + 4u], x2i = im[i0 + 4u];
+            const float x3r = re[i0 + 6u], x3i = im[i0 + 6u];
+            float b1r, b1i, b2r, b2i, b3r, b3i;
+            if (inv) {
+                b1r = -x1i;               b1i =  x1r;
+                b2r = (x2r - x2i) * s2;   b2i = (x2r + x2i) * s2;
+                b3r = -(x3r + x3i) * s2;  b3i = (x3r - x3i) * s2;
+            } else {
+                b1r =  x1i;               b1i = -x1r;
+                b2r = (x2r + x2i) * s2;   b2i = (x2i - x2r) * s2;
+                b3r = (x3i - x3r) * s2;   b3i = -(x3r + x3i) * s2;
+            }
+            const float t0r = a0r + b1r, t0i = a0i + b1i;
+            const float t1r = a0r - b1r, t1i = a0i - b1i;
+            const float t2r = b2r + b3r, t2i = b2i + b3i;
+            const float t3r = b2r - b3r, t3i = b2i - b3i;
+            re[i0]      = t0r + t2r; im[i0]      = t0i + t2i;
+            re[i0 + 4u] = t0r - t2r; im[i0 + 4u] = t0i - t2i;
+            if (inv) {
+                re[i0 + 2u] = t1r - t3i; im[i0 + 2u] = t1i + t3r;
+                re[i0 + 6u] = t1r + t3i; im[i0 + 6u] = t1i - t3r;
+            } else {
+                re[i0 + 2u] = t1r + t3i; im[i0 + 2u] = t1i - t3r;
+                re[i0 + 6u] = t1r - t3i; im[i0 + 6u] = t1i + t3r;
+            }
+        }
+    }
+
+    /* Stages 3 & 4: radix-4 (q = 8, tw_step = 4; q = 32, tw_step = 1). */
+    for (uint32_t q = 8u, tw_step = 4u; q <= 32u; q <<= 2, tw_step >>= 2) {
+        const uint32_t m = q << 2;
+        const uint32_t tw2 = tw_step << 1;
+        const uint32_t tw3 = tw_step + tw2;
+        for (uint32_t i = 0u; i < 128u; i += m) {
+            /* j = 0: zero-multiply fast path. */
+            {
+                const float a0r = re[i],          a0i = im[i];
+                const float b1r = re[i + q],      b1i = im[i + q];
+                const float b2r = re[i + 2u * q], b2i = im[i + 2u * q];
+                const float b3r = re[i + 3u * q], b3i = im[i + 3u * q];
+                const float t0r = a0r + b1r, t0i = a0i + b1i;
+                const float t1r = a0r - b1r, t1i = a0i - b1i;
+                const float t2r = b2r + b3r, t2i = b2i + b3i;
+                const float t3r = b2r - b3r, t3i = b2i - b3i;
+                re[i]          = t0r + t2r; im[i]          = t0i + t2i;
+                re[i + 2u * q] = t0r - t2r; im[i + 2u * q] = t0i - t2i;
+                if (inv) {
+                    re[i + q]      = t1r - t3i; im[i + q]      = t1i + t3r;
+                    re[i + 3u * q] = t1r + t3i; im[i + 3u * q] = t1i - t3r;
+                } else {
+                    re[i + q]      = t1r + t3i; im[i + q]      = t1i - t3r;
+                    re[i + 3u * q] = t1r - t3i; im[i + 3u * q] = t1i + t3r;
+                }
+            }
+            /* j = 1..q-1: t1 < 32, t2 < 64, t3 < 96 (no mask or branch needed). */
+            uint32_t t1 = tw_step, t2 = tw2, t3 = tw3;
+            for (uint32_t j = 1u; j < q; j++, t1 += tw_step, t2 += tw2, t3 += tw3) {
+                const float c1 = st->cir_cos[t1], s1 = st->cir_sin[t1];
+                const float c2 = st->cir_cos[t2], s2_t = st->cir_sin[t2];
+                const float c3 = st->cir_cos[t3], s3 = st->cir_sin[t3];
+
+                const uint32_t i0 = i + j;
+                const uint32_t i1 = i0 + q;
+                const uint32_t i2 = i1 + q;
+                const uint32_t i3 = i2 + q;
+
+                const float a0r = re[i0], a0i = im[i0];
+                const float x1r = re[i1], x1i = im[i1];
+                const float x2r = re[i2], x2i = im[i2];
+                const float x3r = re[i3], x3i = im[i3];
+
+                float b1r, b1i, b2r, b2i, b3r, b3i;
+                if (inv) {
+                    b1r = x1r * c2 - x1i * s2_t; b1i = x1r * s2_t + x1i * c2;
+                    b2r = x2r * c1 - x2i * s1;   b2i = x2r * s1   + x2i * c1;
+                    b3r = x3r * c3 - x3i * s3;   b3i = x3r * s3   + x3i * c3;
+                } else {
+                    b1r = x1r * c2 + x1i * s2_t; b1i = x1i * c2 - x1r * s2_t;
+                    b2r = x2r * c1 + x2i * s1;   b2i = x2i * c1 - x2r * s1;
+                    b3r = x3r * c3 + x3i * s3;   b3i = x3i * c3 - x3r * s3;
+                }
+
+                const float t0r = a0r + b1r, t0i = a0i + b1i;
+                const float t1r = a0r - b1r, t1i = a0i - b1i;
+                const float t2r = b2r + b3r, t2i = b2i + b3i;
+                const float t3r = b2r - b3r, t3i = b2i - b3i;
+
+                re[i0] = t0r + t2r; im[i0] = t0i + t2i;
+                re[i2] = t0r - t2r; im[i2] = t0i - t2i;
+                if (inv) {
+                    re[i1] = t1r - t3i; im[i1] = t1i + t3r;
+                    re[i3] = t1r + t3i; im[i3] = t1i - t3r;
+                } else {
+                    re[i1] = t1r + t3i; im[i1] = t1i - t3r;
+                    re[i3] = t1r - t3i; im[i3] = t1i + t3r;
+                }
+            }
+        }
+    }
+
+    if (inv) {
+        const float inv_n = 1.0f / 128.0f;
+        for (uint32_t i = 0u; i < 128u; i++) {
+            re[i] *= inv_n;
+            im[i] *= inv_n;
+        }
+    }
+}
+
+static inline void fpvos_cp_cir_fft128_fwd(const struct fpvos_cp_mrc_state *st,
+                                           float re[128], float im[128]) {
+    fpvos_cp_cir_fft128(st, re, im, 0);
+}
+
+static inline void fpvos_cp_cir_fft128_inv(const struct fpvos_cp_mrc_state *st,
+                                           float re[128], float im[128]) {
+    fpvos_cp_cir_fft128(st, re, im, 1);
+}
+
+/*
+ * Fast 1-pass 128-pt float CIR denoiser for one antenna on the exact 108 uniform anchors + DC:
+ *   1. Integer-bin derotation directly into re[128], im[128] (incremental index; skipped if k_shift == 0)
+ *   2. 4-pt cubic DC fill: (-H[-2] + 9*H[-1] + 9*H[+1] - H[+2]) * 0.0625f
+ *   3. C1 cubic Hermite bridge across the 19 guard bins q = +55..+73 mod 128
+ *   4. Single-pass IFFT -> outer-tail noise floor [44..83] -> Tukey[-28..+40] * Wiener (alpha=1.25f) -> FFT
+ *   5. Re-rotate by +k_shift back to original STO frame and write H[anc] + *h_dc.
+ */
+static inline void fpvos_cp_cir_denoise_ant_shift(const struct fpvos_cp_mrc_state *st,
+                                                  fpvos_cp_ci16 *h_row, fpvos_cp_ci16 *h_dc,
+                                                  uint32_t n, uint32_t stp, uint32_t k_shift) {
+    const uint32_t half = n >> 1;
+    const uint32_t hi_base = half + stp - 1u;
+    float re[128], im[128];
+
+    /* 1. Integer-bin derotate 108 anchors directly into re/im[1..54] and re/im[74..127]. */
+    if (k_shift == 0u) {
+        for (uint32_t q = 0u; q < 54u; q++) {
+            const fpvos_cp_ci16 hv = h_row[hi_base + q * stp];
+            re[1u + q] = (float)hv.i;
+            im[1u + q] = (float)hv.q;
+        }
+        for (uint32_t q = 0u; q < 54u; q++) {
+            const fpvos_cp_ci16 hv = h_row[q * stp];
+            re[74u + q] = (float)hv.i;
+            im[74u + q] = (float)hv.q;
+        }
+    } else {
+        uint32_t idx = k_shift;
+        for (uint32_t q = 0u; q < 54u; q++, idx = (idx + k_shift) & 127u) {
+            const fpvos_cp_ci16 hv = h_row[hi_base + q * stp];
+            const float hr = (float)hv.i, hi = (float)hv.q;
+            const float c = st->cir_cos[idx], s = st->cir_sin[idx];
+            re[1u + q] = hr * c + hi * s; /* * exp(-j * theta) */
+            im[1u + q] = hi * c - hr * s;
+        }
+        idx = (74u * k_shift) & 127u;
+        for (uint32_t q = 0u; q < 54u; q++, idx = (idx + k_shift) & 127u) {
+            const fpvos_cp_ci16 hv = h_row[q * stp];
+            const float hr = (float)hv.i, hi = (float)hv.q;
+            const float c = st->cir_cos[idx], s = st->cir_sin[idx];
+            re[74u + q] = hr * c + hi * s;
+            im[74u + q] = hi * c - hr * s;
+        }
+    }
+
+    /* 2. 4-pt cubic DC fill: (-H[-2] + 9*H[-1] + 9*H[+1] - H[+2]) * 0.0625f. */
+    re[0] = (-re[126] + 9.0f * re[127] + 9.0f * re[1] - re[2]) * 0.0625f;
+    im[0] = (-im[126] + 9.0f * im[127] + 9.0f * im[1] - im[2]) * 0.0625f;
+
+    /* 3. C1 cubic Hermite bridge across guard bins [55..73]. */
+    const float p54r = re[54], p54i = im[54];
+    const float p53r = re[53], p53i = im[53];
+    const float m54r = re[74], m54i = im[74];
+    const float m53r = re[75], m53i = im[75];
+    for (uint32_t g = 0u; g < 19u; g++) {
+        const float w0 = st->cir_herm[g][0], w1 = st->cir_herm[g][1];
+        const float w2 = st->cir_herm[g][2], w3 = st->cir_herm[g][3];
+        re[55u + g] = w0 * p54r + w1 * p53r + w2 * m54r + w3 * m53r;
+        im[55u + g] = w0 * p54i + w1 * p53i + w2 * m54i + w3 * m53i;
+    }
+
+    /* 4. Single-pass IFFT -> outer-tail noise floor [44..83] -> Tukey[-28..+40] * Wiener -> FFT. */
+    fpvos_cp_cir_fft128_inv(st, re, im);
+
+    float tail_sum = 0.0f;
+    for (uint32_t k = 44u; k < 84u; k++) {
+        tail_sum += re[k] * re[k] + im[k] * im[k];
+    }
+    const float thr = 1.25f * (tail_sum * 0.025f); /* alpha * mean(tail[44..83]) */
+
+    /* Active support k = 0..40 (k = 0, 1 unshrunk). */
+    for (uint32_t k = 2u; k <= 40u; k++) {
+        const float wt = st->cir_tukey[k];
+        const float p = re[k] * re[k] + im[k] * im[k];
+        const float gain = (p > thr) ? (1.0f - thr / p) : 0.0f;
+        const float w = wt * gain;
+        re[k] *= w;
+        im[k] *= w;
+    }
+    /* Zero out-of-window delay taps k = 41..99 directly. */
+    for (uint32_t k = 41u; k < 100u; k++) {
+        re[k] = 0.0f;
+        im[k] = 0.0f;
+    }
+    /* Active support k = 100..127 (k = 127 unshrunk). */
+    for (uint32_t k = 100u; k < 127u; k++) {
+        const float wt = st->cir_tukey[k];
+        const float p = re[k] * re[k] + im[k] * im[k];
+        const float gain = (p > thr) ? (1.0f - thr / p) : 0.0f;
+        const float w = wt * gain;
+        re[k] *= w;
+        im[k] *= w;
+    }
+
+    fpvos_cp_cir_fft128_fwd(st, re, im);
+
+    /* 5. Re-rotate by +k_shift and write back the 108 denoised anchors + DC. */
+    h_dc->i = fpvos_cp_round_i16(re[0]);
+    h_dc->q = fpvos_cp_round_i16(im[0]);
+    if (k_shift == 0u) {
+        for (uint32_t q = 0u; q < 54u; q++) {
+            const uint32_t pos = hi_base + q * stp;
+            h_row[pos].i = fpvos_cp_round_i16(re[1u + q]);
+            h_row[pos].q = fpvos_cp_round_i16(im[1u + q]);
+        }
+        for (uint32_t q = 0u; q < 54u; q++) {
+            const uint32_t pos = q * stp;
+            h_row[pos].i = fpvos_cp_round_i16(re[74u + q]);
+            h_row[pos].q = fpvos_cp_round_i16(im[74u + q]);
+        }
+    } else {
+        uint32_t idx = k_shift;
+        for (uint32_t q = 0u; q < 54u; q++, idx = (idx + k_shift) & 127u) {
+            const float ar = re[1u + q], ai = im[1u + q];
+            const float c = st->cir_cos[idx], s = st->cir_sin[idx];
+            const uint32_t pos = hi_base + q * stp;
+            h_row[pos].i = fpvos_cp_round_i16(ar * c - ai * s); /* * exp(+j * theta) */
+            h_row[pos].q = fpvos_cp_round_i16(ar * s + ai * c);
+        }
+        idx = (74u * k_shift) & 127u;
+        for (uint32_t q = 0u; q < 54u; q++, idx = (idx + k_shift) & 127u) {
+            const float ar = re[74u + q], ai = im[74u + q];
+            const float c = st->cir_cos[idx], s = st->cir_sin[idx];
+            const uint32_t pos = q * stp;
+            h_row[pos].i = fpvos_cp_round_i16(ar * c - ai * s);
+            h_row[pos].q = fpvos_cp_round_i16(ar * s + ai * c);
+        }
+    }
+}
+
+static inline void fpvos_cp_cir_slope_acc(const fpvos_cp_ci16 *h_row, uint32_t n, uint32_t stp,
+                                          int64_t *sr_io, int64_t *si_io) {
+    const uint32_t hi_base = (n >> 1) + stp - 1u;
+    int64_t sr = *sr_io, si = *si_io;
+    for (uint32_t q = 1u; q < 54u; q++) {
+        const fpvos_cp_ci16 a = h_row[q * stp];
+        const fpvos_cp_ci16 b = h_row[(q - 1u) * stp];
+        sr += (int64_t)a.i * b.i + (int64_t)a.q * b.q;
+        si += (int64_t)a.q * b.i - (int64_t)a.i * b.q;
+    }
+    for (uint32_t q = 1u; q < 54u; q++) {
+        const fpvos_cp_ci16 a = h_row[hi_base + q * stp];
+        const fpvos_cp_ci16 b = h_row[hi_base + (q - 1u) * stp];
+        sr += (int64_t)a.i * b.i + (int64_t)a.q * b.q;
+        si += (int64_t)a.q * b.i - (int64_t)a.i * b.q;
+    }
+    *sr_io = sr;
+    *si_io = si;
+}
+
+static inline void fpvos_cp_cir_denoise_ant(const struct fpvos_cp_mrc_state *st,
+                                            fpvos_cp_ci16 *h_row, fpvos_cp_ci16 *h_dc,
+                                            uint32_t n, uint32_t stp) {
+    int64_t sr = 0, si = 0;
+    fpvos_cp_cir_slope_acc(h_row, n, stp, &sr, &si);
+    const int32_t ang = fpvos_angle(sr, si);
+    const uint32_t k_shift = (((uint32_t)ang + (1u << 24)) >> 25) & 127u;
+    fpvos_cp_cir_denoise_ant_shift(st, h_row, h_dc, n, stp, k_shift);
+}
+
+static inline void fpvos_cp_cir_fill_dc_only(struct fpvos_cp_mrc_state *st, uint32_t a, uint32_t n, uint32_t stp) {
+    const uint32_t half = n >> 1;
+    const uint32_t hi_base = half + stp - 1u;
+    const fpvos_cp_ci16 hm2 = st->h[a][half - 2u * stp];
+    const fpvos_cp_ci16 hm1 = st->h[a][half - stp];
+    const fpvos_cp_ci16 hp1 = st->h[a][hi_base];
+    const fpvos_cp_ci16 hp2 = st->h[a][hi_base + stp];
+    st->h_dc[a].i = fpvos_cp_sat16((-(int32_t)hm2.i + 9 * (int32_t)hm1.i + 9 * (int32_t)hp1.i - (int32_t)hp2.i + 8) >> 4);
+    st->h_dc[a].q = fpvos_cp_sat16((-(int32_t)hm2.q + 9 * (int32_t)hm1.q + 9 * (int32_t)hp1.q - (int32_t)hp2.q + 8) >> 4);
+}
+
+static FPVOS_CP_NOINLINE void fpvos_cp_cir_denoise_all(struct fpvos_cp_mrc_state *st) {
+    const uint32_t n = st->tones;
+    if (n != 1728u && n != 864u) return;
+    const uint32_t stp = (n == 1728u) ? 16u : 8u;
+    if (!st->cir_enable) {
+        for (uint32_t a = 0u; a < st->ants; a++) {
+            if (st->excl_mask & (1u << a)) {
+                st->h_dc[a].i = 0;
+                st->h_dc[a].q = 0;
+                continue;
+            }
+            fpvos_cp_cir_fill_dc_only(st, a, n, stp);
+        }
+        return;
+    }
+    int64_t sr = 0, si = 0;
+    for (uint32_t a = 0u; a < st->ants; a++) {
+        if (st->excl_mask & (1u << a)) continue;
+        fpvos_cp_cir_slope_acc(st->h[a], n, stp, &sr, &si);
+    }
+    const int32_t ang = fpvos_angle(sr, si);
+    const uint32_t k_shift = (((uint32_t)ang + (1u << 24)) >> 25) & 127u;
+    for (uint32_t a = 0u; a < st->ants; a++) {
+        if (st->excl_mask & (1u << a)) {
+            st->h_dc[a].i = 0;
+            st->h_dc[a].q = 0;
+            continue;
+        }
+        fpvos_cp_cir_denoise_ant_shift(st, st->h[a], &st->h_dc[a], n, stp, k_shift);
+    }
 }
 
 static inline void fpvos_cp_load3(const uint32_t *src, uint32_t dst[3]) {
@@ -959,28 +1442,6 @@ static inline void fpvos_cp_interp_span16(uint32_t *wa, uint32_t k) {
     wa[k + 15u] = fpvos_cp_shadd16(m14, q);
 }
 
-static inline void fpvos_cp_interp_span14(uint32_t *wa, uint32_t k) {
-    static const int16_t f7[7] = { 0, 4681, 9362, 14043, 18725, 23406, 28087 };
-    static const int16_t w7[7] = { 0, 18725, 29959, 32767, 29959, 18725, 0 };
-    const uint32_t p = wa[k], q = wa[k + 14u];
-    const int32_t b7 = fpvos_cp_span_boost_q15(p, q);
-    const int32_t b3 = b7 >> 2;
-    const uint32_t m7 = fpvos_cp_boost_q15(fpvos_cp_shadd16(p, q), b7);
-    const int32_t pi = (int16_t)(p & 0xffffu),  pq = (int16_t)(p >> 16);
-    const int32_t mi = (int16_t)(m7 & 0xffffu), mq = (int16_t)(m7 >> 16);
-    const int32_t qi = (int16_t)(q & 0xffffu),  qq = (int16_t)(q >> 16);
-    wa[k + 7u] = m7;
-    for (uint32_t i = 1u; i < 7u; i++) {
-        const int32_t bi = (b3 * w7[i]) >> 15;
-        int32_t ri = pi + (((mi - pi) * f7[i]) >> 15);
-        int32_t rq = pq + (((mq - pq) * f7[i]) >> 15);
-        wa[k + i] = fpvos_cp_boost_q15(fpvos_cp_pkhbt(fpvos_cp_sat16(ri), fpvos_cp_sat16(rq)), bi);
-        ri = mi + (((qi - mi) * f7[i]) >> 15);
-        rq = mq + (((qq - mq) * f7[i]) >> 15);
-        wa[k + 7u + i] = fpvos_cp_boost_q15(fpvos_cp_pkhbt(fpvos_cp_sat16(ri), fpvos_cp_sat16(rq)), bi);
-    }
-}
-
 static inline void fpvos_cp_interp_span8(uint32_t *wa, uint32_t k) {
     const uint32_t p = wa[k], q = wa[k + 8u];
     const int32_t b4 = fpvos_cp_span_boost_q15(p, q);
@@ -995,29 +1456,131 @@ static inline void fpvos_cp_interp_span8(uint32_t *wa, uint32_t k) {
     wa[k + 7u] = fpvos_cp_shadd16(m6, q);
 }
 
-static inline void fpvos_cp_interp_span6(uint32_t *wa, uint32_t k) {
-    static const int16_t f3[3] = { 0, 10923, 21845 };
-    const uint32_t p = wa[k], q = wa[k + 6u];
-    const int32_t b3 = fpvos_cp_span_boost_q15(p, q);
-    const uint32_t m3 = fpvos_cp_boost_q15(fpvos_cp_shadd16(p, q), b3);
-    const int32_t pi = (int16_t)(p & 0xffffu),  pq = (int16_t)(p >> 16);
-    const int32_t mi = (int16_t)(m3 & 0xffffu), mq = (int16_t)(m3 >> 16);
-    const int32_t qi = (int16_t)(q & 0xffffu),  qq = (int16_t)(q >> 16);
-    wa[k + 3u] = m3;
-    for (uint32_t i = 1u; i < 3u; i++) {
-        int32_t ri = pi + (((mi - pi) * f3[i]) >> 15);
-        int32_t rq = pq + (((mq - pq) * f3[i]) >> 15);
-        wa[k + i] = fpvos_cp_pkhbt(fpvos_cp_sat16(ri), fpvos_cp_sat16(rq));
-        ri = mi + (((qi - mi) * f3[i]) >> 15);
-        rq = mq + (((qq - mq) * f3[i]) >> 15);
-        wa[k + 3u + i] = fpvos_cp_pkhbt(fpvos_cp_sat16(ri), fpvos_cp_sat16(rq));
+/* Set SFO rate (Q32 turns/tone/sym) and lookahead (symbols) for subsequent header/follow calls. */
+static inline void fpvos_cp_mrc_set_sfo(struct fpvos_cp_mrc_state *st, int32_t sfo_q32, int32_t lead_syms) {
+    if (sfo_q32 > 365072) sfo_q32 = 365072;
+    if (sfo_q32 < -365072) sfo_q32 = -365072;
+    st->sfo_q32 = sfo_q32;
+    st->sfo_lead = (lead_syms > 0 && lead_syms <= 8) ? lead_syms : 0;
+}
+
+/* Rotate packed complex Q15 value `v` by +tone * slope_q32 (Q32 turns). */
+static inline uint32_t fpvos_cp_rot_tone_u(uint32_t v, int32_t tone, int32_t slope_q32) {
+    const uint32_t ang = (uint32_t)(tone * slope_q32);
+    const uint32_t rot = fpvos_turn16(0u - ang, 32767);
+    return fpvos_cp_mulc16_u(v, rot);
+}
+
+/* Arc-boosted SHADD16 interpolation of 4-antenna weights from the 108 uniform anchors + w_dc[4].
+ * Every single span across the entire band (including the two DC-adjacent spans) is exact length `stp`. */
+static inline void fpvos_cp_interp_weights_fast4(uint32_t *warr[4], const uint32_t w_dc[4], uint32_t n, uint32_t stp) {
+    const uint32_t half = n >> 1;
+    uint32_t tmp[17];
+    if (stp == 16u) {
+        for (uint32_t a = 0u; a < 4u; a++) {
+            uint32_t *wa = warr[a];
+            for (uint32_t k = 0u; k + 16u < half; k += 16u) fpvos_cp_interp_span16(wa, k);
+            /* Inner lower span [half - 16, DC] -> tones [-15..-1] at wa[half - 15 .. half - 1]. */
+            tmp[0] = wa[half - 16u];
+            tmp[16] = w_dc[a];
+            fpvos_cp_interp_span16(tmp, 0u);
+            for (uint32_t i = 1u; i < 16u; i++) wa[half - 16u + i] = tmp[i];
+            /* Inner upper span [DC, half + 15] -> tones [+1..+15] at wa[half .. half + 14]. */
+            tmp[0] = w_dc[a];
+            tmp[16] = wa[half + 15u];
+            fpvos_cp_interp_span16(tmp, 0u);
+            for (uint32_t i = 1u; i < 16u; i++) wa[half - 1u + i] = tmp[i];
+            for (uint32_t k = half + 15u; k + 16u < n; k += 16u) fpvos_cp_interp_span16(wa, k);
+        }
+    } else {
+        for (uint32_t a = 0u; a < 4u; a++) {
+            uint32_t *wa = warr[a];
+            for (uint32_t k = 0u; k + 8u < half; k += 8u) fpvos_cp_interp_span8(wa, k);
+            /* Inner lower span [half - 8, DC] -> tones [-7..-1] at wa[half - 7 .. half - 1]. */
+            tmp[0] = wa[half - 8u];
+            tmp[8] = w_dc[a];
+            fpvos_cp_interp_span8(tmp, 0u);
+            for (uint32_t i = 1u; i < 8u; i++) wa[half - 8u + i] = tmp[i];
+            /* Inner upper span [DC, half + 7] -> tones [+1..+7] at wa[half .. half + 6]. */
+            tmp[0] = w_dc[a];
+            tmp[8] = wa[half + 7u];
+            fpvos_cp_interp_span8(tmp, 0u);
+            for (uint32_t i = 1u; i < 8u; i++) wa[half - 1u + i] = tmp[i];
+            for (uint32_t k = half + 7u; k + 8u < n; k += 8u) fpvos_cp_interp_span8(wa, k);
+        }
     }
 }
 
-static inline int32_t fpvos_cp_synth_weights(struct fpvos_cp_mrc_state *st, int recompute_beta,
-                                             fpvos_cp_ci16 *w_out[FPVOS_CP_MRC_MAX_ANTS],
-                                             int16_t *power_out,
-                                             uint32_t share_q8[FPVOS_CP_MRC_MAX_ANTS]) {
+/* Fast 2-call FPv5-SP float incremental phasor rotation across the 108 uniform fast4 anchors
+ * (DC tone=0 is invariant). Replaces 108 fpvos_turn16() calls with 2 calls + FMA recurrences. */
+static inline void fpvos_cp_rot_anchors_fast4(uint32_t *warr[4], uint32_t n, uint32_t stp, int32_t slope_q32) {
+    const uint32_t half = n >> 1;
+    const uint32_t s_step = fpvos_turn16(0u - (uint32_t)((int32_t)stp * slope_q32), 32767);
+    const uint32_t r0 = fpvos_turn16(0u - (uint32_t)(-(int32_t)half * slope_q32), 32767);
+    const float sr = (float)(int16_t)(s_step & 0xffffu) * (1.0f / 32767.0f);
+    const float si = (float)(int16_t)(s_step >> 16) * (1.0f / 32767.0f);
+    float cr = (float)(int16_t)(r0 & 0xffffu) * (1.0f / 32767.0f);
+    float ci = (float)(int16_t)(r0 >> 16) * (1.0f / 32767.0f);
+    for (uint32_t k = 0u; k < half; k += stp) {
+        const uint32_t rot = fpvos_cp_pkhbt(fpvos_cp_round_i16(cr * 32767.0f), fpvos_cp_round_i16(ci * 32767.0f));
+        warr[0][k] = fpvos_cp_mulc16_u(warr[0][k], rot);
+        warr[1][k] = fpvos_cp_mulc16_u(warr[1][k], rot);
+        warr[2][k] = fpvos_cp_mulc16_u(warr[2][k], rot);
+        warr[3][k] = fpvos_cp_mulc16_u(warr[3][k], rot);
+        const float nr = cr * sr - ci * si;
+        ci = cr * si + ci * sr;
+        cr = nr;
+    }
+    cr = sr;
+    ci = si;
+    for (uint32_t k = half + stp - 1u; k < n; k += stp) {
+        const uint32_t rot = fpvos_cp_pkhbt(fpvos_cp_round_i16(cr * 32767.0f), fpvos_cp_round_i16(ci * 32767.0f));
+        warr[0][k] = fpvos_cp_mulc16_u(warr[0][k], rot);
+        warr[1][k] = fpvos_cp_mulc16_u(warr[1][k], rot);
+        warr[2][k] = fpvos_cp_mulc16_u(warr[2][k], rot);
+        warr[3][k] = fpvos_cp_mulc16_u(warr[3][k], rot);
+        const float nr = cr * sr - ci * si;
+        ci = cr * si + ci * sr;
+        cr = nr;
+    }
+}
+
+/* Rotate per-antenna channel/weight rows by tone-proportional SFO slope.
+ * In fast4 mode rotates only the 108 uniform anchors (DC tone=0 is invariant) and optionally re-interpolates. */
+static inline void fpvos_cp_rotate_anchors(const struct fpvos_cp_mrc_state *st,
+                                           fpvos_cp_ci16 *const arr[FPVOS_CP_MRC_MAX_ANTS],
+                                           int32_t slope_q32, int reinterp) {
+    if (slope_q32 == 0) return;
+    const uint32_t n = st->tones, half = n >> 1, ants = st->ants;
+    const uint32_t stp = (n >= 1024u) ? 16u : 8u;
+    const int fast4 = (ants == 4u && n >= 64u && (n & 15u) == 0u);
+    if (fast4) {
+        uint32_t *warr[4] = {
+            (uint32_t *)(void *)arr[0], (uint32_t *)(void *)arr[1],
+            (uint32_t *)(void *)arr[2], (uint32_t *)(void *)arr[3]
+        };
+        fpvos_cp_rot_anchors_fast4(warr, n, stp, slope_q32);
+        if (reinterp) {
+            /* Tone 0 is invariant under slope rotation: reuse exact cached st->w_dc[0..3]. */
+            fpvos_cp_interp_weights_fast4(warr, st->w_dc, n, stp);
+        }
+    } else {
+        for (uint32_t k = 0u; k < n; k++) {
+            const int32_t tone = (k < half) ? ((int32_t)k - (int32_t)half) : ((int32_t)k - (int32_t)half + 1);
+            const uint32_t rot = fpvos_turn16(0u - (uint32_t)(tone * slope_q32), 32767);
+            for (uint32_t a = 0u; a < ants; a++) {
+                uint32_t *wa = (uint32_t *)(void *)arr[a];
+                wa[k] = fpvos_cp_mulc16_u(wa[k], rot);
+            }
+        }
+    }
+}
+
+static inline int32_t fpvos_cp_synth_weights_rot(struct fpvos_cp_mrc_state *st, int recompute_beta,
+                                                 fpvos_cp_ci16 *w_out[FPVOS_CP_MRC_MAX_ANTS],
+                                                 int16_t *power_out,
+                                                 uint32_t share_q8[FPVOS_CP_MRC_MAX_ANTS],
+                                                 int32_t rot_slope_q32) {
     const uint32_t n = st->tones, half = n >> 1, ants = st->ants;
     const uint32_t stp = (n >= 1024u) ? 16u : 8u;
     const int fast4 = (ants == 4u && n >= 64u && (n & 15u) == 0u);
@@ -1299,28 +1862,58 @@ static inline int32_t fpvos_cp_synth_weights(struct fpvos_cp_mrc_state *st, int 
                 power_out[k] = (int16_t)pk;
             }
         }
-        /* Arc-boosted SHADD16 interpolation on exact same-half spans (zero DC smear, zero right-edge blowup). */
-        uint32_t *warr[4] = { wo0, wo1, wo2, wo3 };
-        if (stp == 16u) {
-            for (uint32_t a = 0u; a < 4u; a++) {
-                uint32_t *wa = warr[a];
-                for (uint32_t k = 0u; k + 16u < half; k += 16u) fpvos_cp_interp_span16(wa, k);
-                fpvos_cp_interp_span14(wa, half - 16u);
-                {
-                    const fpvos_cp_ci16 p1 = fpvos_cp_half_word(wa[half - 3u]);
-                    const fpvos_cp_ci16 p2 = fpvos_cp_half_word(wa[half - 2u]);
-                    wa[half - 1u] = fpvos_cp_pkhbt(fpvos_cp_sat16(2 * (int32_t)p2.i - p1.i),
-                                                   fpvos_cp_sat16(2 * (int32_t)p2.q - p1.q));
-                }
-                for (uint32_t k = half + 1u; k + 16u < n; k += 16u) fpvos_cp_interp_span16(wa, k);
-                fpvos_cp_interp_span14(wa, n - 15u);
-                {
-                    const fpvos_cp_ci16 p1 = fpvos_cp_half_word(wa[half + 1u]);
-                    const fpvos_cp_ci16 p2 = fpvos_cp_half_word(wa[half + 2u]);
-                    wa[half] = fpvos_cp_pkhbt(fpvos_cp_sat16(2 * (int32_t)p1.i - p2.i),
-                                              fpvos_cp_sat16(2 * (int32_t)p1.q - p2.q));
-                }
+        /* Compute DC (q = 0) weight w_dc[0..3] & power_dc from st->h_dc[0..3] (tone 0 is slope-invariant). */
+        uint32_t w_dc[4] = { 0u, 0u, 0u, 0u };
+        int16_t power_dc = 0;
+        {
+            const uint32_t d0v = fpvos_cp_ci_u(st->h_dc[0]);
+            const uint32_t d1v = fpvos_cp_ci_u(st->h_dc[1]);
+            const uint32_t d2v = fpvos_cp_ci_u(st->h_dc[2]);
+            const uint32_t d3v = fpvos_cp_ci_u(st->h_dc[3]);
+            if (diag) {
+                const int32_t dd0 = st->bq_re[0][0], dd1 = st->bq_re[1][1], dd2 = st->bq_re[2][2], dd3 = st->bq_re[3][3];
+                w_dc[0] = fpvos_cp_pkhbt(fpvos_cp_sat16((dd0 * (int16_t)(d0v & 0xffffu) + rnd) >> sh),
+                                         fpvos_cp_sat16((dd0 * (int16_t)(d0v >> 16) + rnd) >> sh));
+                w_dc[1] = fpvos_cp_pkhbt(fpvos_cp_sat16((dd1 * (int16_t)(d1v & 0xffffu) + rnd) >> sh),
+                                         fpvos_cp_sat16((dd1 * (int16_t)(d1v >> 16) + rnd) >> sh));
+                w_dc[2] = fpvos_cp_pkhbt(fpvos_cp_sat16((dd2 * (int16_t)(d2v & 0xffffu) + rnd) >> sh),
+                                         fpvos_cp_sat16((dd2 * (int16_t)(d2v >> 16) + rnd) >> sh));
+                w_dc[3] = fpvos_cp_pkhbt(fpvos_cp_sat16((dd3 * (int16_t)(d3v & 0xffffu) + rnd) >> sh),
+                                         fpvos_cp_sat16((dd3 * (int16_t)(d3v >> 16) + rnd) >> sh));
+            } else {
+                const uint32_t q00 = st->bq_conj[0][0], q01 = st->bq_conj[0][1], q02 = st->bq_conj[0][2], q03 = st->bq_conj[0][3];
+                const uint32_t q10 = st->bq_conj[1][0], q11 = st->bq_conj[1][1], q12 = st->bq_conj[1][2], q13 = st->bq_conj[1][3];
+                const uint32_t q20 = st->bq_conj[2][0], q21 = st->bq_conj[2][1], q22 = st->bq_conj[2][2], q23 = st->bq_conj[2][3];
+                const uint32_t q30 = st->bq_conj[3][0], q31 = st->bq_conj[3][1], q32 = st->bq_conj[3][2], q33 = st->bq_conj[3][3];
+                int32_t ur, ui;
+                ur = fpvos_cp_smlad(q03, d3v, fpvos_cp_smlad(q02, d2v, fpvos_cp_smlad(q01, d1v, fpvos_cp_smuad(q00, d0v))));
+                ui = fpvos_cp_smlsdx(q03, d3v, fpvos_cp_smlsdx(q02, d2v, fpvos_cp_smlsdx(q01, d1v, fpvos_cp_smusdx(q00, d0v))));
+                w_dc[0] = fpvos_cp_pkhbt(fpvos_cp_sat16((ur + rnd) >> sh), fpvos_cp_sat16((ui + rnd) >> sh));
+                ur = fpvos_cp_smlad(q13, d3v, fpvos_cp_smlad(q12, d2v, fpvos_cp_smlad(q11, d1v, fpvos_cp_smuad(q10, d0v))));
+                ui = fpvos_cp_smlsdx(q13, d3v, fpvos_cp_smlsdx(q12, d2v, fpvos_cp_smlsdx(q11, d1v, fpvos_cp_smusdx(q10, d0v))));
+                w_dc[1] = fpvos_cp_pkhbt(fpvos_cp_sat16((ur + rnd) >> sh), fpvos_cp_sat16((ui + rnd) >> sh));
+                ur = fpvos_cp_smlad(q23, d3v, fpvos_cp_smlad(q22, d2v, fpvos_cp_smlad(q21, d1v, fpvos_cp_smuad(q20, d0v))));
+                ui = fpvos_cp_smlsdx(q23, d3v, fpvos_cp_smlsdx(q22, d2v, fpvos_cp_smlsdx(q21, d1v, fpvos_cp_smusdx(q20, d0v))));
+                w_dc[2] = fpvos_cp_pkhbt(fpvos_cp_sat16((ur + rnd) >> sh), fpvos_cp_sat16((ui + rnd) >> sh));
+                ur = fpvos_cp_smlad(q33, d3v, fpvos_cp_smlad(q32, d2v, fpvos_cp_smlad(q31, d1v, fpvos_cp_smuad(q30, d0v))));
+                ui = fpvos_cp_smlsdx(q33, d3v, fpvos_cp_smlsdx(q32, d2v, fpvos_cp_smlsdx(q31, d1v, fpvos_cp_smusdx(q30, d0v))));
+                w_dc[3] = fpvos_cp_pkhbt(fpvos_cp_sat16((ur + rnd) >> sh), fpvos_cp_sat16((ui + rnd) >> sh));
             }
+            for (uint32_t a = 0u; a < 4u; a++) st->w_dc[a] = w_dc[a];
+            int32_t pdc = (fpvos_cp_smuad(d0v, w_dc[0]) >> 15) + (fpvos_cp_smuad(d1v, w_dc[1]) >> 15)
+                        + (fpvos_cp_smuad(d2v, w_dc[2]) >> 15) + (fpvos_cp_smuad(d3v, w_dc[3]) >> 15);
+            if (pdc < 0) pdc = 0;
+            if (pdc > 32767) pdc = 32767;
+            power_dc = (int16_t)pdc;
+        }
+        /* Fuse optional SFO anchor rotation BEFORE the single interpolation pass. */
+        uint32_t *warr[4] = { wo0, wo1, wo2, wo3 };
+        if (rot_slope_q32 != 0) {
+            fpvos_cp_rot_anchors_fast4(warr, n, stp, rot_slope_q32);
+        }
+        /* Arc-boosted SHADD16 interpolation on exact uniform `stp`-tone spans (including through DC). */
+        fpvos_cp_interp_weights_fast4(warr, w_dc, n, stp);
+        if (stp == 16u) {
             for (uint32_t k = 0u; k + 16u < half; k += 16u) {
                 const int32_t p0 = power_out[k], p16 = power_out[k + 16u];
                 const int32_t p8 = (p0 + p16) >> 1;
@@ -1338,19 +1931,38 @@ static inline int32_t fpvos_cp_synth_weights(struct fpvos_cp_mrc_state *st, int 
                 power_sum += 8 * (p0 + p16);
             }
             {
-                const int32_t p0 = power_out[half - 16u], p14 = power_out[half - 2u];
-                power_sum += p0;
-                for (uint32_t i = 1u; i < 14u; i++) {
-                    const int16_t v = (int16_t)(p0 + (((p14 - p0) * (int32_t)i * 2341) >> 15));
-                    power_out[half - 16u + i] = v;
-                    power_sum += v;
-                }
-                power_out[half - 1u] = (int16_t)p14;
-                power_sum += 2 * p14;
+                const int32_t p0 = power_out[half - 16u], p16 = power_dc;
+                const int32_t p8 = (p0 + p16) >> 1;
+                const int32_t p4 = (p0 + p8) >> 1, p12 = (p8 + p16) >> 1;
+                const int32_t p2 = (p0 + p4) >> 1, p6  = (p4 + p8) >> 1;
+                const int32_t p10 = (p8 + p12) >> 1, p14 = (p12 + p16) >> 1;
+                power_out[half - 15u] = (int16_t)((p0 + p2) >> 1);   power_out[half - 14u] = (int16_t)p2;
+                power_out[half - 13u] = (int16_t)((p2 + p4) >> 1);   power_out[half - 12u] = (int16_t)p4;
+                power_out[half - 11u] = (int16_t)((p4 + p6) >> 1);   power_out[half - 10u] = (int16_t)p6;
+                power_out[half - 9u]  = (int16_t)((p6 + p8) >> 1);   power_out[half - 8u]  = (int16_t)p8;
+                power_out[half - 7u]  = (int16_t)((p8 + p10) >> 1);  power_out[half - 6u]  = (int16_t)p10;
+                power_out[half - 5u]  = (int16_t)((p10 + p12) >> 1); power_out[half - 4u]  = (int16_t)p12;
+                power_out[half - 3u]  = (int16_t)((p12 + p14) >> 1); power_out[half - 2u]  = (int16_t)p14;
+                power_out[half - 1u]  = (int16_t)((p14 + p16) >> 1);
+                for (uint32_t i = half - 16u; i < half; i++) power_sum += power_out[i];
             }
-            power_out[half] = power_out[half + 1u];
-            power_sum += power_out[half];
-            for (uint32_t k = half + 1u; k + 16u < n; k += 16u) {
+            {
+                const int32_t p0 = power_dc, p16 = power_out[half + 15u];
+                const int32_t p8 = (p0 + p16) >> 1;
+                const int32_t p4 = (p0 + p8) >> 1, p12 = (p8 + p16) >> 1;
+                const int32_t p2 = (p0 + p4) >> 1, p6  = (p4 + p8) >> 1;
+                const int32_t p10 = (p8 + p12) >> 1, p14 = (p12 + p16) >> 1;
+                power_out[half + 0u]  = (int16_t)((p0 + p2) >> 1);   power_out[half + 1u]  = (int16_t)p2;
+                power_out[half + 2u]  = (int16_t)((p2 + p4) >> 1);   power_out[half + 3u]  = (int16_t)p4;
+                power_out[half + 4u]  = (int16_t)((p4 + p6) >> 1);   power_out[half + 5u]  = (int16_t)p6;
+                power_out[half + 6u]  = (int16_t)((p6 + p8) >> 1);   power_out[half + 7u]  = (int16_t)p8;
+                power_out[half + 8u]  = (int16_t)((p8 + p10) >> 1);  power_out[half + 9u]  = (int16_t)p10;
+                power_out[half + 10u] = (int16_t)((p10 + p12) >> 1); power_out[half + 11u] = (int16_t)p12;
+                power_out[half + 12u] = (int16_t)((p12 + p14) >> 1); power_out[half + 13u] = (int16_t)p14;
+                power_out[half + 14u] = (int16_t)((p14 + p16) >> 1);
+                for (uint32_t i = half; i < half + 15u; i++) power_sum += power_out[i];
+            }
+            for (uint32_t k = half + 15u; k + 16u < n; k += 16u) {
                 const int32_t p0 = power_out[k], p16 = power_out[k + 16u];
                 const int32_t p8 = (p0 + p16) >> 1;
                 const int32_t p4 = (p0 + p8) >> 1, p12 = (p8 + p16) >> 1;
@@ -1366,36 +1978,8 @@ static inline int32_t fpvos_cp_synth_weights(struct fpvos_cp_mrc_state *st, int 
                 power_out[k + 15u] = (int16_t)((p14 + p16) >> 1);
                 power_sum += 8 * (p0 + p16);
             }
-            {
-                const int32_t p0 = power_out[n - 15u], p14 = power_out[n - 1u];
-                power_sum += p0;
-                for (uint32_t i = 1u; i < 14u; i++) {
-                    const int16_t v = (int16_t)(p0 + (((p14 - p0) * (int32_t)i * 2341) >> 15));
-                    power_out[n - 15u + i] = v;
-                    power_sum += v;
-                }
-                power_sum += p14;
-            }
+            power_sum += power_out[n - 1u];
         } else {
-            for (uint32_t a = 0u; a < 4u; a++) {
-                uint32_t *wa = warr[a];
-                for (uint32_t k = 0u; k + 8u < half; k += 8u) fpvos_cp_interp_span8(wa, k);
-                fpvos_cp_interp_span6(wa, half - 8u);
-                {
-                    const fpvos_cp_ci16 p1 = fpvos_cp_half_word(wa[half - 3u]);
-                    const fpvos_cp_ci16 p2 = fpvos_cp_half_word(wa[half - 2u]);
-                    wa[half - 1u] = fpvos_cp_pkhbt(fpvos_cp_sat16(2 * (int32_t)p2.i - p1.i),
-                                                   fpvos_cp_sat16(2 * (int32_t)p2.q - p1.q));
-                }
-                for (uint32_t k = half + 1u; k + 8u < n; k += 8u) fpvos_cp_interp_span8(wa, k);
-                fpvos_cp_interp_span6(wa, n - 7u);
-                {
-                    const fpvos_cp_ci16 p1 = fpvos_cp_half_word(wa[half + 1u]);
-                    const fpvos_cp_ci16 p2 = fpvos_cp_half_word(wa[half + 2u]);
-                    wa[half] = fpvos_cp_pkhbt(fpvos_cp_sat16(2 * (int32_t)p1.i - p2.i),
-                                              fpvos_cp_sat16(2 * (int32_t)p1.q - p2.q));
-                }
-            }
             for (uint32_t k = 0u; k + 8u < half; k += 8u) {
                 const int32_t p0 = power_out[k], p8 = power_out[k + 8u];
                 const int32_t p4 = (p0 + p8) >> 1;
@@ -1409,19 +1993,26 @@ static inline int32_t fpvos_cp_synth_weights(struct fpvos_cp_mrc_state *st, int 
                 power_sum += p0 + p1 + p2 + p3 + p4 + p5 + p6 + p7;
             }
             {
-                const int32_t p0 = power_out[half - 8u], p6 = power_out[half - 2u];
-                power_sum += p0;
-                for (uint32_t i = 1u; i < 6u; i++) {
-                    const int16_t v = (int16_t)(p0 + (((p6 - p0) * (int32_t)i * 5461) >> 15));
-                    power_out[half - 8u + i] = v;
-                    power_sum += v;
-                }
-                power_out[half - 1u] = (int16_t)p6;
-                power_sum += 2 * p6;
+                const int32_t p0 = power_out[half - 8u], p8 = power_dc;
+                const int32_t p4 = (p0 + p8) >> 1;
+                const int32_t p2 = (p0 + p4) >> 1, p6 = (p4 + p8) >> 1;
+                power_out[half - 7u] = (int16_t)((p0 + p2) >> 1); power_out[half - 6u] = (int16_t)p2;
+                power_out[half - 5u] = (int16_t)((p2 + p4) >> 1); power_out[half - 4u] = (int16_t)p4;
+                power_out[half - 3u] = (int16_t)((p4 + p6) >> 1); power_out[half - 2u] = (int16_t)p6;
+                power_out[half - 1u] = (int16_t)((p6 + p8) >> 1);
+                for (uint32_t i = half - 8u; i < half; i++) power_sum += power_out[i];
             }
-            power_out[half] = power_out[half + 1u];
-            power_sum += power_out[half];
-            for (uint32_t k = half + 1u; k + 8u < n; k += 8u) {
+            {
+                const int32_t p0 = power_dc, p8 = power_out[half + 7u];
+                const int32_t p4 = (p0 + p8) >> 1;
+                const int32_t p2 = (p0 + p4) >> 1, p6 = (p4 + p8) >> 1;
+                power_out[half + 0u] = (int16_t)((p0 + p2) >> 1); power_out[half + 1u] = (int16_t)p2;
+                power_out[half + 2u] = (int16_t)((p2 + p4) >> 1); power_out[half + 3u] = (int16_t)p4;
+                power_out[half + 4u] = (int16_t)((p4 + p6) >> 1); power_out[half + 5u] = (int16_t)p6;
+                power_out[half + 6u] = (int16_t)((p6 + p8) >> 1);
+                for (uint32_t i = half; i < half + 7u; i++) power_sum += power_out[i];
+            }
+            for (uint32_t k = half + 7u; k + 8u < n; k += 8u) {
                 const int32_t p0 = power_out[k], p8 = power_out[k + 8u];
                 const int32_t p4 = (p0 + p8) >> 1;
                 const int32_t p2 = (p0 + p4) >> 1, p6 = (p4 + p8) >> 1;
@@ -1433,16 +2024,7 @@ static inline int32_t fpvos_cp_synth_weights(struct fpvos_cp_mrc_state *st, int 
                 power_out[k + 7u] = (int16_t)p7;
                 power_sum += p0 + p1 + p2 + p3 + p4 + p5 + p6 + p7;
             }
-            {
-                const int32_t p0 = power_out[n - 7u], p6 = power_out[n - 1u];
-                power_sum += p0;
-                for (uint32_t i = 1u; i < 6u; i++) {
-                    const int16_t v = (int16_t)(p0 + (((p6 - p0) * (int32_t)i * 5461) >> 15));
-                    power_out[n - 7u + i] = v;
-                    power_sum += v;
-                }
-                power_sum += p6;
-            }
+            power_sum += power_out[n - 1u];
         }
     } else {
         for (uint32_t k = 0u; k < n; k++) {
@@ -1477,6 +2059,13 @@ static inline int32_t fpvos_cp_synth_weights(struct fpvos_cp_mrc_state *st, int 
                 int32_t contrib = (hr[a] * wi + hi[a] * wq) >> 15;
                 pk += contrib;
                 if (contrib > 0) ant_e[a] += (uint32_t)contrib;
+                if (rot_slope_q32 != 0) {
+                    const int32_t tone = (k < half) ? ((int32_t)k - (int32_t)half) : ((int32_t)k - (int32_t)half + 1);
+                    const uint32_t rot = fpvos_turn16(0u - (uint32_t)(tone * rot_slope_q32), 32767);
+                    const uint32_t rw = fpvos_cp_mulc16_u(fpvos_cp_pkhbt(wi, wq), rot);
+                    w_out[a][k].i = (int16_t)(rw & 0xffffu);
+                    w_out[a][k].q = (int16_t)(rw >> 16);
+                }
             }
             for (uint32_t a = ants; a < FPVOS_CP_MRC_MAX_ANTS; a++) {
                 if (w_out[a]) { w_out[a][k].i = 0; w_out[a][k].q = 0; }
@@ -1488,6 +2077,27 @@ static inline int32_t fpvos_cp_synth_weights(struct fpvos_cp_mrc_state *st, int 
         }
     }
 
+    if (st->bad_grps > 0u && (n & 7u) == 0u) {
+        const uint32_t n_grp = n >> 3;
+        for (uint32_t g = 0u; g < n_grp; g++) {
+            const uint32_t rg = st->grp_w_q8[g];
+            if (rg >= 256u) continue;
+            const uint32_t k0 = g << 3;
+            for (uint32_t j = 0u; j < 8u; j++) {
+                const uint32_t k = k0 + j;
+                for (uint32_t a = 0u; a < ants; a++) {
+                    w_out[a][k].i = (int16_t)(((int32_t)w_out[a][k].i * (int32_t)rg) >> 8);
+                    w_out[a][k].q = (int16_t)(((int32_t)w_out[a][k].q * (int32_t)rg) >> 8);
+                }
+                const int16_t op = power_out[k];
+                const int16_t np_v = (int16_t)(((int32_t)op * (int32_t)rg) >> 8);
+                power_out[k] = np_v;
+                power_sum += (int32_t)np_v - (int32_t)op;
+            }
+        }
+        if (power_sum < 0) power_sum = 0;
+    }
+
     if (share_q8) {
         uint32_t tot = ant_e[0] + ant_e[1] + ant_e[2] + ant_e[3];
         for (uint32_t a = 0u; a < 4u; a++) {
@@ -1495,6 +2105,13 @@ static inline int32_t fpvos_cp_synth_weights(struct fpvos_cp_mrc_state *st, int 
         }
     }
     return power_sum;
+}
+
+static inline int32_t fpvos_cp_synth_weights(struct fpvos_cp_mrc_state *st, int recompute_beta,
+                                             fpvos_cp_ci16 *w_out[FPVOS_CP_MRC_MAX_ANTS],
+                                             int16_t *power_out,
+                                             uint32_t share_q8[FPVOS_CP_MRC_MAX_ANTS]) {
+    return fpvos_cp_synth_weights_rot(st, recompute_beta, w_out, power_out, share_q8, 0);
 }
 
 /* ---- Single-pass per-subcarrier 4-ant MRC/IRC combiner (bit-exact C ref for CEVA-XC OP_MRC4_COMBINE) ---- */
@@ -1562,13 +2179,15 @@ typedef uint32_t __attribute__((may_alias)) fpvos_cp_word; /* two int16 read as 
  * signs, and for the first ones again: 0.85 and 1.35 ms in place of 0.5, so a single lost burst cost four and a search.) */
 static inline uint32_t fpvos_cp_pick_signs(const struct fpvos_cp_mrc_state *st, fpvos_cp_ci16 (*first)[FPVOS_CP_MRC_MAX_TONES],
                                            fpvos_cp_ci16 (*sum)[FPVOS_CP_MRC_MAX_TONES], uint32_t is, uint32_t stp) {
-    const uint32_t n = st->tones, half = n >> 1;
+    const uint32_t n = st->tones;
+    uint16_t anc[128];
+    const uint32_t na = fpvos_cp_build_anchors(n, stp, anc);
     const int8_t *s = st->sym0[is], *o = st->sym0[is ^ 1u];
     int32_t re[2] = { 0, 0 }, im[2] = { 0, 0 }, all = 0; /* of the pairs that the other signs leave as they are, and of those that they turn over */
     uint32_t was[4] = { 0u, 0u, 0u, 0u };
     int turned = 0;
-    for (uint32_t i = 0u; i < n; i += stp) {
-        const uint32_t j = i + (i >= half ? 1u : 0u);
+    for (uint32_t ai = 0u; ai < na; ai++) {
+        const uint32_t j = anc[ai];
         const int turns = s[j] != o[j], k = turns != turned;
         int32_t r = 0, q = 0, p = 0;
         for (uint32_t a = 0u; a < 4u; a++) {
@@ -1585,8 +2204,8 @@ static inline uint32_t fpvos_cp_pick_signs(const struct fpvos_cp_mrc_state *st, 
     const float by_is = r0 * r0 + q0 * q0, by_other = r1 * r1 + q1 * q1;
     if (!(by_other > 1.5f * by_is && by_other > 0.06f * whole * whole)) return is; /* a quarter of it: noise alone gets to a twentieth */
     for (uint32_t a = 0u; a < 4u; a++) {
-        for (uint32_t i = 0u; i < n; i += stp) {
-            const uint32_t j = i + (i >= half ? 1u : 0u);
+        for (uint32_t ai = 0u; ai < na; ai++) {
+            const uint32_t j = anc[ai];
             if (s[j] == o[j]) continue;
             fpvos_cp_word *f = (fpvos_cp_word *)(void *)&first[a][j];
             *f = fpvos_cp_qsub16(0u, *f);
@@ -1596,8 +2215,24 @@ static inline uint32_t fpvos_cp_pick_signs(const struct fpvos_cp_mrc_state *st, 
     return is ^ 1u;
 }
 
+static inline uint32_t fpvos_cp_combine_lead4_sfo(const uint32_t *y0, const uint32_t *y1,
+                                                  const uint32_t *y2, const uint32_t *y3,
+                                                  const uint32_t *w0, const uint32_t *w1,
+                                                  const uint32_t *w2, const uint32_t *w3,
+                                                  uint32_t i, uint32_t rot,
+                                                  uint32_t half, int32_t rot_slope_q32) {
+    uint32_t z = fpvos_cp_combine_lead4(y0, y1, y2, y3, w0, w1, w2, w3, i, rot);
+    if (rot_slope_q32 != 0) {
+        const int32_t tone = (i < half) ? ((int32_t)i - (int32_t)half) : ((int32_t)i - (int32_t)half + 1);
+        z = fpvos_cp_rot_tone_u(z, tone, rot_slope_q32);
+    }
+    return z;
+}
+
 /* Bits `from` to `to` of a hop's message, the antennas combined: to said[1] */
-static inline void fpvos_cp_said_hop(uint32_t m, const fpvos_cp_ci16 *const y1[4], const fpvos_cp_ci16 *const w[4], uint32_t lead1, uint32_t *so1, uint32_t from, uint32_t to) {
+static inline void fpvos_cp_said_hop_rot(uint32_t m, const fpvos_cp_ci16 *const y1[4], const fpvos_cp_ci16 *const w[4],
+                                         uint32_t lead1, uint32_t *so1, uint32_t from, uint32_t to,
+                                         uint32_t half, int32_t rot_slope_q32) {
     const uint32_t *y1_0 = (const uint32_t *)(const void *)y1[0], *y1_1 = (const uint32_t *)(const void *)y1[1];
     const uint32_t *y1_2 = (const uint32_t *)(const void *)y1[2], *y1_3 = (const uint32_t *)(const void *)y1[3];
     const uint32_t *w0 = (const uint32_t *)(const void *)w[0], *w1 = (const uint32_t *)(const void *)w[1];
@@ -1606,9 +2241,13 @@ static inline void fpvos_cp_said_hop(uint32_t m, const fpvos_cp_ci16 *const y1[4
     for (uint32_t b = from; b < to; b++) {
         for (uint32_t c = 0u; c < FPVOS_HOP_COPIES; c++) {
             const uint32_t idx = at[b][c] & 0x7fffu;
-            so1[idx] = fpvos_cp_combine_lead4(y1_0, y1_1, y1_2, y1_3, w0, w1, w2, w3, idx, lead1);
+            so1[idx] = fpvos_cp_combine_lead4_sfo(y1_0, y1_1, y1_2, y1_3, w0, w1, w2, w3, idx, lead1, half, rot_slope_q32);
         }
     }
+}
+
+static inline void fpvos_cp_said_hop(uint32_t m, const fpvos_cp_ci16 *const y1[4], const fpvos_cp_ci16 *const w[4], uint32_t lead1, uint32_t *so1, uint32_t from, uint32_t to) {
+    fpvos_cp_said_hop_rot(m, y1, w, lead1, so1, from, to, (m * FPVOS_BURST_TONES) >> 1, 0);
 }
 
 /* Internal helper: run channel estimation for one sym0 sign table (0 or 1).
@@ -1619,6 +2258,7 @@ static inline void fpvos_cp_est_header_once(struct fpvos_cp_mrc_state *st,
                                             const uint32_t lead[3],
                                             const fpvos_cp_ci16 *const head12[2][FPVOS_CP_MRC_MAX_ANTS],
                                             uint32_t signs, uint32_t said_mask,
+                                            int32_t rot_slope_q32,
                                             fpvos_cp_ci16 *w_out[FPVOS_CP_MRC_MAX_ANTS],
                                             int16_t *power_out,
                                             fpvos_cp_ci16 *said_out[3],
@@ -1637,6 +2277,8 @@ static inline void fpvos_cp_est_header_once(struct fpvos_cp_mrc_state *st,
     const int8_t *s0 = st->sym0[signs];
     const int fast4 = (ants == 4u && n >= 64u && (n & 15u) == 0u);
     const uint32_t stp = (n >= 1024u) ? 16u : 8u;
+    uint16_t anc[128];
+    const uint32_t na = fast4 ? fpvos_cp_build_anchors(n, stp, anc) : 0u;
 
     const int diag = !st->irc_active;
     if (fast4) {
@@ -1656,12 +2298,8 @@ static inline void fpvos_cp_est_header_once(struct fpvos_cp_mrc_state *st,
         uint32_t *fa0 = (uint32_t *)(void *)first[0], *fa1 = (uint32_t *)(void *)first[1];
         uint32_t *fa2 = (uint32_t *)(void *)first[2], *fa3 = (uint32_t *)(void *)first[3];
         if (!st->sure || st->signs != signs) {
-            for (uint32_t i = 0u; i < half; i += stp) {
-                const uint32_t r = s0[i] > 0 ? ref_pos : ref_neg;
-                fa0[i] = fpvos_cp_mulc16_u(y0_0[i], r); fa1[i] = fpvos_cp_mulc16_u(y0_1[i], r);
-                fa2[i] = fpvos_cp_mulc16_u(y0_2[i], r); fa3[i] = fpvos_cp_mulc16_u(y0_3[i], r);
-            }
-            for (uint32_t i = half + 1u; i < n; i += stp) {
+            for (uint32_t ai = 0u; ai < na; ai++) {
+                const uint32_t i = anc[ai];
                 const uint32_t r = s0[i] > 0 ? ref_pos : ref_neg;
                 fa0[i] = fpvos_cp_mulc16_u(y0_0[i], r); fa1[i] = fpvos_cp_mulc16_u(y0_1[i], r);
                 fa2[i] = fpvos_cp_mulc16_u(y0_2[i], r); fa3[i] = fpvos_cp_mulc16_u(y0_3[i], r);
@@ -1670,13 +2308,11 @@ static inline void fpvos_cp_est_header_once(struct fpvos_cp_mrc_state *st,
             s0 = st->sym0[signs];
         }
 
-        /* 2. Burst-loaded (LDMIA) per-anchor local smoother + 4-ant BPSK vote at the 110 exact anchors:
+        /* 2. Burst-loaded (LDMIA) per-anchor local smoother + 4-ant BPSK vote at the 108 uniform anchors:
          *    - sym0: 5-word LDMIA per antenna over active tones (c-2, c, c+2)
          *    - sym1 & sym2: 3-word LDMIA per antenna over contiguous tones (c-1, c, c+1) so both even
          *      and odd tones are averaged with minimal phase-slope rolloff and 1 AXI burst per antenna!
          *    - 32-bit int32 accumulation for v0 + sm12 prevents any 16-bit QADD16 clipping at high power. */
-        uint16_t anc[128];
-        const uint32_t na = fpvos_cp_build_anchors(n, stp, anc);
         const uint32_t ld1 = lead[1], ld2 = lead[2];
         const uint32_t q00 = st->q_q12_conj[0][0], q01 = st->q_q12_conj[0][1], q02 = st->q_q12_conj[0][2], q03 = st->q_q12_conj[0][3];
         const uint32_t q10 = st->q_q12_conj[1][0], q11 = st->q_q12_conj[1][1], q12 = st->q_q12_conj[1][2], q13 = st->q_q12_conj[1][3];
@@ -1688,10 +2324,9 @@ static inline void fpvos_cp_est_header_once(struct fpvos_cp_mrc_state *st,
 
         for (uint32_t ai = 0u; ai < na; ai++) {
             const uint32_t c = anc[ai];
-            const uint32_t lo = (c < half) ? 0u : (half + 1u);
-            const uint32_t hi = (c < half) ? (half - 2u) : (n - 1u);
-            const int is_end = (c == lo || c == hi);
-            const uint32_t b0 = !is_end ? (c - 2u) : (c == lo ? c : (c - 4u));
+            const int is_hi = (c == (n - 1u));
+            const int is_end = (c == 0u || is_hi);
+            const uint32_t b0 = !is_end ? (c - 2u) : (is_hi ? (c - 4u) : c);
             uint32_t raw0[4][5];
             fpvos_cp_load5(y0_0 + b0, raw0[0]);
             fpvos_cp_load5(y0_1 + b0, raw0[1]);
@@ -1700,9 +2335,9 @@ static inline void fpvos_cp_est_header_once(struct fpvos_cp_mrc_state *st,
 
             /* Active sym0 taps: interior {0,2,4} = {c-2,c,c+2}; lo {0,2,4} = {c,c+2,c+4}; hi {4,2,0} = {c,c-2,c-4}. */
             const uint32_t p_off[3] = {
-                (is_end && c == hi) ? 4u : 0u,
+                is_hi ? 4u : 0u,
                 2u,
-                (is_end && c == hi) ? 0u : 4u
+                is_hi ? 0u : 4u
             };
             uint32_t f_loc[3][4];
             for (uint32_t m = 0u; m < 3u; m++) {
@@ -1754,7 +2389,7 @@ static inline void fpvos_cp_est_header_once(struct fpvos_cp_mrc_state *st,
             }
 
             /* Burst-load 3 contiguous tones of sym1 & sym2 (c-1, c, c+1; or c, c+1, c+2 / c-2, c-1, c at ends). */
-            const uint32_t b12 = !is_end ? (c - 1u) : (c == lo ? c : (c - 2u));
+            const uint32_t b12 = !is_end ? (c - 1u) : (is_hi ? (c - 2u) : c);
             uint32_t raw1[4][3], raw2[4][3];
             fpvos_cp_load3(y1_0 + b12, raw1[0]);
             fpvos_cp_load3(y1_1 + b12, raw1[1]);
@@ -1766,9 +2401,9 @@ static inline void fpvos_cp_est_header_once(struct fpvos_cp_mrc_state *st,
             fpvos_cp_load3(y2_3 + b12, raw2[3]);
 
             const uint32_t s_off[3] = {
-                (is_end && c == hi) ? 2u : 0u,
+                is_hi ? 2u : 0u,
                 1u,
-                (is_end && c == hi) ? 0u : 2u
+                is_hi ? 0u : 2u
             };
             int32_t s12_i[3][4], s12_q[3][4];
             for (uint32_t m = 0u; m < 3u; m++) {
@@ -1812,6 +2447,8 @@ static inline void fpvos_cp_est_header_once(struct fpvos_cp_mrc_state *st,
                 ch_a[a][c] = fpvos_cp_pkhbt(vi, vq);
             }
         }
+        /* 2b. Per-antenna 128-pt float CIR denoiser + 4-pt cubic DC fill (skips excluded antennas). */
+        fpvos_cp_cir_denoise_all(st);
     } else {
         for (uint32_t a = 0u; a < ants; a++) {
             const uint32_t *h0in = (const uint32_t *)(const void *)y_raw[0][a];
@@ -1870,13 +2507,16 @@ static inline void fpvos_cp_est_header_once(struct fpvos_cp_mrc_state *st,
         for (uint32_t a = 0u; a < ants; a++) {
             fpvos_cp_smooth11_step4(sum[a], st->h[a], n, 1);
         }
+        fpvos_cp_cir_denoise_all(st);
     }
 
-    /* 3. Synthesize per-subcarrier Q15 MRC/IRC weights W[a][k] + effective power[k]. */
-    res->power_sum = fpvos_cp_synth_weights(st, 1, w_out, power_out, res->share_q8);
+    /* 3. Synthesize per-subcarrier Q15 MRC/IRC weights W[a][k] + effective power[k],
+     *    fusing optional SFO lookahead rotation into the SINGLE 1,728x4 interpolation pass. */
+    res->power_sum = fpvos_cp_synth_weights_rot(st, 1, w_out, power_out, res->share_q8, rot_slope_q32);
 
     /* 4. Combined header symbols `said[0..2]` (exact tones needed by AP sway/half/says/marks)
-     *    + tone-to-tone slope + sym0 coherence (`along`/`all`). */
+     *    + tone-to-tone slope + sym0 coherence (`along`/`all`).
+     *    When rot_slope_q32 != 0, un-rotate sparse results by +tone * rot_slope_q32. */
     int32_t slope_r = 0, slope_i = 0, along = 0, all = 0;
     if (fast4) {
         const uint32_t *w0 = (const uint32_t *)(const void *)w_out[0];
@@ -1895,20 +2535,38 @@ static inline void fpvos_cp_est_header_once(struct fpvos_cp_mrc_state *st,
         uint32_t *so1 = (said_out && said_out[1]) ? (uint32_t *)(void *)said_out[1] : NULL;
         uint32_t *so2 = (said_out && said_out[2]) ? (uint32_t *)(void *)said_out[2] : NULL;
 
-        /* 4a. Symbol 0 coherence (108 main anchors) + exact same-half 1-tone channel slope (106 spans). */
-        for (uint32_t i = 0u; i < n; i += stp) {
-            const uint32_t j = i + (i >= half ? 1u : 0u);
+        /* 4a. Symbol 0 coherence (108 uniform anchors) + exact same-half 1-tone channel slope (106 spans). */
+        float ph_sr = 1.0f, ph_si = 0.0f, ph_cr = 1.0f, ph_ci = 0.0f;
+        if (rot_slope_q32 != 0) {
+            const uint32_t s_step = fpvos_turn16(0u - (uint32_t)((int32_t)stp * rot_slope_q32), 32767);
+            const uint32_t r0 = fpvos_turn16(0u - (uint32_t)(-(int32_t)half * rot_slope_q32), 32767);
+            ph_sr = (float)(int16_t)(s_step & 0xffffu) * (1.0f / 32767.0f);
+            ph_si = (float)(int16_t)(s_step >> 16) * (1.0f / 32767.0f);
+            ph_cr = (float)(int16_t)(r0 & 0xffffu) * (1.0f / 32767.0f);
+            ph_ci = (float)(int16_t)(r0 >> 16) * (1.0f / 32767.0f);
+        }
+        for (uint32_t ai = 0u; ai < na; ai++) {
+            const uint32_t j = anc[ai];
+            uint32_t rot_u = 0u;
+            if (rot_slope_q32 != 0) {
+                if (j == half + stp - 1u) { ph_cr = ph_sr; ph_ci = ph_si; }
+                rot_u = fpvos_cp_pkhbt(fpvos_cp_round_i16(ph_cr * 32767.0f), fpvos_cp_round_i16(ph_ci * 32767.0f));
+                const float nr = ph_cr * ph_sr - ph_ci * ph_si;
+                ph_ci = ph_cr * ph_si + ph_ci * ph_sr;
+                ph_cr = nr;
+            }
             const uint32_t u0 = w0[j], u1 = w1[j], u2 = w2[j], u3 = w3[j];
             const int32_t r0 = (fpvos_cp_smuad(f0[j], u0) >> 15) + (fpvos_cp_smuad(f1[j], u1) >> 15)
                              + (fpvos_cp_smuad(f2[j], u2) >> 15) + (fpvos_cp_smuad(f3[j], u3) >> 15);
             const int32_t q0 = (fpvos_cp_smusdx(u0, f0[j]) >> 15) + (fpvos_cp_smusdx(u1, f1[j]) >> 15)
                              + (fpvos_cp_smusdx(u2, f2[j]) >> 15) + (fpvos_cp_smusdx(u3, f3[j]) >> 15);
-            const int16_t zi = fpvos_cp_sat16(r0), zq = fpvos_cp_sat16(q0);
-            if (so0) so0[j] = fpvos_cp_pkhbt(zi, zq);
+            uint32_t z0u = fpvos_cp_pkhbt(fpvos_cp_sat16(r0), fpvos_cp_sat16(q0));
+            if (rot_slope_q32 != 0) z0u = fpvos_cp_mulc16_u(z0u, rot_u);
+            const int16_t zi = (int16_t)(z0u & 0xffffu), zq = (int16_t)(z0u >> 16);
+            if (so0) so0[j] = z0u;
             along += zi;
             all += (zi < 0 ? -zi : zi) + (zq < 0 ? -zq : zq);
-            const uint32_t limit = (i < half) ? half : n;
-            if (j + stp < limit) {
+            if (ai + 1u < na && anc[ai + 1u] == j + stp) {
                 /* Exact same-half H[j+1] via 3- or 4-cycle SHADD16 linear step from span [j, j+stp]. */
                 const uint32_t a0 = ch0[j], a1 = ch1[j], a2 = ch2[j], a3 = ch3[j];
                 uint32_t n0 = fpvos_cp_shadd16(a0, fpvos_cp_shadd16(a0, fpvos_cp_shadd16(a0, ch0[j + stp])));
@@ -1919,10 +2577,17 @@ static inline void fpvos_cp_est_header_once(struct fpvos_cp_mrc_state *st,
                     n0 = fpvos_cp_shadd16(a0, n0); n1 = fpvos_cp_shadd16(a1, n1);
                     n2 = fpvos_cp_shadd16(a2, n2); n3 = fpvos_cp_shadd16(a3, n3);
                 }
-                slope_r += (fpvos_cp_smuad(n0, u0) >> 15) + (fpvos_cp_smuad(n1, u1) >> 15)
-                         + (fpvos_cp_smuad(n2, u2) >> 15) + (fpvos_cp_smuad(n3, u3) >> 15);
-                slope_i += (fpvos_cp_smusdx(u0, n0) >> 15) + (fpvos_cp_smusdx(u1, n1) >> 15)
-                         + (fpvos_cp_smusdx(u2, n2) >> 15) + (fpvos_cp_smusdx(u3, n3) >> 15);
+                int32_t sr_k = (fpvos_cp_smuad(n0, u0) >> 15) + (fpvos_cp_smuad(n1, u1) >> 15)
+                             + (fpvos_cp_smuad(n2, u2) >> 15) + (fpvos_cp_smuad(n3, u3) >> 15);
+                int32_t si_k = (fpvos_cp_smusdx(u0, n0) >> 15) + (fpvos_cp_smusdx(u1, n1) >> 15)
+                             + (fpvos_cp_smusdx(u2, n2) >> 15) + (fpvos_cp_smusdx(u3, n3) >> 15);
+                if (rot_slope_q32 != 0) {
+                    const uint32_t sl_u = fpvos_cp_mulc16_u(fpvos_cp_pkhbt(fpvos_cp_sat16(sr_k), fpvos_cp_sat16(si_k)), rot_u);
+                    sr_k = (int16_t)(sl_u & 0xffffu);
+                    si_k = (int16_t)(sl_u >> 16);
+                }
+                slope_r += sr_k;
+                slope_i += si_k;
             }
         }
         along *= (int32_t)(stp >> 1);
@@ -1945,48 +2610,53 @@ static inline void fpvos_cp_est_header_once(struct fpvos_cp_mrc_state *st,
             const uint32_t *y2_2 = (const uint32_t *)(const void *)y_raw[2][2];
             const uint32_t *y2_3 = (const uint32_t *)(const void *)y_raw[2][3];
             const uint32_t ld1 = lead[1], ld2 = lead[2];
+            const int32_t rot4b = (rot_slope_q32 > 75000 || rot_slope_q32 < -75000) ? rot_slope_q32 : 0;
             for (uint32_t k = 0u; k < st->n_marks; k++) {
                 const uint32_t at = st->marks[k].at;
-                if (at < n) so1[at] = fpvos_cp_combine_lead4(y1_0, y1_1, y1_2, y1_3, w0, w1, w2, w3, at, ld1);
-                else        so2[at - n] = fpvos_cp_combine_lead4(y2_0, y2_1, y2_2, y2_3, w0, w1, w2, w3, at - n, ld2);
+                if (at < n) so1[at] = fpvos_cp_combine_lead4_sfo(y1_0, y1_1, y1_2, y1_3, w0, w1, w2, w3, at, ld1, half, rot4b);
+                else        so2[at - n] = fpvos_cp_combine_lead4_sfo(y2_0, y2_1, y2_2, y2_3, w0, w1, w2, w3, at - n, ld2, half, rot4b);
             }
             if (said_mask & FPVOS_CP_SAID_SWAY) {
                 for (uint32_t j = 0u; j < 96u; j++) {
                     uint32_t idx = (j * (n / 96u)) & ~1u;
                     if (idx >= half) idx++;
                     if (idx < n) {
-                        if (so0) so0[idx] = fpvos_cp_combine_lead4(y0_0, y0_1, y0_2, y0_3, w0, w1, w2, w3, idx,
-                                                                   s0[idx] > 0 ? ref_pos : ref_neg);
-                        so1[idx] = fpvos_cp_combine_lead4(y1_0, y1_1, y1_2, y1_3, w0, w1, w2, w3, idx, ld1);
-                        so2[idx] = fpvos_cp_combine_lead4(y2_0, y2_1, y2_2, y2_3, w0, w1, w2, w3, idx, ld2);
+                        if (so0) so0[idx] = fpvos_cp_combine_lead4_sfo(y0_0, y0_1, y0_2, y0_3, w0, w1, w2, w3, idx,
+                                                                       s0[idx] > 0 ? ref_pos : ref_neg, half, rot4b);
+                        so1[idx] = fpvos_cp_combine_lead4_sfo(y1_0, y1_1, y1_2, y1_3, w0, w1, w2, w3, idx, ld1, half, rot4b);
+                        so2[idx] = fpvos_cp_combine_lead4_sfo(y2_0, y2_1, y2_2, y2_3, w0, w1, w2, w3, idx, ld2, half, rot4b);
                     }
                 }
             }
             if (said_mask & FPVOS_CP_SAID_HALF) {
                 const uint32_t half_base = 225u * st->m;
                 for (uint32_t idx = half_base; idx < half_base + 128u && idx < n; idx++) {
-                    so1[idx] = fpvos_cp_combine_lead4(y1_0, y1_1, y1_2, y1_3, w0, w1, w2, w3, idx, ld1);
+                    so1[idx] = fpvos_cp_combine_lead4_sfo(y1_0, y1_1, y1_2, y1_3, w0, w1, w2, w3, idx, ld1, half, rot4b);
                 }
             }
             if ((said_mask & FPVOS_CP_SAID_SAYS) && st->m == 4u) {
                 for (uint32_t j = 0u; j < 32u; j++) {
                     const uint32_t idx = k_fpvos_cp_says20_idx[j];
-                    so1[idx] = fpvos_cp_combine_lead4(y1_0, y1_1, y1_2, y1_3, w0, w1, w2, w3, idx, ld1);
+                    so1[idx] = fpvos_cp_combine_lead4_sfo(y1_0, y1_1, y1_2, y1_3, w0, w1, w2, w3, idx, ld1, half, rot4b);
                 }
             }
             if (said_mask & FPVOS_CP_SAID_HOP) {
                 const fpvos_cp_ci16 *const w[4] = { w_out[0], w_out[1], w_out[2], w_out[3] };
-                fpvos_cp_said_hop(st->m, y_raw[1], w, ld1, so1, 8u, 12u);
+                fpvos_cp_said_hop_rot(st->m, y_raw[1], w, ld1, so1, 8u, 12u, half, rot4b);
                 if (!(said_mask & FPVOS_CP_SAID_HOP_LATER) && fpvos_hop_command(5u * st->m, so1) == FPVOS_HOP_COMMAND)
-                    fpvos_cp_said_hop(st->m, y_raw[1], w, ld1, so1, 0u, FPVOS_HOP_BITS);
+                    fpvos_cp_said_hop_rot(st->m, y_raw[1], w, ld1, so1, 0u, FPVOS_HOP_BITS, half, rot4b);
             }
         }
     } else {
         for (uint32_t i = 0u; i < n; i++) {
+            const int32_t tone = (i < half) ? ((int32_t)i - (int32_t)half) : ((int32_t)i - (int32_t)half + 1);
             int32_t s0r = 0, s0i = 0, s1r = 0, s1i = 0, s2r = 0, s2i = 0;
             int32_t slr = 0, sli = 0;
             for (uint32_t a = 0u; a < ants; a++) {
-                const fpvos_cp_ci16 w = w_out[a][i];
+                fpvos_cp_ci16 w = w_out[a][i];
+                if (rot_slope_q32 != 0) {
+                    w = fpvos_cp_half_word(fpvos_cp_rot_tone_u(fpvos_cp_ci_u(w), tone, 0 - rot_slope_q32));
+                }
                 const fpvos_cp_ci16 p0 = fpvos_cp_mulc16(first[a][i], w);
                 const fpvos_cp_ci16 p1 = fpvos_cp_mulc16(head12[0][a][i], w);
                 const fpvos_cp_ci16 p2 = fpvos_cp_mulc16(head12[1][a][i], w);
@@ -2063,17 +2733,18 @@ static inline void fpvos_cp_mrc_header_ex(struct fpvos_cp_mrc_state *st,
         sp[s] = (said_out && said_out[s]) ? said_out[s] : st->scratch_said[s];
     }
 
+    const int32_t rot_slope_q32 = (st->sfo_q32 != 0 && st->sfo_lead > 0) ? (st->sfo_lead * st->sfo_q32) : 0;
     uint32_t sg = signs_hint & 1u;
-    fpvos_cp_est_header_once(st, y_head, lead, head12, sg, said_mask, w_out, power_out, sp, res);
+    fpvos_cp_est_header_once(st, y_head, lead, head12, sg, said_mask, rot_slope_q32, w_out, power_out, sp, res);
     sg = (uint32_t)res->signs;
     if (!fast4 && !FPVOS_SYM0_SURE(res->along, res->all)) { /* (four antennas have picked them: fpvos_cp_pick_signs()) */
         int32_t along0 = res->along, all0 = res->all;
         sg ^= 1u;
-        fpvos_cp_est_header_once(st, y_head, lead, head12, sg, said_mask, w_out, power_out, sp, res);
+        fpvos_cp_est_header_once(st, y_head, lead, head12, sg, said_mask, rot_slope_q32, w_out, power_out, sp, res);
         if (FPVOS_SYM0_FITS(along0, all0) &&
             (int64_t)(res->along >> 11) * (all0 >> 11) < (int64_t)(along0 >> 11) * (res->all >> 11)) {
             sg ^= 1u;
-            fpvos_cp_est_header_once(st, y_head, lead, head12, sg, said_mask, w_out, power_out, sp, res);
+            fpvos_cp_est_header_once(st, y_head, lead, head12, sg, said_mask, rot_slope_q32, w_out, power_out, sp, res);
         }
     }
     st->signs = sg;
@@ -2099,7 +2770,8 @@ static inline void fpvos_cp_mrc_header_ex(struct fpvos_cp_mrc_state *st,
     }
 
     /* Soft-value scaling factors (exact match to ar8030_burst.c header()). */
-    const int32_t pwr = res->power_sum / (int32_t)st->m;
+    /* (the DSP brings the row and the power to half their size, ar8030_burst_symbol_eq(); m = 1 is for the tests only) */
+    const int32_t pwr = res->power_sum / (int32_t)st->m / (st->m > 1u ? 2 : 1);
     const int32_t mean = pwr >> 4;
     const int32_t due = ((pwr >> 9) * 21183) >> 15;
     int32_t less = (mean > 5829) ? (191010960 / mean) : 32767;
@@ -2113,6 +2785,11 @@ static inline void fpvos_cp_mrc_header_ex(struct fpvos_cp_mrc_state *st,
     res->shift = up;
     res->due = due;
     st->due = due;
+
+    /* H stays anchored at header centroid (symbol 1); published W_BUF already has sfo_lead
+     * fused inside fpvos_cp_synth_weights_rot() with zero duplicate 1,728x4 interpolation. */
+    st->sfo_sym = 1;
+    st->w_sym = (rot_slope_q32 != 0) ? (1 + st->sfo_lead) : 1;
 }
 
 static inline void fpvos_cp_mrc_header(struct fpvos_cp_mrc_state *st,
@@ -2130,197 +2807,247 @@ static inline void fpvos_cp_mrc_header(struct fpvos_cp_mrc_state *st,
                            w_out, power_out, said_out, res);
 }
 
-/* ---- Per-antenna scattered-pilot channel tracking within a burst (runs on CP) ---- */
+/* ---- Async sym0 full-band sparse spur scanner + per-8-tone-group outlier SINR weighting ---- */
 
-static inline int32_t fpvos_cp_doubled(int32_t *re, int32_t *im) {
-    int32_t seen = (*re ^ (*re >> 31)) | (*im ^ (*im >> 31));
-    int32_t n = 0;
-    for (; n < 6 && seen < 8192; n++) { seen *= 2; *re *= 2; *im *= 2; }
-    return n;
-}
-
-static const int16_t k_fpvos_cp_even[4] = { 8192, 6992, 4096, 1200 }; /* raised cosine over 7 pilots, sum 1 */
-/* One of the residuals smoothed, three neighbours on both sides, mirrored at the band's ends */
-static inline fpvos_cp_ci16 fpvos_cp_even_end(const fpvos_cp_ci16 *off, uint32_t np, uint32_t j) {
-    int32_t er = ((int32_t)off[j].i * k_fpvos_cp_even[0]) >> 15, eq = ((int32_t)off[j].q * k_fpvos_cp_even[0]) >> 15;
-    for (uint32_t k = 1u; k < 4u; k++) {
-        const uint32_t lo = (j >= k) ? (j - k) : (k - j), hi = (j + k < np) ? (j + k) : (2u * np - 2u - j - k);
-        er += (((int32_t)off[lo].i + (int32_t)off[hi].i) * k_fpvos_cp_even[k]) >> 15;
-        eq += (((int32_t)off[lo].q + (int32_t)off[hi].q) * k_fpvos_cp_even[k]) >> 15;
-    }
-    const fpvos_cp_ci16 v = { fpvos_cp_sat16(er), fpvos_cp_sat16(eq) };
-    return v;
-}
-/* All of them; returns the sum of their sizes. Between the ends no place has to be worked out: 63 instructions a pilot and antenna, it was 98 (clang 19, -O2). The
- * sooner the CP is through, the sooner the weights are used: they are for a channel that has moved on since */
-__attribute__((noinline, unused)) /* (within the rest its registers would not do) */
-static int32_t fpvos_cp_even(const fpvos_cp_ci16 *off, fpvos_cp_ci16 *even, uint32_t np) {
-    if (np < 6u) return 0;
-    const int32_t k0 = k_fpvos_cp_even[0], k1 = k_fpvos_cp_even[1], k2 = k_fpvos_cp_even[2], k3 = k_fpvos_cp_even[3];
-    int32_t left = 0;
-    for (uint32_t j = 0u; j < 3u; j++) even[j] = fpvos_cp_even_end(off, np, j), even[np - 1u - j] = fpvos_cp_even_end(off, np, np - 1u - j);
-    fpvos_cp_ci16 *e = even + 3;
-    for (const fpvos_cp_ci16 *o = off + 3, *const end = off + np - 3u; o < end; o++, e++) {
-        const int32_t er = ((o[0].i * k0) >> 15) + (((o[-1].i + o[1].i) * k1) >> 15) + (((o[-2].i + o[2].i) * k2) >> 15) + (((o[-3].i + o[3].i) * k3) >> 15);
-        const int32_t eq = ((o[0].q * k0) >> 15) + (((o[-1].q + o[1].q) * k1) >> 15) + (((o[-2].q + o[2].q) * k2) >> 15) + (((o[-3].q + o[3].q) * k3) >> 15);
-        e->i = fpvos_cp_sat16(er);
-        e->q = fpvos_cp_sat16(eq);
-    }
-    for (uint32_t j = 0u; j < np; j++) left += (even[j].i < 0 ? -even[j].i : even[j].i) + (even[j].q < 0 ? -even[j].q : even[j].q);
-    return left;
-}
-
-/*
- * Update per-antenna channel estimates H[a][0..tones-1] from data symbol `d` (0..23)'s
- * scattered pilot bins `y_pilots[a][0..n_pilots-1]` (4x96 at 20/40 MHz, 4x48 at 10 MHz),
- * reading active combining weights `w_in` (may alias `w_out`) and writing refreshed Q15
- * W_BUF (`w_out`, `power_out`) using the burst's fixed `Q` and `beta`.
- *
- * Uses one joint common-phase reference across all active antennas (so relative inter-antenna
- * phases track true differential Doppler/multipath without per-antenna phase drift!) and
- * per-antenna 7-pilot raised-cosine residual smoothing with noise-adaptive step gain.
- * Returns 1 if weights were updated, 0 if symbol SNR was too weak to update safely.
- */
-static inline int fpvos_cp_mrc_follow(struct fpvos_cp_mrc_state *st, uint32_t d,
-                                      const fpvos_cp_ci16 *const y_pilots[FPVOS_CP_MRC_MAX_ANTS],
-                                      const fpvos_cp_ci16 *const w_in[FPVOS_CP_MRC_MAX_ANTS],
-                                      fpvos_cp_ci16 *w_out[FPVOS_CP_MRC_MAX_ANTS],
-                                      int16_t *power_out) {
-    if (d >= 24u || st->due <= 0) return 0;
-    const uint32_t np = st->n_pilots, n = st->tones, ants = st->ants;
-
-    /* 1. Burst-load scattered pilots from uncached SHARERAM into DTCM, then compute joint pilot sum. */
-    fpvos_cp_ci16 yp_loc[FPVOS_CP_MRC_MAX_ANTS][FPVOS_CP_MRC_MAX_PILOTS];
-    for (uint32_t a = 0u; a < ants; a++) {
-        const uint32_t *src = (const uint32_t *)(const void *)y_pilots[a];
-        uint32_t *dst = (uint32_t *)(void *)yp_loc[a];
-        uint32_t j = 0u;
-        for (; j + 3u < np; j += 4u) fpvos_cp_load4(src + j, dst + j);
-        for (; j < np; j++) dst[j] = src[j];
-    }
-    int32_t cre = 0, cim = 0;
-    for (uint32_t j = 0u; j < np; j++) {
-        uint32_t pt = st->pilots[d][j];
-        int32_t sg = st->pilot_signs[d][j];
-        for (uint32_t a = 0u; a < ants; a++) {
-            fpvos_cp_ci16 v = fpvos_cp_mulc16(yp_loc[a][j], w_in[a][pt]);
-            cre += v.i * sg;
-            cim += v.q * sg;
-        }
-    }
-    cre >>= (4u + st->m / 2u);
-    cim >>= (4u + st->m / 2u);
-    int32_t dbl = fpvos_cp_doubled(&cre, &cim);
-    int32_t half = (st->due << dbl) >> 1;
-    int32_t size = (int32_t)(((uint32_t)(cre * cre) + (uint32_t)(cim * cim)) >> 13);
-    if (half > 32767 || size < 4096 || size < ((half * half) >> 13)) return 0;
-
-    /* Common derotation + scale factor g (shared across all 4 antennas -> preserves inter-antenna phase!). */
-    const int32_t r = (half * 22528) / size;
-    fpvos_cp_ci16 g;
-    g.i = (int16_t)((cre * r) >> 13);
-    g.q = (int16_t)((cim * r) >> 13);
-
-    /* 2. Per-antenna residual estimation, 7-pilot raised-cosine smoothing, and piecewise-linear update. */
-    const uint32_t n_nodes = n / 16u + 1u;
-    const int32_t first = (int32_t)st->pilots[d][0];
-    fpvos_cp_ci16 off[FPVOS_CP_MRC_MAX_PILOTS];
-    fpvos_cp_ci16 even[FPVOS_CP_MRC_MAX_PILOTS];
-    fpvos_cp_ci16 node[FPVOS_CP_MRC_MAX_TONES / 16u + 2u];
-
-    const int fast4 = (ants == 4u && n >= 64u && (n & 15u) == 0u);
-    const uint32_t stp = (n >= 1024u) ? 16u : 8u;
-    const uint32_t half_n = n >> 1;
-    uint16_t anc[128];
-    const uint32_t na = fast4 ? fpvos_cp_build_anchors(n, stp, anc) : 0u;
-    int any_updated = 0;
-    for (uint32_t a = 0u; a < ants; a++) {
-        if (st->excl_mask & (1u << a)) continue;
-        int32_t raw = 0;
-        for (uint32_t j = 0u; j < np; j++) {
-            uint32_t pt = st->pilots[d][j];
-            int32_t sg = st->pilot_signs[d][j];
-            fpvos_cp_ci16 z = fpvos_cp_mulc16(yp_loc[a][j], g);
-            fpvos_cp_ci16 was;
-            if (fast4) {
-                uint32_t k0, k1;
-                if (pt < half_n) {
-                    k0 = pt & ~(stp - 1u);
-                    k1 = (k0 + stp < half_n) ? (k0 + stp) : (half_n - 2u);
-                } else {
-                    const uint32_t off_u = (pt > half_n) ? (pt - (half_n + 1u)) : 0u;
-                    k0 = (half_n + 1u) + (off_u & ~(stp - 1u));
-                    k1 = (k0 + stp < n) ? (k0 + stp) : (n - 1u);
-                }
-                const int32_t span = (int32_t)(k1 - k0);
-                const int32_t f = (int32_t)pt - (int32_t)k0;
-                const fpvos_cp_ci16 h0 = st->h[a][k0], h1 = st->h[a][k1];
-                if (span == (int32_t)stp) {
-                    const uint32_t stp_sh = (stp == 16u) ? 4u : 3u;
-                    was.i = (int16_t)(h0.i + (((int32_t)(h1.i - h0.i) * f) >> stp_sh));
-                    was.q = (int16_t)(h0.q + (((int32_t)(h1.q - h0.q) * f) >> stp_sh));
-                } else if (span > 0) {
-                    const int32_t inv = (span == 14) ? 2341 : 5461; /* 32768 / 14 or 32768 / 6 */
-                    was.i = (int16_t)(h0.i + ((((int32_t)(h1.i - h0.i) * f) * inv) >> 15));
-                    was.q = (int16_t)(h0.q + ((((int32_t)(h1.q - h0.q) * f) * inv) >> 15));
-                } else {
-                    was = h0;
-                }
-            } else {
-                was = st->h[a][pt];
+static inline uint32_t fpvos_cp_median_u32(uint32_t *a, uint32_t n) {
+    /* In-place Hoare quickselect (deterministic, O(n) avg, zero recursion/heap). */
+    if (n == 0u) return 0u;
+    uint32_t lo = 0u, hi = n - 1u, mid = n >> 1;
+    while (lo < hi) {
+        const uint32_t pivot = a[(lo + hi) >> 1];
+        uint32_t i = lo, j = hi;
+        while (i <= j) {
+            while (a[i] < pivot) i++;
+            while (a[j] > pivot) j--;
+            if (i <= j) {
+                const uint32_t t = a[i];
+                a[i] = a[j];
+                a[j] = t;
+                i++;
+                if (j == 0u) break;
+                j--;
             }
-            off[j].i = fpvos_cp_sat16(2 * sg * z.i - (was.i >> 2));
-            off[j].q = fpvos_cp_sat16(2 * sg * z.q - (was.q >> 2));
-            raw += (off[j].i < 0 ? -off[j].i : off[j].i) + (off[j].q < 0 ? -off[j].q : off[j].q);
         }
-        if (raw <= 0) continue;
-        const int32_t left = fpvos_cp_even(off, even, np);
-        /* Adaptive step size (matches ar8030_burst.c FOLLOW_LITTLE=31, FOLLOW_SOME=36). */
-        int32_t up = (64 * left < 31 * raw) ? -2 : (64 * left < 36 * raw) ? 0 : 1;
-        if (fast4) {
-            /* Update the 110 exact anchors directly (division-free monotonic scan). */
-            int32_t j = 0, j18 = 0;
-            for (uint32_t ai = 0u; ai < na; ai++) {
-                const uint32_t c = anc[ai];
-                const int32_t at = (int32_t)(c + (c >= half_n ? 1u : 0u)) - first;
-                while (j + 1 < (int32_t)np && at >= j18 + 18) { j++; j18 += 18; }
-                const int32_t k = (j + 1 < (int32_t)np) ? (j + 1) : j;
-                const int32_t frac = (at < 0) ? 0 : (((at - j18) * 1820) & 32767);
-                const int32_t ci = fpvos_cp_sat16((int32_t)even[j].i + ((((int32_t)even[k].i - even[j].i) * frac) >> 15));
-                const int32_t cq = fpvos_cp_sat16((int32_t)even[j].q + ((((int32_t)even[k].q - even[j].q) * frac) >> 15));
-                const int32_t di = (up < 0) ? (ci >> 2) : (ci << up);
-                const int32_t dq = (up < 0) ? (cq >> 2) : (cq << up);
-                st->h[a][c].i = fpvos_cp_sat16((int32_t)st->h[a][c].i + di);
-                st->h[a][c].q = fpvos_cp_sat16((int32_t)st->h[a][c].q + dq);
+        if (j < mid) lo = i;
+        if (mid < i) {
+            if (j == 0u && mid == 0u) break;
+            hi = j;
+        }
+    }
+    return a[mid];
+}
+
+static inline int fpvos_cp_spur_near(const uint16_t a[2], const uint16_t b[2]) {
+    if (a[0] == 0u && a[1] == 0u) return b[0] == 0u && b[1] == 0u;
+    if (b[0] == 0u && b[1] == 0u) return 0;
+    for (int i = 0; i < 2; i++) {
+        if (a[i] == 0u) continue;
+        int ok = 0;
+        for (int j = 0; j < 2; j++) {
+            if (b[j] == 0u) continue;
+            int32_t df = (int32_t)a[i] - (int32_t)b[j];
+            if (df >= -1 && df <= 1) { ok = 1; break; }
+        }
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
+static inline void fpvos_cp_scan_spur(struct fpvos_cp_mrc_state *st,
+                                      const fpvos_cp_ci16 *const y0[FPVOS_CP_MRC_MAX_ANTS],
+                                      const fpvos_cp_ci16 *const y1[FPVOS_CP_MRC_MAX_ANTS],
+                                      uint32_t lead0, uint32_t lead1,
+                                      const fpvos_cp_ci16 *const w[FPVOS_CP_MRC_MAX_ANTS]) {
+    if (st->tones != FPVOS_CP_MRC_MAX_TONES || !st->sure) return;
+    const uint32_t n = st->tones, half = n >> 1, n_grp = n >> 3;
+    const uint32_t *y0_0 = (const uint32_t *)(const void *)y0[0];
+    const uint32_t *y0_1 = (const uint32_t *)(const void *)y0[1];
+    const uint32_t *y0_2 = (const uint32_t *)(const void *)y0[2];
+    const uint32_t *y0_3 = (const uint32_t *)(const void *)y0[3];
+    const uint32_t *w0 = (const uint32_t *)(const void *)w[0];
+    const uint32_t *w1 = (const uint32_t *)(const void *)w[1];
+    const uint32_t *w2 = (const uint32_t *)(const void *)w[2];
+    const uint32_t *w3 = (const uint32_t *)(const void *)w[3];
+    fpvos_cp_ci16 *z0 = st->scratch_said[0];
+    uint32_t *z0u = (uint32_t *)(void *)z0;
+
+    uint64_t p_even = 0u, p_odd = 0u;
+    for (uint32_t k = 0u; k < n; k++) {
+        const uint32_t v = fpvos_cp_combine_lead4(y0_0, y0_1, y0_2, y0_3, w0, w1, w2, w3, k, lead0);
+        z0u[k] = v;
+        const int32_t re = (int16_t)(v & 0xffffu), im = (int16_t)(v >> 16);
+        const uint64_t e = (uint64_t)(int64_t)(re * re + im * im);
+        const int is_even = (k < half) ? ((k & 1u) == 0u) : ((k & 1u) == 1u);
+        if (is_even) p_even += e;
+        else p_odd += e;
+    }
+
+    uint32_t eo_q8 = 0xffffu;
+    if (p_odd > 0u) {
+        uint64_t pe = p_even, po = p_odd;
+        while (pe > 0x00ffffffu || po > 0xffffffffu) { pe >>= 1; po >>= 1; }
+        if (po == 0u) {
+            eo_q8 = 0xffffu;
+        } else {
+            const uint32_t r = ((uint32_t)pe << 8) / (uint32_t)po;
+            eo_q8 = (r > 0xffffu) ? 0xffffu : r;
+        }
+    }
+    st->sym0_eo_q8 = eo_q8;
+
+    /* Part A: Per-8-tone-group odd-tone outlier SINR weighting.
+     * Broadband TX AM+PM spurs lift all groups uniformly (v[g] <= 8 * med), so no false downweight. */
+    uint32_t g_var[FPVOS_CP_MRC_MAX_TONES / 8u];
+    uint32_t g_tmp[FPVOS_CP_MRC_MAX_TONES / 8u];
+    for (uint32_t g = 0u; g < n_grp; g++) {
+        const uint32_t k0 = (g << 3) + (g < (half >> 3) ? 1u : 0u);
+        uint32_t s = 0u;
+        for (uint32_t j = 0u; j < 8u; j += 2u) {
+            const int32_t re = z0[k0 + j].i, im = z0[k0 + j].q;
+            s += ((uint32_t)(re * re + im * im)) >> 8;
+        }
+        g_var[g] = s;
+        g_tmp[g] = s;
+    }
+    const uint32_t med_v = fpvos_cp_median_u32(g_tmp, n_grp);
+    uint16_t bad = 0u;
+    for (uint32_t g = 0u; g < n_grp; g++) {
+        uint16_t rg = 256u;
+        if (med_v > 0u && g_var[g] > 8u * med_v) {
+            uint32_t q = (256u * med_v) / g_var[g];
+            if (q < 32u) q = 32u;
+            if (q > 256u) q = 256u;
+            rg = (uint16_t)q;
+            bad++;
+        }
+        st->grp_w_q8[g] = rg;
+    }
+    st->bad_grps = bad;
+
+    /* Part B: Full-band sparse odd-lag spur scan on sym0 (d = 13, 15, ..., 431). */
+    uint16_t cand[2] = { 0u, 0u };
+    if (eo_q8 < 32768u && p_even > 0u && p_odd > 0u) {
+        const int8_t *s0 = st->sym0[st->signs & 1u];
+        uint16_t od_sub[216];
+        uint32_t n_sub = 0u;
+        for (uint32_t k = 1u; k < half; k += 8u) od_sub[n_sub++] = (uint16_t)k;
+        for (uint32_t k = half; k < n; k += 8u) od_sub[n_sub++] = (uint16_t)k;
+
+        uint64_t best_sc = 0u;
+        uint16_t d_pk = 0u;
+        uint32_t scores[210];
+        uint32_t n_lag = 0u;
+        for (uint32_t d = FPVOS_BEND_SPUR_MIN; d <= FPVOS_BEND_SPUR_MAX; d += 2u) {
+            int32_t pr = 0, pi = 0, mr = 0, mi = 0;
+            int32_t cp_cnt = 0, cm_cnt = 0;
+            for (uint32_t i = 0u; i < n_sub; i++) {
+                const uint32_t k = od_sub[i];
+                const int lo_side = (k < half);
+                const int32_t zr = z0[k].i, zi = z0[k].q;
+                if (k + d < n && (lo_side == ((k + d) < half))) {
+                    const int32_t sg = s0[k + d];
+                    pr += zr * sg;
+                    pi += zi * sg;
+                    cp_cnt++;
+                }
+                if (k >= d && (lo_side == ((k - d) < half))) {
+                    const int32_t sg = s0[k - d];
+                    mr += zr * sg;
+                    mi += zi * sg;
+                    cm_cnt++;
+                }
+            }
+            const int32_t p_re = cp_cnt ? (pr / cp_cnt) : 0;
+            const int32_t p_im = cp_cnt ? (pi / cp_cnt) : 0;
+            const int32_t m_re = cm_cnt ? (mr / cm_cnt) : 0;
+            const int32_t m_im = cm_cnt ? (mi / cm_cnt) : 0;
+            const uint64_t sc = (uint64_t)(int64_t)p_re * (uint64_t)(int64_t)p_re
+                              + (uint64_t)(int64_t)p_im * (uint64_t)(int64_t)p_im
+                              + (uint64_t)(int64_t)m_re * (uint64_t)(int64_t)m_re
+                              + (uint64_t)(int64_t)m_im * (uint64_t)(int64_t)m_im;
+            scores[n_lag++] = (sc > 0xffffffffu) ? 0xffffffffu : (uint32_t)sc;
+            if (sc > best_sc) {
+                best_sc = sc;
+                d_pk = (uint16_t)d;
+            }
+        }
+        const uint32_t med_sc = fpvos_cp_median_u32(scores, n_lag);
+        if (d_pk >= FPVOS_BEND_SPUR_MIN && best_sc > 6u * (uint64_t)(med_sc ? med_sc : 1u)) {
+            /* Tie-break adjacent even lag in {d_pk - 1, d_pk + 1} via sym1 BPSK residual. */
+            const uint32_t *y1_0 = (const uint32_t *)(const void *)y1[0];
+            const uint32_t *y1_1 = (const uint32_t *)(const void *)y1[1];
+            const uint32_t *y1_2 = (const uint32_t *)(const void *)y1[2];
+            const uint32_t *y1_3 = (const uint32_t *)(const void *)y1[3];
+            fpvos_cp_ci16 *z1 = st->scratch_said[1];
+            uint32_t *z1u = (uint32_t *)(void *)z1;
+            int32_t sum_abs = 0;
+            for (uint32_t k = 0u; k < n; k++) {
+                z1u[k] = fpvos_cp_combine_lead4(y1_0, y1_1, y1_2, y1_3, w0, w1, w2, w3, k, lead1);
+                const int32_t re = z1[k].i;
+                sum_abs += re < 0 ? -re : re;
+            }
+            const int32_t mean_re = sum_abs / (int32_t)n;
+            uint64_t best_adj = 0u;
+            uint16_t d_adj = 0u;
+            for (int side = -1; side <= 1; side += 2) {
+                const int32_t dn = (int32_t)d_pk + side;
+                if (dn < (int32_t)FPVOS_BEND_SPUR_MIN || dn > (int32_t)FPVOS_BEND_SPUR_MAX) continue;
+                const uint32_t d = (uint32_t)dn;
+                int32_t pr = 0, pi = 0, mr = 0, mi = 0;
+                int32_t cp_cnt = 0, cm_cnt = 0;
+                for (uint32_t k = 0u; k < half - d; k += 2u) {
+                    const int32_t s_a = (z1[k].i >= 0) ? 1 : -1;
+                    const int32_t s_b = (z1[k + d].i >= 0) ? 1 : -1;
+                    const int32_t ra_r = z1[k].i - s_a * mean_re, ra_i = z1[k].q;
+                    const int32_t rb_r = z1[k + d].i - s_b * mean_re, rb_i = z1[k + d].q;
+                    pr += ra_r * s_b; pi += ra_i * s_b; cp_cnt++;
+                    mr += rb_r * s_a; mi += rb_i * s_a; cm_cnt++;
+                }
+                for (uint32_t k = half; k < n - d; k += 2u) {
+                    const int32_t s_a = (z1[k].i >= 0) ? 1 : -1;
+                    const int32_t s_b = (z1[k + d].i >= 0) ? 1 : -1;
+                    const int32_t ra_r = z1[k].i - s_a * mean_re, ra_i = z1[k].q;
+                    const int32_t rb_r = z1[k + d].i - s_b * mean_re, rb_i = z1[k + d].q;
+                    pr += ra_r * s_b; pi += ra_i * s_b; cp_cnt++;
+                    mr += rb_r * s_a; mi += rb_i * s_a; cm_cnt++;
+                }
+                const int32_t p_re = cp_cnt ? (pr / cp_cnt) : 0;
+                const int32_t p_im = cp_cnt ? (pi / cp_cnt) : 0;
+                const int32_t m_re = cm_cnt ? (mr / cm_cnt) : 0;
+                const int32_t m_im = cm_cnt ? (mi / cm_cnt) : 0;
+                const uint64_t sc = (uint64_t)(int64_t)p_re * (uint64_t)(int64_t)p_re
+                                  + (uint64_t)(int64_t)p_im * (uint64_t)(int64_t)p_im
+                                  + (uint64_t)(int64_t)m_re * (uint64_t)(int64_t)m_re
+                                  + (uint64_t)(int64_t)m_im * (uint64_t)(int64_t)m_im;
+                if (sc > best_adj) {
+                    best_adj = sc;
+                    d_adj = (uint16_t)d;
+                }
+            }
+            if (d_adj == 0u || d_pk < d_adj) { cand[0] = d_pk; cand[1] = d_adj; }
+            else { cand[0] = d_adj; cand[1] = d_pk; }
+        }
+    }
+
+    /* 2-scan hysteresis. */
+    if (cand[0] == 0u && cand[1] == 0u) {
+        st->spur_hits = 0u;
+        st->spur_cand[0] = st->spur_cand[1] = 0u;
+        if (st->spur_miss < 2u) st->spur_miss++;
+        if (st->spur_miss >= 2u) st->spur_active[0] = st->spur_active[1] = 0u;
+    } else {
+        st->spur_miss = 0u;
+        if (fpvos_cp_spur_near(cand, st->spur_cand) || fpvos_cp_spur_near(cand, st->spur_active)) {
+            if (st->spur_hits < 2u) st->spur_hits++;
+            if (st->spur_hits >= 2u || (st->spur_active[0] != 0u && fpvos_cp_spur_near(cand, st->spur_active))) {
+                st->spur_active[0] = cand[0];
+                st->spur_active[1] = cand[1];
             }
         } else {
-            for (uint32_t v = 0u; v < n_nodes; v++) {
-                int32_t at = (int32_t)(16u * v + (16u * v >= half_n ? 1u : 0u)) - first;
-                int32_t j = (at < 0) ? 0 : (at / 18 < (int32_t)np - 1 ? at / 18 : (int32_t)np - 1);
-                int32_t k = (j + 1 < (int32_t)np) ? (j + 1) : j;
-                int32_t frac = (at < 0) ? 0 : (((at - 18 * j) * 1820) & 32767);
-                node[v].i = fpvos_cp_sat16((int32_t)even[j].i + ((((int32_t)even[k].i - even[j].i) * frac) >> 15));
-                node[v].q = fpvos_cp_sat16((int32_t)even[j].q + ((((int32_t)even[k].q - even[j].q) * frac) >> 15));
-            }
-            for (uint32_t i = 0u; i < n; i++) {
-                fpvos_cp_ci16 n0 = node[i >> 4];
-                fpvos_cp_ci16 n1 = node[(i >> 4) + 1u];
-                int32_t frac = (int32_t)(i & 15u) * 2048;
-                int32_t ci = (int32_t)n0.i + ((((int32_t)n1.i - n0.i) * frac) >> 15);
-                int32_t cq = (int32_t)n0.q + ((((int32_t)n1.q - n0.q) * frac) >> 15);
-                int32_t di = (up < 0) ? (ci >> 2) : (ci << up);
-                int32_t dq = (up < 0) ? (cq >> 2) : (cq << up);
-                st->h[a][i].i = fpvos_cp_sat16((int32_t)st->h[a][i].i + di);
-                st->h[a][i].q = fpvos_cp_sat16((int32_t)st->h[a][i].q + dq);
-            }
+            st->spur_hits = 1u;
         }
-        any_updated = 1;
+        st->spur_cand[0] = cand[0];
+        st->spur_cand[1] = cand[1];
     }
-
-    if (any_updated) {
-        (void)fpvos_cp_synth_weights(st, 0, w_out, power_out, NULL);
-    }
-    return any_updated;
 }
-
 #endif /* FPVOS_CP_MRC_H */

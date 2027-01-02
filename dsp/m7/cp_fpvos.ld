@@ -2,7 +2,7 @@
  * cp_fpvos.ld — Standalone Sparrow2 CP (624 MHz Cortex-M7) MRC/IRC coprocessor linker script.
  *
  * Verified Goggles 3 CP memory map:
- *   - Local ITCM: 0x00000000 (staged by LK at global 0x70000000, max 440 KiB)
+ *   - Local ITCM: 0x00000000 (staged by LK at global 0x70000000), 400 KiB: DJI's own takes 0x687e8 there (zv902 01.00.1600)
  *   - Local DTCM: 0x20000000 (visible from AP at global 0x70200000, 440 KiB, stack top 0x2006de50)
  *   - 0x20000100..0x20000fff reserved for .cp_ctrl (struct fpvos_cp_ctrl, uncached 0-wait-state DTCM)
  */
@@ -10,7 +10,7 @@ ENTRY(Reset_Handler)
 
 MEMORY
 {
-    ITCM     (rx)  : ORIGIN = 0x00000000, LENGTH = 0x00010000
+    ITCM     (rx)  : ORIGIN = 0x00000000, LENGTH = 0x00064000
     RESERVED (rw)  : ORIGIN = 0x20000000, LENGTH = 0x00000100
     CP_CTRL  (rw)  : ORIGIN = 0x20000100, LENGTH = 0x00000f00
     DTCM     (rwx) : ORIGIN = 0x20001000, LENGTH = 0x0006ce50

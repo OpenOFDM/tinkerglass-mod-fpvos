@@ -40,8 +40,8 @@ int main(void) {
             memset(&g, 0, sizeof g);
             run(&g, db, 250u, spikes ? 68.0 : 0.0);
             const double p = db - 1.87 * g.down;
-            assert(p < 59.3);
-            assert(p > 39.0 || g.down == 0u);
+            assert(p < 53.3);
+            assert(p > 35.0 || g.down == 0u);
             const uint32_t was = g_changes;
             run(&g, db, 3000u, spikes ? 68.0 : 0.0);
             assert(g_changes == was);
@@ -56,7 +56,7 @@ int main(void) {
     assert(g.down == 0u);
     /* It comes back close by: usable within 80 ms */
     run(&g, 80.0, 80u, 0.0);
-    assert(80.0 - 1.87 * g.down < 60.0);
+    assert(80.0 - 1.87 * g.down < 54.0);
     /* Nothing is judged while a change is on its way */
     memset(&g, 0, sizeof g);
     uint32_t n = 0u;

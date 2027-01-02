@@ -2,8 +2,10 @@
  * fpvos_width.h — how wide a signal the air unit is asked for.
  *
  * The receiver chooses, as Open8030's does. Every link begins at 5 MHz. From there it goes up one step at a time as far as the user's
- * setting allows: 20 MHz, 40 MHz. (10 MHz only if that is the most allowed: it needs another DSP image, and with room for 20 there is no
- * use for it.) The rate has its own policy, fpvos_rate.h, which works at every width: a signal that gets weaker costs rate first. At
+ * setting allows: 20 MHz, 40 MHz. (10 MHz only if that is the most allowed: with room for 20 there is no use for it. By the table below
+ * the same bits take no less signal there: 20 MHz do at MCS 0 with 0.7 dB less than 10 MHz at MCS 3, at MCS -1 with as much as 10 MHz at
+ * MCS 0, and what is weaker 5 MHz carry as well.) The rate has its own policy, fpvos_rate.h, which works at every width: a signal that gets
+ * weaker costs rate first. At
  * 20 MHz MCS 0 does with as much as MCS 5 at 5 MHz and carries more, so 5 MHz is only for what MCS 0 does not hold at 20.
  *
  * What is left in reserve is told by the error correction: its passes for a pair of code words, long before one fails. In the
@@ -69,6 +71,7 @@ typedef struct {
     int      fixed;     /* bench: that width and no other; back only when much fails */
     int      steps, at[FPVOS_WIDTH_STEPS]; /* MHz; [0]: 5 */
     int      step;      /* the one wanted */
+    int      moved;     /* by the setting its width is another one now */
     int      mcs;       /* and the rate to begin with there */
     int      waits;     /* it was asked for and is not there yet */
     int      from;      /* the one before */
@@ -91,11 +94,13 @@ static inline int fpvos_width_ok(int mhz) { return mhz == 5 || mhz == 10 || mhz 
 
 /* Up to `most` MHz from now on, also while linked. The way down is left to fpvos_width_step(). */
 static inline void fpvos_width_most(fpvos_width *w, int most) {
+    const int was = w->step > 0 && w->step < w->steps ? w->at[w->step] : 0;
     w->most = most;
     w->steps = 0;
     w->at[w->steps++] = 5;
     if (most >= 10) w->at[w->steps++] = w->fixed ? most : most < 20 ? 10 : 20;
     if (most >= 40 && !w->fixed) w->at[w->steps++] = 40;
+    if (was && w->step > 0 && w->step < w->steps && w->at[w->step] != was) w->moved = 1; /* 10 MHz to 20, or back */
 }
 
 static inline void fpvos_width_init(fpvos_width *w, int most, int fixed) {
@@ -149,7 +154,7 @@ static inline uint64_t fpvos_width_pairs2(int mhz, int mcs) {
     return m * (mcs == 10 ? 12u : mcs >= 6 ? 8u : mcs >= 3 ? 4u : mcs == 0 || m == 1u ? 2u : 1u);
 }
 
-#define FPVOS_WIDTH_UP40_10    100       /* the same at MCS 10, which is there only because 40 MHz were not to be tried again yet */
+#define FPVOS_WIDTH_UP40_10    250       /* the same at MCS 10: 2.50 pass/pair (60/half), still <= 0.5% loss */
 #define FPVOS_WIDTH_UP40       50u       /* 1/100 passes a pair at MCS 8 up to which 40 MHz are tried: 8 a half burst */
 /* At high thermal SNR (>= 36 dB, >= 15 dB link margin) the air unit's PA self-EVM ceiling (esp. fixed 26 dBm on
  * Ascent Lite+) floors 20 MHz MCS 8 at ~9-17 passes/half-burst even when 40 MHz decodes at ~4 passes/half-burst. */
@@ -202,7 +207,7 @@ static inline int fpvos_width_leaves40(fpvos_width *w, uint64_t now, const fpvos
  * all of them together are to have done with that. The slower rates have to have a lot left (`most`), for much of what they take may be a
  * signal too weak; or somewhat less (`loose`) for 5 s on end. One that failed counts FPVOS_WIDTH_FAILED passes a pair on top, for a
  * hopeless one takes none. MCS 10 tells nothing about MCS 8 and is left out. (What came in the look in which the rate changes counts for the
- * new one: one in some ten.) Not to 10 MHz, which do not follow either, and not at a fixed rate, which would have to hold there */
+ * new one: one in some ten.) Not at a fixed rate, which would have to hold there */
 #define FPVOS_WIDTH_FAILED     4u
 static inline int fpvos_width_moving(fpvos_width *w, uint64_t now, const fpvos_width_seen *s) {
     static const struct { int mcs; uint64_t most, loose; } k[] = { { 0, 0u, 70u }, { 3, 30u, 110u }, { 5, 30u, 75u }, { 6, 200u, 200u }, { 8, 240u, 240u } };
@@ -210,7 +215,7 @@ static inline int fpvos_width_moving(fpvos_width *w, uint64_t now, const fpvos_w
     w->sum_n0 = s->halves1;
     w->sum_bad0 = s->bad1;
     w->sum_passes0 = s->passes1;
-    if (w->step || w->waits || w->fixed || w->steps < 2 || w->at[1] == 10 || s->held || !s->sure || s->mhz != 5 || s->mcs < 0) {
+    if (w->step || w->waits || w->fixed || w->steps < 2 || s->held || !s->sure || s->mhz != 5 || s->mcs < 0) {
         fpvos_width_sum_from(w, now);
         w->row = 0;
         return 0;
@@ -238,7 +243,7 @@ static inline int fpvos_width_step(fpvos_width *w, uint64_t now, const fpvos_wid
     if (!s->linked) { /* a login takes 5 MHz */
         const int was = w->step;
         if (was) fpvos_width_block(w, was, now);
-        w->step = w->from = w->waits = 0;
+        w->step = w->from = w->waits = w->moved = 0;
         w->since = w->low_t0 = now;
         fpvos_width_windows(w, now, s);
         fpvos_width_lost_from(w, now, s);
@@ -249,6 +254,13 @@ static inline int fpvos_width_step(fpvos_width *w, uint64_t now, const fpvos_wid
     }
     if (w->step >= w->steps) { /* the setting has changed */
         fpvos_width_go(w, w->steps - 1, s->mcs > 8 ? 8 : s->mcs, now, s);
+        w->moved = 0;
+        return 1;
+    }
+    if (w->moved) {
+        const int up = w->at[w->step] > s->mhz; /* 3 dB less in each tone: a rate that needs that much less */
+        w->moved = 0;
+        fpvos_width_go(w, w->step, !up ? (s->mcs > 8 ? 8 : s->mcs) : s->mcs >= 8 ? 6 : s->mcs == 6 ? 5 : s->mcs == 5 ? 3 : s->mcs == 3 ? 0 : -1, now, s);
         return 1;
     }
     /* Too weak for any wide link, or our requests do not get through (2026-12-24: 40 s without a picture).

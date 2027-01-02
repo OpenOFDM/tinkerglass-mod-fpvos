@@ -124,6 +124,7 @@
 #define FPVOS_FALL_FAILED   8u      /* a pair */
 #define FPVOS_FALL_TIMES    3u      /* the request is this many replies long */
 #define FPVOS_FALL_ONE      64u
+#define FPVOS_LOOP_GONE     2u      /* a burst */
 
 typedef struct {
     uint32_t on, packet, last;      /* last: number of the last order taken, 0 after a reset */
@@ -132,6 +133,9 @@ typedef struct {
     uint32_t bad;                   /* how many were damaged */
     uint32_t policy;                /* the last FPVOS_POLICY() */
     uint32_t ask_left;              /* replies that still ask for the rate */
+    uint32_t gone;                  /* half bursts in a row that were far from right: fpvos_loop_heard_wide() */
+    uint32_t carries;               /* what the reply made last asks for, FPVOS_CARRIES_*: fpvos_loop_unsaid() */
+    uint32_t less;                  /* a lower rate that has been asked for, plus 1; 0: none, or it is there */
     uint32_t level_n;               /* half bursts in `level`, up to 8 */
     uint32_t watched, falls, level; /* the rate that is left when it gets too weak, as the DSP's 5 MHz program counts them, 0: none; times
                                      * it was; 8 averages, in 1/FPVOS_FALL_ONE */
@@ -173,7 +177,7 @@ typedef struct {
 
 /* Nobody chooses a rate until the next FPVOS_SAY_POLICY */
 static inline void fpvos_loop_policy_off(fpvos_reply_loop *l) {
-    l->policy = l->ask_left = l->watched = l->level = 0u;
+    l->policy = l->ask_left = l->watched = l->level = l->gone = 0u;
     l->passes = l->blocks1 = l->failed1 = l->passes1 = 0u;
     l->pwr_blocks0 = l->pwr_passes0 = 0u;
     l->pwr_strained = 0u;
@@ -415,12 +419,24 @@ FPVOS_LOOP_FN void fpvos_loop_heard(fpvos_reply_loop *l, const volatile uint32_t
 FPVOS_LOOP_FN void fpvos_loop_heard_wide(fpvos_reply_loop *l, const volatile uint32_t *head) {
     const uint32_t rate = head[FPVOS_BURST_H_RATE], pairs = head[FPVOS_BURST_H_PAIRS];
     if (rate - 1u >= FPVOS_BURST_RATES || pairs - 1u >= FPVOS_BURST_PAIRS) return;
-    uint32_t cost = 0u, failed = 0u;
+    uint32_t cost = 0u, failed = 0u, checks = 0u;
     for (uint32_t p = 0u; p < pairs; p++) {
-        failed |= fpvos_burst_fails(head[FPVOS_BURST_H_FAILS + p]);
+        const uint32_t fails = fpvos_burst_fails(head[FPVOS_BURST_H_FAILS + p]);
+        failed |= fails;
+        checks += (fails & 0xffffu) + (fails >> 16);
         cost += fpvos_burst_took(head[FPVOS_BURST_H_FAILS + p]);
     }
-    fpvos_loop_half(l, rate < 3u ? rate + 2u : rate < 5u ? rate - 2u : rate < 7u ? rate + 1u : 5u, pairs, cost, failed);
+    const uint32_t stat = rate < 3u ? rate + 1u : rate < 5u ? rate - 3u : rate < 7u ? rate : 4u;
+    /* Half of a word's checks fail in noise: at MCS 8 576 a pair, at MCS 10 768. With 230 the signal is 2 dB short of MCS 8 and 1.5 in reserve for MCS 6, with 460
+     * MCS 6 fails too (simulated link, 2026-12-31). The others are further apart */
+    const uint32_t noise = rate == 2u ? 576u : rate == 7u ? 768u : 0u;
+    l->gone = noise && 4u * checks > 3u * noise * pairs ? l->gone + 1u : 0u;
+    if (l->gone >= FPVOS_LOOP_GONE && fpvos_loop_linked(l) && !fpvos_loop_changes(l)) {
+        int came = FPVOS_RATES - 1;
+        while (came > 0 && (uint32_t)k_fpvos_rate[came].stat != stat) came--;
+        if (fpvos_rate_gone(&l->rate, came, l->now)) l->ask_left = FPVOS_FALL_TIMES, l->falls++;
+    }
+    fpvos_loop_half(l, stat + 1u, pairs, cost, failed);
 }
 
 /* The air unit is asked for a width in the next replies: 2 = 5 MHz ... 5 = 40 MHz */
@@ -582,6 +598,26 @@ FPVOS_LOOP_FN int fpvos_loop_tpc(fpvos_reply_loop *l, uint64_t now,
     return 1;
 }
 
+/* The reply made last is to be spoilt, for a burst to come again (fpvos_again.h); what it asks for goes into the next one then. 0: not this one: it is the first to
+ * ask for a lower rate, and that has to get through: `row` bursts in a row have been asked for again and came no better, or what comes is far from right. Once it
+ * is out the bursts are held again until that rate is there, so nothing is lost for good. (Until 2026-12-31 the request was spoilt with the reply, all three of
+ * them, and not made again for 250 ms: behind an obstacle 40 bursts in a row were lost at a rate that had been given up after four.) */
+#define FPVOS_CARRIES_RATE  1u
+#define FPVOS_CARRIES_WIDTH 2u
+#define FPVOS_CARRIES_KEY   4u
+#define FPVOS_CARRIES_PWR   8u
+#define FPVOS_CARRIES_LESS  16u
+FPVOS_LOOP_FN uint32_t fpvos_loop_unsaid(fpvos_reply_loop *l, uint32_t row) {
+    const uint32_t c = l->carries;
+    if ((c & FPVOS_CARRIES_LESS) && l->less != (uint32_t)l->rate.target + 1u && (row > 1u || l->gone)) return 0u;
+    l->ask_left += c & FPVOS_CARRIES_RATE;
+    l->width_left += c >> 1 & 1u;
+    l->key_left += c >> 2 & 1u;
+    l->pwr_left += c >> 3 & 1u;
+    l->carries = 0u;
+    return 1u;
+}
+
 /* What the next reply, packet `n`, says of the rate: the pattern to turn it over with, or 0. As a real receiver does: the request in
  * some replies in a row, then what it was in every other one. */
 static inline const uint32_t *fpvos_loop_turn(fpvos_reply_loop *l, uint32_t n, uint32_t command) {
@@ -592,7 +628,7 @@ static inline const uint32_t *fpvos_loop_turn(fpvos_reply_loop *l, uint32_t n, u
     }
     const uint32_t tell = !l->ask_left, set = tell | command << 1;
     if ((tell && !(n & 1u)) || !(l->have[set] >> t & 1u)) return 0;
-    if (!tell) l->ask_left--;
+    if (!tell) l->ask_left--, l->carries |= FPVOS_CARRIES_RATE | (t < l->rate.received ? FPVOS_CARRIES_LESS : 0u);
     return l->turn[set][t];
 }
 
@@ -612,8 +648,12 @@ static inline void fpvos_loop_next(fpvos_reply_loop *l, volatile uint32_t *msg) 
     const uint32_t some = !ours && !key && l->head != l->tail;
     const uint32_t *from = ours ? l->asks[l->width_code - 2u] : key ? l->key_msg : some ? l->queue[k] : l->always;
     const uint32_t set = ours || key ? 8u : some ? l->set[k] : 0u;
+    if (l->rate.target >= l->rate.received) l->less = 0u;
+    else if (l->carries & FPVOS_CARRIES_LESS) l->less = (uint32_t)l->rate.target + 1u; /* the one before went out */
+    l->carries = (ours ? FPVOS_CARRIES_WIDTH : 0u) | (key ? FPVOS_CARRIES_KEY : 0u);
     const uint32_t *turn = fpvos_loop_turn(l, n, set != 0u);
     const uint32_t parts = fpvos_loop_pwr_parts(l, turn, set != 0u);
+    if (parts) l->carries |= FPVOS_CARRIES_PWR;
     l->packet = (n + 1u) & 0xffu;
     for (uint32_t i = 0u; i < FPVOS_LOOP_WORDS; i++) {
         uint32_t v = from[i];

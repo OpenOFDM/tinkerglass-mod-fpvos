@@ -779,7 +779,7 @@ void ar8030_slot_words(ar8030_soft_state *st, const uint32_t tab[FPVOS_TAB_WORDS
     /* `hopeless`: so many checks fail at first in noise, or at another rate. `passes`: for a pair; all together have FPVOS_WORDS_PASSES.
      * `at`: where the tables are, in pairs. */
     static const struct { int pairs, bits, rate, hopeless, passes, at; } kind[FPVOS_WORDS_RATES] = {
-        { 2, 2, AR8030_LDPC_R12, 440, 12, 0 }, { 2, 2, AR8030_LDPC_R34, 260, 12, 2 }, { 4, 4, AR8030_LDPC_R12, 440, 12, 4 },
+        { 2, 2, AR8030_LDPC_R12, 500, 12, 0 }, { 2, 2, AR8030_LDPC_R34, 260, 12, 2 }, { 4, 4, AR8030_LDPC_R12, 500, 12, 4 },
         { 4, 4, AR8030_LDPC_R34, 260, 12, 8 }, { 6, 6, AR8030_LDPC_R23, 330, 6, 12 }, { 1, 1, AR8030_LDPC_R12, 500, 12, 18 },
         { 1, 1, AR8030_LDPC_R12, 500, 12, 19 } };
     if (k == 0) st->rate = 0;
