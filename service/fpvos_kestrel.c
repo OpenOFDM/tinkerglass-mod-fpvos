@@ -121,8 +121,8 @@ struct fpvos_ui {
     uint64_t back_down_us; /* since when Back is held down, 0: not held */
     int bar_busy, dji;
     int picture_pct, picture_want, fcc; /* as the video and the radio were started with; as chosen */
-    int audio_rec, luma_on, ar_demo;
-    uint64_t demo_t0_us, demo_last_us;
+    int audio_rec, luma_on, ar_demo, demo_armed;
+    uint64_t demo_t0_us, demo_last_us, demo_hold_until;
     int pct, temp;
     int left, top, w, h, given; /* the drawings' place and size on the screen; one was taken */
     uint32_t *px;
@@ -846,6 +846,19 @@ static const char *ui_press(fpvos_ui *ui, const struct input_event *e, uint64_t 
         ui->bar_busy = 0;
         return "DJI's quick bar";
     }
+    if (e->code == TG_KEY_UP_CODE && e->value == 1 && !s.takes_keys && ui_demo_on(ui)) {
+        /* In AR Demo mode, pressing UP disarms the synthetic flight for 5 s so the AR strip & launcher always open. */
+        ui->demo_t0_us = now;
+        ui->demo_hold_until = now + 5000000u;
+        if (ui->demo_armed) {
+            ui->demo_armed = 0;
+            uint8_t st[11] = { 0 };
+            st[4] = 0x0fu;
+            kg_goggles_msp(ui->kg, 101u, st, sizeof st);
+            kg_goggles_key(ui->kg, KG_KEY_UP, 0); /* sets ar_soon so kg_goggles_step refreshes a.armed = false */
+            (void)kg_goggles_step(ui->kg);
+        }
+    }
     const int k = e->code == TG_KEY_UP_CODE ? KG_KEY_UP : e->code == TG_KEY_DOWN_CODE ? KG_KEY_DOWN
                 : e->code == TG_KEY_LEFT_CODE ? KG_KEY_LEFT : e->code == TG_KEY_RIGHT_CODE ? KG_KEY_RIGHT
                 : e->code == TG_KEY_OK_CODE && e->value == 1 ? KG_KEY_ENTER : e->code == TG_KEY_BACK_CODE && e->value == 1 ? KG_KEY_BACK : -1;
@@ -1000,9 +1013,10 @@ static void ui_demo_step(fpvos_ui *ui, uint64_t now) {
         kg_goggles_shown_picture(ui->kg, &sh);
     }
     const kg_goggles_state st_now = kg_goggles_get_state(ui->kg);
-    if (!ui->demo_t0_us || st_now.menu_open) ui->demo_t0_us = now;
+    if (!ui->demo_t0_us || st_now.menu_open) ui->demo_t0_us = now, ui->demo_hold_until = 0u;
     const double t = (double)(now - ui->demo_t0_us) * 1e-6;
-    const int armed = !st_now.menu_open && t >= 2.0; /* 2 s disarmed on ground so GogglesAr latches home & altitude */
+    const int armed = !st_now.menu_open && now >= ui->demo_hold_until && t >= 2.0; /* 2 s disarmed on ground so GogglesAr latches home & altitude */
+    ui->demo_armed = armed;
     const double ft = armed ? (t - 2.0) : 0.0;
     /* Smooth 20 s oval (80 m x 45 m, ~16 m/s) around origin 37.4220 N, -122.0841 W */
     const double w = 2.0 * 3.14159265358979323846 / 20.0;
