@@ -131,6 +131,42 @@ static void run(link *l, double seconds) {
 }
 static int mcs(const link *l) { return k_fpvos_rate[l->is].mcs; }
 
+/* 40 MHz at MCS 8, `took` hundredths of a pass a pair for 200 ms each; then the rate falls to MCS 6. The time it then stays at 40, ms */
+static int one_dip(const int *took, int looks, int back_ms) {
+    fpvos_width w;
+    fpvos_width_init(&w, 40, 0);
+    w.step = 2, w.from = 1;
+    fpvos_width_seen s = { .linked = 1, .mhz = 40, .sure = 1, .mcs = 8 };
+    uint64_t now = 1000000u;
+    w.since = w.low_t0 = now;
+    fpvos_width_windows(&w, now, &s);
+    fpvos_width_lost_from(&w, now, &s);
+    for (int i = 0; i < 4 * looks; i++) {
+        s.halves += 24u, s.passes += (uint64_t)(24 * 16 * took[i / 4] / 100);
+        assert(!fpvos_width_step(&w, now += 50000u, &s));
+    }
+    for (int ms = 50; ms <= 4000; ms += 50) {
+        s.mcs = ms > back_ms ? 8 : 6;
+        s.halves += 24u, s.passes += 24u * 4u;
+        if (fpvos_width_step(&w, now += 50000u, &s)) {
+            assert(w.step == 1 && w.mcs == 6 && !w.took40);
+            return ms;
+        }
+    }
+    return 0;
+}
+
+static void test_fades(void) {
+    static const int fades[] = { 21, 30, 46, 46, 60, 72, 72, 90, 110, 128 }; /* as on 2027-01-02, second 41 to 44 */
+    static const int strong[] = { 5, 4, 6, 4, 5, 4, 5, 6, 4, 7 }, middle[] = { 58, 60, 62, 64, 59, 60, 64, 61, 60, 62 };
+    static const int late[] = { 5, 4, 6, 4, 5, 4, 5, 6, 4, 150 };            /* something short: one look of it is not a fade */
+    assert(one_dip(fades, 10, 9999) == 50);         /* at the first look after the fall */
+    assert(one_dip(fades, 10, 300) == 50);
+    assert(!one_dip(strong, 10, 600) && !one_dip(middle, 10, 600) && !one_dip(late, 10, 600)); /* it comes back: still 40 MHz */
+    const int waits = one_dip(strong, 10, 9999);    /* and if not, as before */
+    assert(waits >= 1200 && waits <= 1300 && one_dip(middle, 10, 9999) == waits);
+}
+
 int main(void) {
     link l;
     /* A strong signal: as far as the setting goes, and no further */
@@ -409,6 +445,7 @@ int main(void) {
 
     assert(fpvos_width_parse("20 MHz") == 20 && fpvos_width_parse("5 MHz\n") == 5 && fpvos_width_parse("40") == 40);
     assert(fpvos_width_parse("") == 0 && fpvos_width_parse("15 MHz") == 0 && fpvos_width_parse("20x") == 0);
+    test_fades();
     puts("fpvos_width_test: ok");
     return 0;
 }
