@@ -170,6 +170,11 @@ static void take_still(void *user, const uint8_t *nv12, int w, int h, int stride
     *(int *)user = nv12[(size_t)stride * (size_t)(h / 2) + (size_t)w / 2];
 }
 
+static void take_luma(const uint8_t *y, int w, int h, int stride, uint64_t cap_us, void *ctx) {
+    assert(y && w > 0 && h > 0 && stride >= w && cap_us > 0u);
+    __atomic_add_fetch((int *)ctx, 1, __ATOMIC_RELAXED);
+}
+
 /* What a HUD of our own uses: the layer over the video, Picture Size and the picture in a box */
 static void *layers(void *arg) {
     fpvos_video_out *v = arg;
@@ -180,8 +185,16 @@ static void *layers(void *arg) {
     memcpy(&over, &s, sizeof s);
     assert(fpvos_video_overlay_show(v, argb) != 0); /* no layer yet */
     assert(fpvos_video_overlay_open(v) == 0 && fpvos_video_overlay_show(v, argb) == 0 && over() == 1u);
+    uint32_t *ar_buf = NULL;
+    const int ar_idx = fpvos_video_overlay_buffer(v, &ar_buf);
+    assert(ar_idx >= 0 && ar_idx < 3 && ar_buf != NULL);
+    assert(fpvos_video_overlay_flip_rows(v, ar_idx, 108, 972) == 0 && over() == 2u);
+    int luma_n = 0;
+    fpvos_video_set_luma_tap(v, take_luma, &luma_n, 0u);
     whole(v, 1920, 1080, 10, 10);
     on_panel_at(1536, 864, 192, 108, 10); /* 80 percent */
+    assert(__atomic_load_n(&luma_n, __ATOMIC_RELAXED) > 0);
+    fpvos_video_set_luma_tap(v, NULL, NULL, 0u);
     assert(fpvos_video_slot(v, 1, 100, 200));
     whole(v, 1920, 1080, 10, 11);
     on_panel_at(FPVOS_SLOT_W, FPVOS_SLOT_H, 100, 200, 11);

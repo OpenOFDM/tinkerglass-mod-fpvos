@@ -41,11 +41,14 @@
 #include "video_dec.h"
 #include "video_hal.h"
 
-#define PANEL_W       1920
-#define PANEL_H       1080
-#define PLANE_VIDEO0  4
-#define PLANE_GFX1    6
-#define N_OVER_BUFS   3
+#define PANEL_W        1920
+#define PANEL_H        1080
+#define PLANE_VIDEO0   4
+#define PLANE_GFX1     6
+#define N_OVER_BUFS    3
+#define AR_LUMA_W      480
+#define AR_LUMA_H      270
+#define AR_LUMA_STRIDE 512 /* 256-aligned for c2d NV12 */
 #define PIXFMT_ARGB8  20015u
 #define ACQUIRE_MODE  6
 #define PLANE_TRIES   60
@@ -151,6 +154,15 @@ struct fpvos_video_out {
     video_dec *dec;     /* the decoders' program */
     atomic_int dec_gone, dec_dead; /* it ended by itself; the decoder for whole pictures did not start */
     video_buf buf[N_BUFS]; /* under mu */
+    pthread_mutex_t     luma_mu; /* serializes luma_cb teardown & c2d access */
+    fpvos_video_luma_cb luma_cb;
+    void               *luma_ctx;
+    uint32_t            luma_interval_us;
+    uint64_t            luma_last_us;
+    fpvos_enlarge       luma_c2d;
+    int                 luma_c2d_open, luma_c2d_tried;
+    void               *luma_desc;
+    void               *luma_va;
     int buf_n;
     int paused, working; /* under mu: nobody takes a picture up; who has one in hand */
     int w, h, stride;
@@ -440,6 +452,70 @@ fail: /* what was allocated goes with the process */
     return -1;
 }
 
+#if defined(__aarch64__)
+static uintptr_t dcache_line_size(void) {
+    static _Atomic uintptr_t cached;
+    uintptr_t dline = atomic_load_explicit(&cached, memory_order_relaxed);
+    if (!dline) {
+        uint64_t ctr = 0;
+        __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+        const unsigned shift = (unsigned)((ctr >> 16) & 0xfu);
+        dline = shift < 12u ? (uintptr_t)4u << shift : (uintptr_t)64u;
+        atomic_store_explicit(&cached, dline, memory_order_relaxed);
+    }
+    return dline;
+}
+
+static inline void dcache_clean_range(const void *addr, size_t len, uintptr_t dline) {
+    const uintptr_t base = (uintptr_t)addr;
+    const uintptr_t end  = base + len;
+    for (uintptr_t p = base & ~(dline - 1u); p < end; p += dline)
+        __asm__ volatile("dc cvac, %0" :: "r"(p) : "memory");
+}
+#endif
+
+/* Clean only rows [y0, y1) of an overlay ION buffer to PoC on AArch64 when partial; full-frame or host uses H.mem_sync. */
+static int overlay_mem_sync_rows(fpvos_video_out *v, int idx, int y0, int y1) {
+    if (y0 < 0) y0 = 0;
+    if (y1 > PANEL_H) y1 = PANEL_H;
+    if (y0 >= y1) return 0;
+#if defined(__aarch64__)
+    if ((y1 - y0) < PANEL_H && v->over_va[idx]) {
+        const uintptr_t dline = dcache_line_size();
+        const uint8_t *base = (const uint8_t *)v->over_va[idx] + (size_t)y0 * (PANEL_W * 4u);
+        dcache_clean_range(base, (size_t)(y1 - y0) * (PANEL_W * 4u), dline);
+        __asm__ volatile("dsb sy" ::: "memory"); /* non-coherent VOP0 DMA master */
+        return 0;
+    }
+#endif
+    return (H.mem_sync && H.mem_sync(PTR(v->over[idx], FRM_MEM), 1) != 0) ? -1 : 0;
+}
+
+/* Clean only dirty pixel spans in `stale` on AArch64 (avoids flushing untouched middle between top/bottom HUD bars). */
+static int overlay_mem_sync_ink(fpvos_video_out *v, int idx, const fpvos_ink *stale) {
+#if defined(__aarch64__)
+    if (v->over_va[idx] && stale) {
+        const uintptr_t dline = dcache_line_size();
+        const uint32_t *base = (const uint32_t *)v->over_va[idx];
+        int any = 0;
+        for (int y = 0; y < PANEL_H; y++) {
+            for (int s = 0; s < 2; s++) {
+                const int x0 = stale->from[y][s], x1 = stale->to[y][s];
+                if (x0 < x1) {
+                    dcache_clean_range(base + (size_t)y * PANEL_W + x0, (size_t)(x1 - x0) * 4u, dline);
+                    any = 1;
+                }
+            }
+        }
+        if (any) __asm__ volatile("dsb sy" ::: "memory");
+        return 0;
+    }
+#else
+    (void)stale;
+#endif
+    return (H.mem_sync && H.mem_sync(PTR(v->over[idx], FRM_MEM), 1) != 0) ? -1 : 0;
+}
+
 static int overlay_push(fpvos_video_out *v, const uint32_t *argb, const fpvos_ink *dirty) {
     _Static_assert(PANEL_W == FPVOS_INK_W && PANEL_H == FPVOS_INK_H, "fpvos_layers.h is for another screen");
     if (!v || v->over_plane < 0) return -1;
@@ -451,8 +527,10 @@ static int overlay_push(fpvos_video_out *v, const uint32_t *argb, const fpvos_in
         else fpvos_ink_full(&v->over_stale[k]);
     }
     fpvos_ink_copy(v->over_va[i], argb, &v->over_stale[i]);
+    const int sync_rc = dirty ? overlay_mem_sync_ink(v, i, &v->over_stale[i])
+                              : overlay_mem_sync_rows(v, i, 0, PANEL_H);
     fpvos_ink_reset(&v->over_stale[i]);
-    if (H.mem_sync && H.mem_sync(PTR(v->over[i], FRM_MEM), 1) != 0) return -1;
+    if (sync_rc != 0) return -1;
     return H.push_frame(v->disp, v->over_plane, v->over[i]) == 0 ? 0 : -1;
 }
 
@@ -468,12 +546,48 @@ int fpvos_video_overlay_buffer(fpvos_video_out *v, uint32_t **argb) {
     return v->over_next;
 }
 
-int fpvos_video_overlay_flip(fpvos_video_out *v, int buffer) {
+int fpvos_video_overlay_flip_rows(fpvos_video_out *v, int buffer, int y0, int y1) {
     if (!v || v->over_plane < 0 || buffer != v->over_next) return -1;
     v->over_next = (buffer + 1) % N_OVER_BUFS;
     fpvos_ink_full(&v->over_stale[buffer]);
-    if (H.mem_sync && H.mem_sync(PTR(v->over[buffer], FRM_MEM), 1) != 0) return -1;
+    if (overlay_mem_sync_rows(v, buffer, y0, y1) != 0) return -1;
     return H.push_frame(v->disp, v->over_plane, v->over[buffer]) == 0 ? 0 : -1;
+}
+
+int fpvos_video_overlay_flip(fpvos_video_out *v, int buffer) {
+    return fpvos_video_overlay_flip_rows(v, buffer, 0, PANEL_H);
+}
+
+void fpvos_video_set_luma_tap(fpvos_video_out *v, fpvos_video_luma_cb cb, void *ctx, uint32_t min_interval_us) {
+    if (!v) return;
+    /* Hold luma_mu so teardown (cb == NULL) waits for any in-flight luma_cb to finish before caller frees ctx. */
+    pthread_mutex_lock(&v->luma_mu);
+    pthread_mutex_lock(&v->mu);
+    v->luma_cb = cb;
+    v->luma_ctx = ctx;
+    v->luma_interval_us = min_interval_us;
+    v->luma_last_us = 0u;
+    pthread_mutex_unlock(&v->mu);
+    if (cb && !v->luma_c2d_tried && g_hal_lib && v->ion) {
+        v->luma_c2d_tried = 1;
+        if (fpvos_enlarge_open(&v->luma_c2d, g_hal_lib, AR_LUMA_W) == 0) {
+            const uint32_t y_sz = AR_LUMA_STRIDE * AR_LUMA_H;
+            const long pg = sysconf(_SC_PAGESIZE);
+            const uint32_t total_sz = align_up(y_sz + y_sz / 2u, pg > 0 ? (uint32_t)pg : 4096u);
+            void *f = calloc(1, FRM_DESC_SZ);
+            if (f && H.mem_alloc(v->ion, (void **)((uint8_t *)f + FRM_MEM), total_sz, 0x80, 0, 0) == 0 &&
+                H.mem_map(PTR(f, FRM_MEM), &v->luma_va) == 0 && v->luma_va) {
+                hal_frame_describe(f, AR_LUMA_W, AR_LUMA_H, AR_LUMA_STRIDE);
+                U32(f, FRM_VALID_A) = y_sz;
+                U32(f, FRM_VALID_B) = y_sz / 2u;
+                v->luma_desc = f;
+                v->luma_c2d_open = 1;
+            } else {
+                free(f);
+            }
+        }
+    }
+    pthread_mutex_unlock(&v->luma_mu);
 }
 
 static void gui_hide_end(int fd) {
@@ -677,17 +791,34 @@ static void show_picture(fpvos_video_out *v, void *desc, uint64_t pts, uint64_t 
         v->ready_pts = pts;
         v->ready_us = now;
     }
-    for (int i = 0; !v->follow && v->lead_fastest > 0.0 && v->arrived_n < N_ARRIVED && i < N_TIMINGS; i++) {
+    uint64_t cap_us = 0u;
+    void *luma_va = NULL;
+    int do_luma = 0;
+    for (int i = 0; i < N_TIMINGS; i++) {
         if (!v->captured[i].us || v->captured[i].pts != pts) continue;
-        v->arrived[v->arrived_n++] = (fpvos_lead_arrival){ .t_us = now, .cap_us = v->captured[i].us };
-        v->captured[i].us = 0u;
+        cap_us = v->captured[i].us;
+        if (!v->follow && v->lead_fastest > 0.0 && v->arrived_n < N_ARRIVED) {
+            v->arrived[v->arrived_n++] = (fpvos_lead_arrival){ .t_us = now, .cap_us = cap_us };
+            v->captured[i].us = 0u;
+        }
         break;
+    }
+    if (v->luma_cb && now - v->luma_last_us >= v->luma_interval_us) {
+        for (int b = 0; b < v->buf_n; b++) {
+            if (v->buf[b].desc == desc && v->buf[b].va) {
+                luma_va = v->buf[b].va;
+                do_luma = 1;
+                v->luma_last_us = now;
+                break;
+            }
+        }
     }
     pthread_mutex_unlock(&v->mu);
 
     if (v->box) move_layer(v, desc);
     else if (atomic_exchange(&v->place_due, 0)) (void)place(v, v->show_w, v->show_h);
-    if (slot < 0 || H.push_frame(v->disp, v->plane, desc) != 0) {
+    const int push_ok = slot >= 0 && H.push_frame(v->disp, v->plane, desc) == 0;
+    if (!push_ok) {
         if (slot >= 0) {
             pthread_mutex_lock(&v->mu);
             v->held[slot].fb = NULL;
@@ -695,6 +826,32 @@ static void show_picture(fpvos_video_out *v, void *desc, uint64_t pts, uint64_t 
         }
         atomic_fetch_add(&v->errors, 1);
         release_shown(v, desc);
+        return;
+    }
+
+    /* Run throttled luma tap AFTER H.push_frame so it never adds glass-to-glass display latency.
+     * `desc` stays pinned in v->held[slot] until the next vsync; luma_mu serializes teardown and c2d access. */
+    if (do_luma && luma_va) {
+        pthread_mutex_lock(&v->luma_mu);
+        fpvos_video_luma_cb luma_cb = v->luma_cb;
+        void *luma_ctx = v->luma_ctx;
+        if (luma_cb) {
+            int c2d_ok = 0;
+            if (v->luma_c2d_open && v->luma_desc && v->luma_va) {
+                if (fpvos_enlarge_scaled(&v->luma_c2d, v->luma_desc, desc, AR_LUMA_W, AR_LUMA_H) == 0) {
+                    if (H.mem_sync) (void)H.mem_sync(PTR(v->luma_desc, FRM_MEM), 0);
+                    luma_cb((const uint8_t *)v->luma_va, AR_LUMA_W, AR_LUMA_H, AR_LUMA_STRIDE, cap_us ? cap_us : pts, luma_ctx);
+                    c2d_ok = 1;
+                } else {
+                    v->luma_c2d_open = 0;
+                }
+            }
+            if (!c2d_ok) {
+                if (H.mem_sync) (void)H.mem_sync(PTR(desc, FRM_MEM), 0);
+                luma_cb((const uint8_t *)luma_va, (int)U32(desc, FRM_W), (int)U32(desc, FRM_H), (int)U32(desc, FRM_STRIDE), cap_us ? cap_us : pts, luma_ctx);
+            }
+        }
+        pthread_mutex_unlock(&v->luma_mu);
     }
 }
 
@@ -1502,6 +1659,7 @@ fpvos_video_out *fpvos_video_open(int codec, int width, int height, int hide_gui
     v->started = !strips;
     v->lead_run = calloc(1, sizeof *v->lead_run); /* NULL: the camera is let be */
     pthread_mutex_init(&v->mu, NULL);
+    pthread_mutex_init(&v->luma_mu, NULL);
     pthread_cond_init(&v->strm_cv, NULL);
     pthread_cond_init(&v->ret_cv, NULL);
     pthread_cond_init(&v->big_cv, NULL);
@@ -1735,7 +1893,9 @@ void fpvos_video_close(fpvos_video_out *v) {
     pthread_cond_destroy(&v->strm_cv);
     pthread_cond_destroy(&v->big_cv);
     pthread_mutex_destroy(&v->mu);
+    pthread_mutex_destroy(&v->luma_mu);
     pthread_mutex_destroy(&v->lease_mu);
+    free(v->luma_desc);
     free(v->lead_run);
     free(v);
 }

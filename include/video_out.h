@@ -61,9 +61,10 @@ int fpvos_video_overlay_show(fpvos_video_out *v, const uint32_t *argb);
 int fpvos_video_overlay_show_dirty(fpvos_video_out *v, const uint32_t *argb, const fpvos_ink *dirty);
 /* The same layer drawn in by the caller itself, a picture for each of the video's: its next buffer and that one's number, which is always the same
  * one's (-1: no layer), and, once all of it is drawn, to the screen at the next refresh. Never at the same time as the ones above, and the first of
- * those after it is of the whole picture. */
+ * those after it is of the whole picture. `flip_rows` flushes only rows [y0, y1) on AArch64 to save cache/memory bandwidth. */
 int fpvos_video_overlay_buffer(fpvos_video_out *v, uint32_t **argb);
 int fpvos_video_overlay_flip(fpvos_video_out *v, int buffer);
+int fpvos_video_overlay_flip_rows(fpvos_video_out *v, int buffer, int y0, int y1);
 
 /* Submit one Annex-B Access Unit (H.265/H.264 NAL units with 00 00 00 01). */
 int fpvos_video_submit_au(fpvos_video_out *v, const uint8_t *au, size_t len, uint64_t pts_us);
@@ -129,6 +130,11 @@ int fpvos_video_panel_reset(void);
 /* One picture that reached the panel since the last call, oldest first: its pts_us, which must be CLOCK_MONOTONIC then,
  * the time from that until it was decoded (and enlarged), and from there until the display took it. Returns 0 if there is none. */
 int fpvos_video_timing(fpvos_video_out *v, uint64_t *pts_us, uint32_t *decoder_us, uint32_t *panel_us);
+
+/* Optional throttled NV12 luma tap (for AR optical flow / VIO). Uses hardware c2d 480x270 downscale when available;
+ * callback must be fast (copy/queue only). Pass cb=NULL to disable. */
+typedef void (*fpvos_video_luma_cb)(const uint8_t *y_plane, int w, int h, int stride, uint64_t air_cap_us, void *ctx);
+void fpvos_video_set_luma_tap(fpvos_video_out *v, fpvos_video_luma_cb cb, void *ctx, uint32_t min_interval_us);
 
 #ifdef __cplusplus
 }

@@ -16,6 +16,10 @@
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only AND MIT
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
 #include <math.h>
@@ -24,7 +28,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/statvfs.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -111,11 +117,19 @@ struct fpvos_ui {
     uint64_t bar_until;  /* the buttons are DJI's until then: its quick bar was asked for */
     int bar_busy, dji;
     int picture_pct, picture_want, fcc; /* as the video and the radio were started with; as chosen */
+    int audio_rec, luma_on;
     int pct, temp;
-    int left, top, given; /* the drawings' place on the screen; one was taken */
+    int left, top, w, h, given; /* the drawings' place and size on the screen; one was taken */
     uint32_t *px;
+    uint32_t *ar_px[3], *ar_dst; /* when picture_pct < 100: per-buffer w x h for SoftMesh's lit_[3]/due_[3] tracking */
+    unsigned ar_border_dirty;    /* atomic 3-bit mask: which GFX1 ring buffers need border clear */
     fpvos_ink dirty;
 };
+
+#if defined(__GNUC__) && !defined(__APPLE__)
+/* Optional VIO luma hook: if libkestrel_goggles.a exports kg_goggles_luma(), feed 30 Hz c2d 480x270 NV12 luma while AR is active. */
+void kg_goggles_luma(kg_goggles *g, const uint8_t *y, int w, int h, int stride, uint64_t cap_us) __attribute__((weak));
+#endif
 
 /* What a link carries at `mcs` and `mhz`, kbps; 0: not known. Open8030's link_rate_kbps() (MIT), which gives stock's figure: eight blocks
  * a cycle of 288 symbols x the modulation's bits, doubled per width step from 5 MHz (40 MHz are coded as 20 and take a shorter cycle), seven
@@ -359,6 +373,12 @@ static void ui_read_page(fpvos_ui *ui) {
     p->low_power = air.low_power;
     p->fcc = *fpvos_setting_text(TG_FPVOS_FCC_POWER_KEY, line, sizeof line) == '1';
     fpvos_setting_air_set(p->air);
+    const char *ar = fpvos_setting_text("audio_record", line, sizeof line);
+    const int audio_on = (*ar != '0');
+    if (audio_on != ui->audio_rec) {
+        ui->audio_rec = audio_on;
+        fpvos_srec_set_audio(ui->srec, audio_on);
+    }
 }
 
 /* The changes wait for the writer before them: a later one of the same setting takes its place */
@@ -514,6 +534,7 @@ static void on_present(void *ctx, const uint32_t *argb, const kg_rect *changed, 
         }
     }
     const uint32_t *px = whole ? argb : ui->px;
+    __atomic_store_n(&ui->ar_border_dirty, 7u, __ATOMIC_RELEASE); /* next AR entry at picture_pct < 100 clears outer border */
     const int gave = ui->given ? fpvos_video_overlay_show_dirty(ui->cfg.video, px, &ui->dirty) : fpvos_video_overlay_show(ui->cfg.video, px);
     if (gave == 0) ui->given = 1;
     else if (!ui->given) {
@@ -523,9 +544,49 @@ static void on_present(void *ctx, const uint32_t *argb, const kg_rect *changed, 
     ui->sent_us = ui_now_us() - t0 + 1u;
 }
 
-/* AR draws the layer itself, from the library's thread for it. It asks for none while on_present() runs */
-static int on_layer(void *ctx, uint32_t **argb) { return fpvos_video_overlay_buffer(((fpvos_ui *)ctx)->cfg.video, argb); }
-static void on_layer_show(void *ctx, int buffer) { (void)fpvos_video_overlay_flip(((fpvos_ui *)ctx)->cfg.video, buffer); }
+/* AR draws the layer itself, from the library's thread for it. It asks for none while on_present() runs.
+ * At Picture Size 100%, SoftMesh renders zero-copy directly into the GFX1 ION buffer.
+ * At Picture Size < 100%, SoftMesh renders w x h without gaps into ui->ar_px, and on_layer_show copies only the centered rows
+ * into the GFX1 ION buffer and flushes only rows [top, top + h). */
+static int on_layer(void *ctx, uint32_t **argb) {
+    fpvos_ui *ui = ctx;
+    if (ui->picture_pct == 100) return fpvos_video_overlay_buffer(ui->cfg.video, argb);
+    const int buf = fpvos_video_overlay_buffer(ui->cfg.video, &ui->ar_dst);
+    if (buf < 0 || buf >= 3 || !ui->ar_dst) return -1;
+    if (!ui->ar_px[buf]) {
+        ui->ar_px[buf] = calloc((size_t)ui->w * (size_t)ui->h, 4u);
+        if (!ui->ar_px[buf]) return -1;
+    }
+    *argb = ui->ar_px[buf];
+    return buf;
+}
+
+static void on_layer_show(void *ctx, int buffer) {
+    fpvos_ui *ui = ctx;
+    if (ui->picture_pct == 100) {
+        (void)fpvos_video_overlay_flip(ui->cfg.video, buffer);
+        return;
+    }
+    if (buffer < 0 || buffer >= 3 || !ui->ar_px[buffer] || !ui->ar_dst) return;
+    const unsigned bit = 1u << (unsigned)buffer;
+    const int clear_border = (__atomic_fetch_and(&ui->ar_border_dirty, ~bit, __ATOMIC_ACQ_REL) & bit) != 0u;
+    if (clear_border) memset(ui->ar_dst, 0, (size_t)FPVOS_INK_W * FPVOS_INK_H * 4u);
+    const size_t row_bytes = (size_t)ui->w * 4u;
+    for (int y = 0; y < ui->h; y++) {
+        memcpy(ui->ar_dst + (size_t)(ui->top + y) * FPVOS_INK_W + ui->left,
+               ui->ar_px[buffer] + (size_t)y * (size_t)ui->w, row_bytes);
+    }
+    if (clear_border) (void)fpvos_video_overlay_flip(ui->cfg.video, buffer); /* full sync so cleared border reaches VOP0 */
+    else (void)fpvos_video_overlay_flip_rows(ui->cfg.video, buffer, ui->top, ui->top + ui->h);
+}
+
+#if defined(__GNUC__) && !defined(__APPLE__)
+static void on_luma(const uint8_t *y, int w, int h, int stride, uint64_t cap_us, void *ctx) {
+    fpvos_ui *ui = ctx;
+    kg_goggles *kg = __atomic_load_n(&ui->kg, __ATOMIC_ACQUIRE);
+    if (kg && kg_goggles_luma) kg_goggles_luma(kg, y, w, h, stride, cap_us);
+}
+#endif
 
 /* This thread's time on a CPU: a drawing that took much longer waited for one */
 static uint64_t ui_cpu_us(void) {
@@ -817,6 +878,13 @@ static void ui_follow(fpvos_ui *ui, const kg_goggles_state *s, uint64_t now) {
     }
     /* Picture Size: the video starts anew with it; FCC Power: so does the radio, which reads it as it is loaded. Once the
      * menu is closed, the page is written, and not in flight, nor just after a link was lost in one. */
+#if defined(__GNUC__) && !defined(__APPLE__)
+    const int want_luma = kg_goggles_luma && __atomic_load_n(&ui->ar_ask, __ATOMIC_RELAXED) == 1;
+    if (want_luma != ui->luma_on) {
+        ui->luma_on = want_luma;
+        fpvos_video_set_luma_tap(ui->cfg.video, want_luma ? on_luma : NULL, want_luma ? ui : NULL, 33333u);
+    }
+#endif
     const int may = !ui->restart_asked && !s->takes_keys && !ui->binding && !ui->bind_asked && !ui->writer && !ui->changes.n;
     const int flying = s->armed == 1 || ui->fc_armed == 1 || (!ui->link.linked && ui->armed_at && now - ui->armed_at < 30000000u);
     if (ui->picture_want != ui->picture_pct && may && !flying) {
@@ -837,16 +905,24 @@ static kg_goggles *ui_open(fpvos_ui *ui) {
     snprintf(settings, sizeof settings, "%s/" UI_SETTINGS, ui->cfg.data_dir);
     fpvos_picture_dims(FPVOS_INK_W, FPVOS_INK_H, ui->picture_pct, &w, &h);
     ui->left = (FPVOS_INK_W - w) / 2 & ~1, ui->top = (FPVOS_INK_H - h) / 2 & ~1;
+    ui->w = w, ui->h = h, ui->ar_border_dirty = 7u;
     const kg_goggles_config c = {
         .assets = ui->assets, .settings = settings, .width = w, .height = h, .picture_size = ui->picture_pct, .recordings = TG_FPVOS_CARD_MEDIA_DIR,
         .channels = mhz, .channel_count = FPVOS_NCH, .mcs = mcs, .mcs_count = (int)(sizeof mcs / sizeof mcs[0]), .screen_hz = TG_S2DSP_BOARD_N3 ? 60 : 100,
         .restarted = getenv("FPVOS_RESTARTED") != NULL, .ctx = ui,
         .configurator = meets ? companion : NULL,
         .present = on_present, .air = on_air, .video_mode = on_video_mode, .ask = on_ask, .tone = on_tone,
-        .layer_begin = ui->picture_pct == 100 ? on_layer : NULL, .layer_show = on_layer_show, /* (the layer is the library's picture only then) */
+        .layer_begin = on_layer, .layer_show = on_layer_show,
     };
     const uint64_t t0 = ui_now_us();
+    /* Threads spawned inside kg_goggles_open (GogglesAr + SoftMesh workers) inherit nice +5 so AR never preempts radio/video. */
+    const id_t tid = (id_t)syscall(SYS_gettid);
+    errno = 0;
+    const int prev_prio = getpriority(PRIO_PROCESS, tid);
+    const int have_prio = (prev_prio != -1 || errno == 0);
+    if (have_prio) (void)setpriority(PRIO_PROCESS, tid, prev_prio + 5);
     kg_goggles *kg = kg_goggles_open(&c, why, sizeof why);
+    if (have_prio) (void)setpriority(PRIO_PROCESS, tid, prev_prio);
     if (kg) printf("join: ui: kestrel-gnd %s, open after %u ms\n", kg_goggles_version(), (unsigned)((ui_now_us() - t0) / 1000u));
     else printf("join: ui: no fpvOS UI: %s\n", why);
     return kg;
@@ -899,6 +975,10 @@ static void *ui_thread(void *arg) {
         ui_follow(ui, &s, now);
     }
     fpvos_companion_stop(companion);
+    if (ui->luma_on) {
+        ui->luma_on = 0;
+        fpvos_video_set_luma_tap(ui->cfg.video, NULL, NULL, 0u);
+    }
     /* DJI's UI is shown if ours gave up */
     if (__atomic_load_n(&ui->gone, __ATOMIC_ACQUIRE)) fpvos_video_show_ui(ui->cfg.video, FPVOS_UI_SHOWN);
     fpvos_video_claim_keys(ui->cfg.video, FPVOS_KEYS_NONE);
@@ -914,6 +994,7 @@ static void ui_free(fpvos_ui *ui) {
         if (ui->key_fd[i] >= 0) close(ui->key_fd[i]);
     fpvos_srec_free(ui->srec); /* finishes the file */
     pthread_mutex_destroy(&ui->mu);
+    for (int i = 0; i < 3; i++) free(ui->ar_px[i]);
     free(ui->px);
     free(ui);
 }
@@ -944,7 +1025,7 @@ fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) {
     char request[320];
     snprintf(request, sizeof request, "%s/fpvos/" TG_FPVOS_STREAM_REC_FILE, cfg->run_root);
     ui->srec = fpvos_srec_new(request, TG_FPVOS_CARD_MEDIA_DIR, TG_FPVOS_CARD_MOUNT, TG_FPVOS_RECORD_MAX_BYTES);
-    fpvos_srec_set_audio(ui->srec, 1); /* DVR audio on by default, matching fpvos_ui_menu.c */
+    ui->audio_rec = -1; /* ui_read_page() applies audio_record (default 1) */
     ui->picture_pct = ui->picture_want = fpvos_ui_picture_size(cfg->data_dir);
     ui_read_page(ui);
     ui->fcc = ui->page.fcc;
