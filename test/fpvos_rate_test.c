@@ -337,6 +337,32 @@ int main(void) {
     fpvos_key_lost(&k, at, f60);
     fpvos_key_broken(&k, at + 1u);
     assert(fpvos_key_due(&k, at + 1u));
+    /* a keyframe that is damaged itself: two sweeps, and no request */
+    k = (fpvos_key){ 0 };
+    fpvos_key_broken(&k, at);
+    assert(fpvos_key_due(&k, at) && fpvos_key_whole(&k, at += 85000u) == 85000u);
+    fpvos_key_hurt(&k, at, f60);
+    for (int i = 0; i < 34; i++) assert(!fpvos_key_due(&k, at) && !fpvos_key_picture(&k, at += f60));
+    assert(!fpvos_key_due(&k, at) && fpvos_key_picture(&k, at += f60) == 35u * f60 && !k.broken && !fpvos_key_due(&k, at + 9000000u));
+    /* the next loss is an ordinary one again */
+    fpvos_key_lost(&k, at, f60);
+    for (int i = 0; i < 17; i++) assert(!fpvos_key_picture(&k, at += f60));
+    assert(fpvos_key_picture(&k, at += f60) && !k.broken);
+    /* another loss in between: what is left has to do for all 34, else a keyframe */
+    for (int n = 1; n < 30; n += 4) {
+        const uint64_t t0 = at += 9000000u;
+        fpvos_key_hurt(&k, at, f60);
+        for (int i = 0; i < n; i++) (void)fpvos_key_picture(&k, at += f60);
+        fpvos_key_lost(&k, at, f60);
+        assert(!k.refresh == (at + 35u * f60 > t0 + FPVOS_KEY_MEND_US) && fpvos_key_due(&k, at) == !k.refresh);
+        (void)fpvos_key_whole(&k, at);
+    }
+    /* pictures stop, or the refresh does not do: a keyframe */
+    fpvos_key_hurt(&k, at += 9000000u, f60);
+    assert(!fpvos_key_due(&k, at + FPVOS_KEY_STILL_US - 1u) && fpvos_key_due(&k, at + FPVOS_KEY_STILL_US));
+    k = (fpvos_key){ 0 };
+    fpvos_key_hurt(&k, at, 0u);
+    assert(fpvos_key_due(&k, at));
 
     assert(fpvos_rate_quality(0, 0) == 0 && fpvos_rate_quality(300, 0) == 100 && fpvos_rate_quality(100, 1) == 80);
     assert(fpvos_rate_quality(100, 5) == 55 && fpvos_rate_quality(100, 100) == 1);
