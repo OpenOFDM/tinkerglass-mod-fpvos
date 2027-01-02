@@ -1,0 +1,37 @@
+diff --git a/app/goggles_ar.cpp b/app/goggles_ar.cpp
+index ab8e4e1..8fdcc2c 100644
+--- a/app/goggles_ar.cpp
++++ b/app/goggles_ar.cpp
+@@ -545,7 +545,7 @@ void GogglesAr::run() {
+         const uint64_t began = monotonic_us();
+         auto all = std::make_shared<armod::Library>();
+         all->load_builtin();
+-        armod::ModScene::flat_triangles = 8000;
++        armod::ModScene::flat_triangles = c_.screen_hz <= 60 ? 4000 : 8000;
+         std::error_code e;
+         std::filesystem::create_directories(dir_, e);
+         armod::Saves::instance().keep_in(dir_ + "/mod-saves");
+@@ -581,7 +581,7 @@ void GogglesAr::run() {
+                 period = gap[gap.size() / 2];
+                 const uint64_t way = wait[wait.size() / 2];
+                 const uint64_t lead = uint64_t(s_ ? s_->work_us : 12000) + kSpareUs + kFlipUs;
+-                const uint64_t step = period < 15000 ? 2 * period : period;
++                const uint64_t step = (period < 15000 || (c_.screen_hz <= 60 && period < 18000)) ? 2 * period : period;
+                 if (period < 4000 || period > 60000) any = draw = false;
+                 else {
+                     target = shots_.back().capture;
+diff --git a/armod/program.cpp b/armod/program.cpp
+index 9e2ba12..fbee284 100644
+--- a/armod/program.cpp
++++ b/armod/program.cpp
+@@ -198,8 +198,8 @@ bool Process::start(const std::string& elf, Box box, const BoxLimits& lim, std::
+ #ifdef __linux__
+             if (elsewhere) syscall(SYS_sched_setaffinity, 0, sizeof cpus, &cpus);   // (none of them there: it stays where it is)
+ #endif
+-            // (and after them: one that never rests has only what the video and the HUD leave)
+-            syscall(SYS_setpriority, 0 /* PRIO_PROCESS */, 0, 10);
++            // (and after them: same nice +5 as fpvos-ar/SoftMesh so SoftMesh never starves the script host)
++            syscall(SYS_setpriority, 0 /* PRIO_PROCESS */, 0, 5);
+             if (setrlimit(RLIMIT_AS, &as) < 0) fail_child("memory");
+             setrlimit(RLIMIT_CORE, &none);
+             setrlimit(RLIMIT_FSIZE, &none);
