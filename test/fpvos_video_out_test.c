@@ -189,6 +189,11 @@ static void *layers(void *arg) {
     const int ar_idx = fpvos_video_overlay_buffer(v, &ar_buf);
     assert(ar_idx >= 0 && ar_idx < 3 && ar_buf != NULL);
     assert(fpvos_video_overlay_flip_rows(v, ar_idx, 108, 972) == 0 && over() == 2u);
+    /* Stale buffer index must be rejected without writing */
+    assert(fpvos_video_overlay_blit_rows(v, ar_idx, argb, 192, 108, 1536, 864, 1) != 0 && over() == 2u);
+    const int ar_idx2 = fpvos_video_overlay_buffer(v, &ar_buf);
+    assert(ar_idx2 >= 0 && ar_idx2 < 3 && ar_idx2 != ar_idx);
+    assert(fpvos_video_overlay_blit_rows(v, ar_idx2, argb, 192, 108, 1536, 864, 1) == 0 && over() == 3u);
     int luma_n = 0;
     fpvos_video_set_luma_tap(v, take_luma, &luma_n, 0u);
     whole(v, 1920, 1080, 10, 10);

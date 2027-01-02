@@ -65,6 +65,9 @@ int fpvos_video_overlay_show_dirty(fpvos_video_out *v, const uint32_t *argb, con
 int fpvos_video_overlay_buffer(fpvos_video_out *v, uint32_t **argb);
 int fpvos_video_overlay_flip(fpvos_video_out *v, int buffer);
 int fpvos_video_overlay_flip_rows(fpvos_video_out *v, int buffer, int y0, int y1);
+/* Copy a w x h ARGB8888 sub-image into (x, y) of `buffer` and flip atomically under over_mu (for Picture Size < 100%).
+ * Returns -1 without writing if `buffer` is no longer the next ring buffer. */
+int fpvos_video_overlay_blit_rows(fpvos_video_out *v, int buffer, const uint32_t *src, int x, int y, int w, int h, int clear_border);
 
 /* Submit one Annex-B Access Unit (H.265/H.264 NAL units with 00 00 00 01). */
 int fpvos_video_submit_au(fpvos_video_out *v, const uint8_t *au, size_t len, uint64_t pts_us);

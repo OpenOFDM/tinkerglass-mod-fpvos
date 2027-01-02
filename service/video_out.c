@@ -145,6 +145,7 @@ struct fpvos_video_out {
     int ui_shown;       /* FPVOS_UI_*: what the lease lets the UI show over the picture */
     int keys;           /* FPVOS_KEYS_*: the buttons the lease keeps from the UI. Both under lease_mu */
     pthread_mutex_t lease_mu;
+    pthread_mutex_t over_mu; /* serializes GFX1 overlay_push / overlay_buffer / overlay_flip / blit_rows */
     void *over[N_OVER_BUFS], *over_va[N_OVER_BUFS];
     int8_t over_plane;  /* -1: no layer */
     int over_next;
@@ -154,15 +155,12 @@ struct fpvos_video_out {
     video_dec *dec;     /* the decoders' program */
     atomic_int dec_gone, dec_dead; /* it ended by itself; the decoder for whole pictures did not start */
     video_buf buf[N_BUFS]; /* under mu */
-    pthread_mutex_t     luma_mu; /* serializes luma_cb teardown & c2d access */
+    pthread_mutex_t     luma_mu; /* serializes luma_cb teardown against enlarge_worker */
     fpvos_video_luma_cb luma_cb;
     void               *luma_ctx;
     uint32_t            luma_interval_us;
     uint64_t            luma_last_us;
-    fpvos_enlarge       luma_c2d;
-    int                 luma_c2d_open, luma_c2d_tried;
-    void               *luma_desc;
-    void               *luma_va;
+    void               *luma_desc; /* allocated via make_shown(), retired on fpvos_video_again() */
     int buf_n;
     int paused, working; /* under mu: nobody takes a picture up; who has one in hand */
     int w, h, stride;
@@ -519,6 +517,7 @@ static int overlay_mem_sync_ink(fpvos_video_out *v, int idx, const fpvos_ink *st
 static int overlay_push(fpvos_video_out *v, const uint32_t *argb, const fpvos_ink *dirty) {
     _Static_assert(PANEL_W == FPVOS_INK_W && PANEL_H == FPVOS_INK_H, "fpvos_layers.h is for another screen");
     if (!v || v->over_plane < 0) return -1;
+    pthread_mutex_lock(&v->over_mu);
     /* in turn: at a few pictures a second, or 30 of the panels moving, the one before last is long off the panel */
     const int i = v->over_next;
     v->over_next = (i + 1) % N_OVER_BUFS;
@@ -530,8 +529,9 @@ static int overlay_push(fpvos_video_out *v, const uint32_t *argb, const fpvos_in
     const int sync_rc = dirty ? overlay_mem_sync_ink(v, i, &v->over_stale[i])
                               : overlay_mem_sync_rows(v, i, 0, PANEL_H);
     fpvos_ink_reset(&v->over_stale[i]);
-    if (sync_rc != 0) return -1;
-    return H.push_frame(v->disp, v->over_plane, v->over[i]) == 0 ? 0 : -1;
+    const int rc = sync_rc == 0 && H.push_frame(v->disp, v->over_plane, v->over[i]) == 0 ? 0 : -1;
+    pthread_mutex_unlock(&v->over_mu);
+    return rc;
 }
 
 int fpvos_video_overlay_show(fpvos_video_out *v, const uint32_t *argb) { return overlay_push(v, argb, NULL); }
@@ -542,25 +542,55 @@ int fpvos_video_overlay_show_dirty(fpvos_video_out *v, const uint32_t *argb, con
 
 int fpvos_video_overlay_buffer(fpvos_video_out *v, uint32_t **argb) {
     if (!v || v->over_plane < 0) return -1;
-    *argb = v->over_va[v->over_next];
-    return v->over_next;
+    pthread_mutex_lock(&v->over_mu);
+    const int idx = v->over_next;
+    *argb = v->over_va[idx];
+    pthread_mutex_unlock(&v->over_mu);
+    return idx;
 }
 
 int fpvos_video_overlay_flip_rows(fpvos_video_out *v, int buffer, int y0, int y1) {
-    if (!v || v->over_plane < 0 || buffer != v->over_next) return -1;
+    if (!v || v->over_plane < 0) return -1;
+    pthread_mutex_lock(&v->over_mu);
+    if (buffer != v->over_next) {
+        pthread_mutex_unlock(&v->over_mu);
+        return -1;
+    }
     v->over_next = (buffer + 1) % N_OVER_BUFS;
     fpvos_ink_full(&v->over_stale[buffer]);
-    if (overlay_mem_sync_rows(v, buffer, y0, y1) != 0) return -1;
-    return H.push_frame(v->disp, v->over_plane, v->over[buffer]) == 0 ? 0 : -1;
+    const int rc = overlay_mem_sync_rows(v, buffer, y0, y1) == 0 && H.push_frame(v->disp, v->over_plane, v->over[buffer]) == 0 ? 0 : -1;
+    pthread_mutex_unlock(&v->over_mu);
+    return rc;
 }
 
 int fpvos_video_overlay_flip(fpvos_video_out *v, int buffer) {
     return fpvos_video_overlay_flip_rows(v, buffer, 0, PANEL_H);
 }
 
+int fpvos_video_overlay_blit_rows(fpvos_video_out *v, int buffer, const uint32_t *src, int x, int y, int w, int h, int clear_border) {
+    if (!v || v->over_plane < 0 || !src || x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > PANEL_W || y + h > PANEL_H) return -1;
+    pthread_mutex_lock(&v->over_mu);
+    if (buffer != v->over_next || !v->over_va[buffer]) {
+        pthread_mutex_unlock(&v->over_mu);
+        return -1;
+    }
+    uint32_t *dst = (uint32_t *)v->over_va[buffer];
+    if (clear_border) memset(dst, 0, (size_t)PANEL_W * PANEL_H * 4u);
+    const size_t row_bytes = (size_t)w * 4u;
+    for (int r = 0; r < h; r++)
+        memcpy(dst + (size_t)(y + r) * PANEL_W + x, src + (size_t)r * (size_t)w, row_bytes);
+    v->over_next = (buffer + 1) % N_OVER_BUFS;
+    fpvos_ink_full(&v->over_stale[buffer]);
+    const int sync_rc = clear_border ? overlay_mem_sync_rows(v, buffer, 0, PANEL_H)
+                                     : overlay_mem_sync_rows(v, buffer, y, y + h);
+    const int rc = sync_rc == 0 && H.push_frame(v->disp, v->over_plane, v->over[buffer]) == 0 ? 0 : -1;
+    pthread_mutex_unlock(&v->over_mu);
+    return rc;
+}
+
 void fpvos_video_set_luma_tap(fpvos_video_out *v, fpvos_video_luma_cb cb, void *ctx, uint32_t min_interval_us) {
     if (!v) return;
-    /* Hold luma_mu so teardown (cb == NULL) waits for any in-flight luma_cb to finish before caller frees ctx. */
+    /* Hold luma_mu so teardown (cb == NULL) waits for any in-flight luma_cb in enlarge_worker to finish. */
     pthread_mutex_lock(&v->luma_mu);
     pthread_mutex_lock(&v->mu);
     v->luma_cb = cb;
@@ -568,25 +598,6 @@ void fpvos_video_set_luma_tap(fpvos_video_out *v, fpvos_video_luma_cb cb, void *
     v->luma_interval_us = min_interval_us;
     v->luma_last_us = 0u;
     pthread_mutex_unlock(&v->mu);
-    if (cb && !v->luma_c2d_tried && g_hal_lib && v->ion) {
-        v->luma_c2d_tried = 1;
-        if (fpvos_enlarge_open(&v->luma_c2d, g_hal_lib, AR_LUMA_W) == 0) {
-            const uint32_t y_sz = AR_LUMA_STRIDE * AR_LUMA_H;
-            const long pg = sysconf(_SC_PAGESIZE);
-            const uint32_t total_sz = align_up(y_sz + y_sz / 2u, pg > 0 ? (uint32_t)pg : 4096u);
-            void *f = calloc(1, FRM_DESC_SZ);
-            if (f && H.mem_alloc(v->ion, (void **)((uint8_t *)f + FRM_MEM), total_sz, 0x80, 0, 0) == 0 &&
-                H.mem_map(PTR(f, FRM_MEM), &v->luma_va) == 0 && v->luma_va) {
-                hal_frame_describe(f, AR_LUMA_W, AR_LUMA_H, AR_LUMA_STRIDE);
-                U32(f, FRM_VALID_A) = y_sz;
-                U32(f, FRM_VALID_B) = y_sz / 2u;
-                v->luma_desc = f;
-                v->luma_c2d_open = 1;
-            } else {
-                free(f);
-            }
-        }
-    }
     pthread_mutex_unlock(&v->luma_mu);
 }
 
@@ -791,34 +802,17 @@ static void show_picture(fpvos_video_out *v, void *desc, uint64_t pts, uint64_t 
         v->ready_pts = pts;
         v->ready_us = now;
     }
-    uint64_t cap_us = 0u;
-    void *luma_va = NULL;
-    int do_luma = 0;
-    for (int i = 0; i < N_TIMINGS; i++) {
+    for (int i = 0; !v->follow && v->lead_fastest > 0.0 && v->arrived_n < N_ARRIVED && i < N_TIMINGS; i++) {
         if (!v->captured[i].us || v->captured[i].pts != pts) continue;
-        cap_us = v->captured[i].us;
-        if (!v->follow && v->lead_fastest > 0.0 && v->arrived_n < N_ARRIVED) {
-            v->arrived[v->arrived_n++] = (fpvos_lead_arrival){ .t_us = now, .cap_us = cap_us };
-            v->captured[i].us = 0u;
-        }
+        v->arrived[v->arrived_n++] = (fpvos_lead_arrival){ .t_us = now, .cap_us = v->captured[i].us };
+        v->captured[i].us = 0u;
         break;
-    }
-    if (v->luma_cb && now - v->luma_last_us >= v->luma_interval_us) {
-        for (int b = 0; b < v->buf_n; b++) {
-            if (v->buf[b].desc == desc && v->buf[b].va) {
-                luma_va = v->buf[b].va;
-                do_luma = 1;
-                v->luma_last_us = now;
-                break;
-            }
-        }
     }
     pthread_mutex_unlock(&v->mu);
 
     if (v->box) move_layer(v, desc);
     else if (atomic_exchange(&v->place_due, 0)) (void)place(v, v->show_w, v->show_h);
-    const int push_ok = slot >= 0 && H.push_frame(v->disp, v->plane, desc) == 0;
-    if (!push_ok) {
+    if (slot < 0 || H.push_frame(v->disp, v->plane, desc) != 0) {
         if (slot >= 0) {
             pthread_mutex_lock(&v->mu);
             v->held[slot].fb = NULL;
@@ -826,32 +820,6 @@ static void show_picture(fpvos_video_out *v, void *desc, uint64_t pts, uint64_t 
         }
         atomic_fetch_add(&v->errors, 1);
         release_shown(v, desc);
-        return;
-    }
-
-    /* Run throttled luma tap AFTER H.push_frame so it never adds glass-to-glass display latency.
-     * `desc` stays pinned in v->held[slot] until the next vsync; luma_mu serializes teardown and c2d access. */
-    if (do_luma && luma_va) {
-        pthread_mutex_lock(&v->luma_mu);
-        fpvos_video_luma_cb luma_cb = v->luma_cb;
-        void *luma_ctx = v->luma_ctx;
-        if (luma_cb) {
-            int c2d_ok = 0;
-            if (v->luma_c2d_open && v->luma_desc && v->luma_va) {
-                if (fpvos_enlarge_scaled(&v->luma_c2d, v->luma_desc, desc, AR_LUMA_W, AR_LUMA_H) == 0) {
-                    if (H.mem_sync) (void)H.mem_sync(PTR(v->luma_desc, FRM_MEM), 0);
-                    luma_cb((const uint8_t *)v->luma_va, AR_LUMA_W, AR_LUMA_H, AR_LUMA_STRIDE, cap_us ? cap_us : pts, luma_ctx);
-                    c2d_ok = 1;
-                } else {
-                    v->luma_c2d_open = 0;
-                }
-            }
-            if (!c2d_ok) {
-                if (H.mem_sync) (void)H.mem_sync(PTR(desc, FRM_MEM), 0);
-                luma_cb((const uint8_t *)luma_va, (int)U32(desc, FRM_W), (int)U32(desc, FRM_H), (int)U32(desc, FRM_STRIDE), cap_us ? cap_us : pts, luma_ctx);
-            }
-        }
-        pthread_mutex_unlock(&v->luma_mu);
     }
 }
 
@@ -1245,12 +1213,26 @@ static void *enlarge_worker(void *arg) {
         if (b >= 0) busy[b] = 1;
         void *still = v->still_is == STILL_ASKED && !v->engine_failed ? v->still : NULL;
         if (still) v->still_is = STILL_DRAWN;
+        const uint64_t t_now = mono_us();
+        void *luma = (v->luma_cb && v->luma_desc && !v->engine_failed && t_now - v->luma_last_us >= v->luma_interval_us) ? v->luma_desc : NULL;
+        const uint8_t *luma_va = luma ? buf_seen(v, luma) : NULL;
+        uint64_t luma_cap = 0u;
+        if (luma && luma_va) {
+            v->luma_last_us = t_now;
+            const uint64_t fpts = U64(from, FRM_PTS);
+            for (int i = 0; i < N_TIMINGS; i++) {
+                if (v->captured[i].us && v->captured[i].pts == fpts) { luma_cap = v->captured[i].us; break; }
+            }
+        } else {
+            luma = NULL;
+        }
         v->working++;
         pthread_mutex_unlock(&v->mu);
         const uint64_t pts = U64(from, FRM_PTS);
         int failed = 0;
-        /* `from` is still ours. If this fails, it is not tried again, and the picture goes on as ever */
+        /* `from` is pinned under v->working++: safe for single-thread v->enlarge C2D scaling (still + luma + big/slot). */
         const int no_still = still ? fpvos_enlarge_scaled(&v->enlarge, still, from, v->slot_w, v->slot_h) : 0;
+        const int luma_ok = luma ? (fpvos_enlarge_scaled(&v->enlarge, luma, from, AR_LUMA_W, AR_LUMA_H) == 0) : 0;
         if (b >= 0) failed = v->enlarge.n == v->big_limit ? -1 :
             fpvos_enlarge_scaled(&v->enlarge, to[b], from, slot ? v->slot_w : v->show_w, slot ? v->slot_h : v->show_h);
         if (atomic_load(&v->stop)) { /* the display may be closed */
@@ -1268,6 +1250,14 @@ static void *enlarge_worker(void *arg) {
                 release_shown(v, to[b]);
             }
             picture_ready(v, from, pts, mono_us());
+        }
+        if (luma_ok && luma_va) {
+            pthread_mutex_lock(&v->luma_mu);
+            if (v->luma_cb) {
+                if (H.mem_sync) (void)H.mem_sync(PTR(luma, FRM_MEM), 0);
+                v->luma_cb(luma_va, AR_LUMA_W, AR_LUMA_H, align_up(AR_LUMA_W, STRIDE_ALIGN), luma_cap ? luma_cap : pts, v->luma_ctx);
+            }
+            pthread_mutex_unlock(&v->luma_mu);
         }
         pthread_mutex_lock(&v->mu);
         if (failed) v->engine_failed = 1;
@@ -1298,8 +1288,9 @@ static void whole_frame(fpvos_video_out *v, void *desc) {
 
     pthread_mutex_lock(&v->mu);
     const int boxed = v->box && (v->slot_on || v->still_is == STILL_ASKED) && !v->engine_failed;
+    const int want_luma = v->luma_cb && v->luma_desc && v->engine && !v->engine_failed && (now - v->luma_last_us >= v->luma_interval_us);
     pthread_mutex_unlock(&v->mu);
-    if (!v->big && !boxed) {
+    if (!v->big && !boxed && !want_luma) {
         picture_ready(v, desc, U64(desc, FRM_PTS), now);
         return;
     }
@@ -1633,6 +1624,7 @@ static int output_start(fpvos_video_out *v) {
     for (int i = 0; v->box && v->engine && i < N_BIG_BUFS; i++)
         if (!(v->slot_frame[i] = make_shown(v, v->slot_w, v->slot_h))) return -1;
     if (v->box && v->engine && !(v->still = make_shown(v, v->slot_w, v->slot_h))) return -1;
+    if (v->box && v->engine && !(v->luma_desc = make_shown(v, AR_LUMA_W, AR_LUMA_H))) return -1;
     if ((v->big || v->strips_n || (v->box && v->engine)) && !v->engine_runs) {
         if (start_helper(v, enlarge_worker) != 0) return -1;
         v->engine_runs = 1;
@@ -1650,6 +1642,7 @@ fpvos_video_out *fpvos_video_open(int codec, int width, int height, int hide_gui
     v->hide_fd = -1;
     v->over_plane = -1;
     pthread_mutex_init(&v->lease_mu, NULL);
+    pthread_mutex_init(&v->over_mu, NULL);
     v->panel.guard = -1;
     v->plane = PLANE_VIDEO0;
     v->w = width;
@@ -1814,6 +1807,7 @@ int fpvos_video_again(fpvos_video_out *v, int codec, int width, int height, int 
     retire(v, v->slot_frame, N_BIG_BUFS);
     memset(v->slot_busy, 0, sizeof v->slot_busy);
     retire(v, &v->still, 1);
+    retire(v, &v->luma_desc, 1);
     v->still_is = STILL_NONE;
     memset(v->strm_busy, 0, sizeof v->strm_busy);
     memset(v->joined_busy, 0, sizeof v->joined_busy);
@@ -1895,7 +1889,7 @@ void fpvos_video_close(fpvos_video_out *v) {
     pthread_mutex_destroy(&v->mu);
     pthread_mutex_destroy(&v->luma_mu);
     pthread_mutex_destroy(&v->lease_mu);
-    free(v->luma_desc);
+    pthread_mutex_destroy(&v->over_mu);
     free(v->lead_run);
     free(v);
 }

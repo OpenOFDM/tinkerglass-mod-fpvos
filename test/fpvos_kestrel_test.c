@@ -54,6 +54,9 @@ int fpvos_video_overlay_show(fpvos_video_out *v, const uint32_t *argb) {
 int fpvos_video_overlay_buffer(fpvos_video_out *v, uint32_t **argb) { (void)v; (void)argb; return -1; } /* (AR is off here; the library's own test has it on) */
 int fpvos_video_overlay_flip(fpvos_video_out *v, int buffer) { (void)v; (void)buffer; return -1; }
 int fpvos_video_overlay_flip_rows(fpvos_video_out *v, int buffer, int y0, int y1) { (void)v; (void)buffer; (void)y0; (void)y1; return -1; }
+int fpvos_video_overlay_blit_rows(fpvos_video_out *v, int buffer, const uint32_t *src, int x, int y, int w, int h, int clear_border) {
+    (void)v; (void)buffer; (void)src; (void)x; (void)y; (void)w; (void)h; (void)clear_border; return -1;
+}
 void fpvos_video_set_luma_tap(fpvos_video_out *v, fpvos_video_luma_cb cb, void *ctx, uint32_t min_interval_us) { (void)v; (void)cb; (void)ctx; (void)min_interval_us; }
 int fpvos_video_overlay_show_dirty(fpvos_video_out *v, const uint32_t *argb, const fpvos_ink *dirty) {
     (void)v;

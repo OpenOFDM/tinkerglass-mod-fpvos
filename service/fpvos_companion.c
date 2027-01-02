@@ -22,6 +22,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "tg_contract.h"
 #include "tg_stream.h"
 
 #define HEADER     36u
@@ -96,8 +97,12 @@ static int find_device(fpvos_companion *c) {
     put32(body, TEXT_MAX);
     snprintf((char *)body + 4, 32, "%s", c->version);
     snprintf((char *)body + 36, 32, "fpvOS mod");
-    snprintf((char *)body + 168, 32, "fpvos-goggles3"); /* the same on all of them: no number of the goggles' */
+    snprintf((char *)body + 168, 32, "fpvos-goggles3"); /* driver id in fpvOS Companion */
+#if defined(TG_S2DSP_BOARD_N3) && TG_S2DSP_BOARD_N3
+    snprintf((char *)body + 200, 32, "DJI_GOGGLES_N3");
+#else
     snprintf((char *)body + 200, 32, "DJI_GOGGLES_3");
+#endif
     snprintf((char *)body + 236, 64, "normal mode");
     return answer(c, FIND_DEVICE, 300);
 }

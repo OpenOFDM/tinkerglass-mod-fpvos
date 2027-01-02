@@ -87,6 +87,7 @@ struct fpvos_ui {
     int ar_ask;       /* atomic: fpvos_ui_ar() */
     uint64_t osd_us;  /* atomic: when the air unit's last OSD screen came */
     kg_goggles *kg;   /* atomic: open, for the receiver's threads */
+    int kg_users;     /* atomic: in-flight fpvos_ui_au / fpvos_ui_strip readers drained before kg_goggles_close */
     fpvos_srec *srec; /* the camera stream recorder */
 
     pthread_mutex_t mu; /* guards screen, parser, and what waits below */
@@ -121,8 +122,8 @@ struct fpvos_ui {
     int pct, temp;
     int left, top, w, h, given; /* the drawings' place and size on the screen; one was taken */
     uint32_t *px;
-    uint32_t *ar_px[3], *ar_dst; /* when picture_pct < 100: per-buffer w x h for SoftMesh's lit_[3]/due_[3] tracking */
-    unsigned ar_border_dirty;    /* atomic 3-bit mask: which GFX1 ring buffers need border clear */
+    uint32_t *ar_px[3];       /* when picture_pct < 100: per-buffer w x h for SoftMesh's lit_[3]/due_[3] tracking */
+    unsigned ar_border_dirty; /* atomic 3-bit mask: which GFX1 ring buffers need border clear */
     fpvos_ink dirty;
 };
 
@@ -279,8 +280,10 @@ void fpvos_ui_air_bytes(fpvos_ui *ui, const uint8_t *data, size_t len) {
 
 int fpvos_ui_au(fpvos_ui *ui, const uint8_t *annexb, size_t len, int keyframe, uint64_t time_us) {
     if (!ui) return 0;
+    __atomic_add_fetch(&ui->kg_users, 1, __ATOMIC_ACQ_REL);
     kg_goggles *kg = __atomic_load_n(&ui->kg, __ATOMIC_ACQUIRE);
     if (kg) kg_goggles_picture(kg, annexb, len);
+    __atomic_sub_fetch(&ui->kg_users, 1, __ATOMIC_RELEASE);
     if (!ui->srec) return 0;
     fpvos_srec_au(ui->srec, annexb, len, keyframe, time_us);
     return fpvos_srec_wants_key(ui->srec);
@@ -288,8 +291,10 @@ int fpvos_ui_au(fpvos_ui *ui, const uint8_t *annexb, size_t len, int keyframe, u
 
 void fpvos_ui_strip(fpvos_ui *ui, const uint8_t *annexb, size_t len) {
     if (!ui) return;
+    __atomic_add_fetch(&ui->kg_users, 1, __ATOMIC_ACQ_REL);
     kg_goggles *kg = __atomic_load_n(&ui->kg, __ATOMIC_ACQUIRE);
     if (kg) kg_goggles_picture(kg, annexb, len);
+    __atomic_sub_fetch(&ui->kg_users, 1, __ATOMIC_RELEASE);
 }
 
 void fpvos_ui_audio(fpvos_ui *ui, const uint8_t *data, size_t len, int port) {
@@ -551,8 +556,9 @@ static void on_present(void *ctx, const uint32_t *argb, const kg_rect *changed, 
 static int on_layer(void *ctx, uint32_t **argb) {
     fpvos_ui *ui = ctx;
     if (ui->picture_pct == 100) return fpvos_video_overlay_buffer(ui->cfg.video, argb);
-    const int buf = fpvos_video_overlay_buffer(ui->cfg.video, &ui->ar_dst);
-    if (buf < 0 || buf >= 3 || !ui->ar_dst) return -1;
+    uint32_t *unused = NULL;
+    const int buf = fpvos_video_overlay_buffer(ui->cfg.video, &unused);
+    if (buf < 0 || buf >= 3) return -1;
     if (!ui->ar_px[buf]) {
         ui->ar_px[buf] = calloc((size_t)ui->w * (size_t)ui->h, 4u);
         if (!ui->ar_px[buf]) return -1;
@@ -567,17 +573,11 @@ static void on_layer_show(void *ctx, int buffer) {
         (void)fpvos_video_overlay_flip(ui->cfg.video, buffer);
         return;
     }
-    if (buffer < 0 || buffer >= 3 || !ui->ar_px[buffer] || !ui->ar_dst) return;
+    if (buffer < 0 || buffer >= 3 || !ui->ar_px[buffer]) return;
     const unsigned bit = 1u << (unsigned)buffer;
     const int clear_border = (__atomic_fetch_and(&ui->ar_border_dirty, ~bit, __ATOMIC_ACQ_REL) & bit) != 0u;
-    if (clear_border) memset(ui->ar_dst, 0, (size_t)FPVOS_INK_W * FPVOS_INK_H * 4u);
-    const size_t row_bytes = (size_t)ui->w * 4u;
-    for (int y = 0; y < ui->h; y++) {
-        memcpy(ui->ar_dst + (size_t)(ui->top + y) * FPVOS_INK_W + ui->left,
-               ui->ar_px[buffer] + (size_t)y * (size_t)ui->w, row_bytes);
-    }
-    if (clear_border) (void)fpvos_video_overlay_flip(ui->cfg.video, buffer); /* full sync so cleared border reaches VOP0 */
-    else (void)fpvos_video_overlay_flip_rows(ui->cfg.video, buffer, ui->top, ui->top + ui->h);
+    if (fpvos_video_overlay_blit_rows(ui->cfg.video, buffer, ui->ar_px[buffer], ui->left, ui->top, ui->w, ui->h, clear_border) != 0 && clear_border)
+        __atomic_fetch_or(&ui->ar_border_dirty, bit, __ATOMIC_RELEASE); /* flip was rejected; retry border clear next time */
 }
 
 #if defined(__GNUC__) && !defined(__APPLE__)
@@ -915,11 +915,13 @@ static kg_goggles *ui_open(fpvos_ui *ui) {
         .layer_begin = on_layer, .layer_show = on_layer_show,
     };
     const uint64_t t0 = ui_now_us();
-    /* Threads spawned inside kg_goggles_open (GogglesAr + SoftMesh workers) inherit nice +5 so AR never preempts radio/video. */
-    const id_t tid = (id_t)syscall(SYS_gettid);
+    /* On-device (root): threads spawned inside kg_goggles_open (GogglesAr + SoftMesh workers) inherit nice +5
+     * so AR never preempts radio/video, while ui_thread restores prev_prio cleanly. Skipped unprivileged (host tests). */
+    const int can_nice = geteuid() == 0;
+    const id_t tid = can_nice ? (id_t)syscall(SYS_gettid) : 0;
     errno = 0;
-    const int prev_prio = getpriority(PRIO_PROCESS, tid);
-    const int have_prio = (prev_prio != -1 || errno == 0);
+    const int prev_prio = can_nice ? getpriority(PRIO_PROCESS, tid) : 0;
+    const int have_prio = can_nice && (prev_prio != -1 || errno == 0);
     if (have_prio) (void)setpriority(PRIO_PROCESS, tid, prev_prio + 5);
     kg_goggles *kg = kg_goggles_open(&c, why, sizeof why);
     if (have_prio) (void)setpriority(PRIO_PROCESS, tid, prev_prio);
@@ -1051,8 +1053,9 @@ void fpvos_ui_stop(fpvos_ui *ui) {
     ui_write_page(ui); /* what was chosen last */
     kg_goggles *kg = ui->kg;
     pthread_mutex_lock(&ui->mu);
-    __atomic_store_n(&ui->kg, NULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&ui->kg, NULL, __ATOMIC_SEQ_CST);
     pthread_mutex_unlock(&ui->mu);
+    while (__atomic_load_n(&ui->kg_users, __ATOMIC_ACQUIRE) > 0) usleep(100);
     kg_goggles_close(kg);
     if (ui->writer) (void)waitpid(ui->writer, NULL, 0);
     ui_free(ui);
