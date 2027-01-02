@@ -325,7 +325,7 @@
       "label": "HUD and menu",
       "default": "Automatic",
       "options": ["Automatic", "Reception HUD", "fpvOS"],
-      "help": "fpvOS: full HUD, button menu and Stats screen. Automatic is fpvOS. Reception HUD keeps DJI's screen, with a small strip for the link. Read at session start."
+      "help": "fpvOS (and Automatic): full HUD, menu and Stats. Reception HUD keeps DJI's screen with a link strip. Read at start."
     },
     "hud_side": {
       "type": "enum",
@@ -333,7 +333,7 @@
       "default": "Center",
       "options": ["Center", "Right", "Left", "Off"],
       "live": true,
-      "help": "Antennas, channel, signal level and goggles battery. Green, amber and red say how much gets lost. Center draws a slim single-row strip at the top or bottom edge, Right and Left a compact one at that side. Hides under DJI's menus, takes no button, and is in recordings."
+      "help": "Antennas, channel, signal and battery. Center is a slim top/bottom strip; Left/Right is a side box. Hides under DJI menus."
     },
     "hud_vpos": {
       "type": "enum",
@@ -341,7 +341,7 @@
       "default": "Top",
       "options": ["Top", "Middle", "Bottom"],
       "live": true,
-      "help": "Top, Middle or Bottom with Left and Right. With Center: the bottom edge with Bottom, else the top."
+      "help": "Top, Middle or Bottom with Left and Right. With Center: bottom edge with Bottom, else top."
     },
     "hud_size": {
       "type": "enum",
@@ -356,21 +356,21 @@
       "label": "Tones",
       "default": true,
       "live": true,
-      "help": "Beeps during a session: recording start (1), stop (2), fail (3), paired (long), low/critical aircraft battery (1/3). Goggles' own battery warning stays."
+      "help": "Session beeps: rec start (1), stop (2), fail (3), paired (long), low/crit battery (1/3)."
     },
     "audio_record": {
       "type": "bool",
       "label": "Record audio",
       "default": true,
       "live": true,
-      "help": "Record air-unit microphone audio into FPV MP4 and SCREEN MOV recordings when the air unit supports it."
+      "help": "Record air-unit mic audio into FPV MP4 and SCREEN MOV when supported."
     },
     "ar_demo": {
       "type": "bool",
       "label": "AR Demo mode (no GPS)",
       "default": false,
       "live": true,
-      "help": "Feed synthetic GPS, barometer, and attitude telemetry into the AR games so you can test AR rendering indoors on the bench without a GPS fix or air unit. Turn off before flying."
+      "help": "Synthetic GPS/baro/attitude for bench AR testing without GPS or air unit. Turn off before flying."
     }
   },
   "menu": [
