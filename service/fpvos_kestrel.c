@@ -965,11 +965,20 @@ static kg_goggles *ui_open(fpvos_ui *ui) {
 
 static void ui_demo_step(fpvos_ui *ui, uint64_t now) {
     if (!__atomic_load_n(&ui->ar_demo, __ATOMIC_RELAXED) || !ui->kg) return;
-    if (ui->demo_last_us && now - ui->demo_last_us < 20000u) return; /* 50 Hz synthetic MSP */
+    if (ui->demo_last_us && now - ui->demo_last_us < 20000u) return; /* 50 Hz synthetic MSP + video frames */
     ui->demo_last_us = now;
-    if (!ui->demo_t0_us) ui->demo_t0_us = now;
+    if (!ui->link.linked) {
+        /* GogglesAr::run() requires >= 8 recent kg_goggles_shown_picture() timestamps (4..60 ms cadence) to render AR. */
+        const kg_goggles_shown sh = {
+            .shown_us = now, .capture_us = now > 20000u ? now - 20000u : 1u, .keyframe = 1,
+            .air_ms = 5.0f, .radio_ms = 5.0f, .decode_ms = 5.0f, .screen_ms = 5.0f,
+        };
+        kg_goggles_shown_picture(ui->kg, &sh);
+    }
+    const kg_goggles_state st_now = kg_goggles_get_state(ui->kg);
+    if (!ui->demo_t0_us || st_now.menu_open) ui->demo_t0_us = now;
     const double t = (double)(now - ui->demo_t0_us) * 1e-6;
-    const int armed = t >= 2.0; /* 2 s disarmed on ground so GogglesAr latches home & altitude */
+    const int armed = !st_now.menu_open && t >= 2.0; /* 2 s disarmed on ground so GogglesAr latches home & altitude */
     const double ft = armed ? (t - 2.0) : 0.0;
     /* Smooth 20 s oval (80 m x 45 m, ~16 m/s) around origin 37.4220 N, -122.0841 W */
     const double w = 2.0 * 3.14159265358979323846 / 20.0;
