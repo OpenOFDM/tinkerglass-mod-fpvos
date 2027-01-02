@@ -364,6 +364,13 @@
       "default": true,
       "live": true,
       "help": "Record air-unit microphone audio into FPV MP4 and SCREEN MOV recordings when the air unit supports it."
+    },
+    "ar_demo": {
+      "type": "bool",
+      "label": "AR Demo mode (no GPS)",
+      "default": false,
+      "live": true,
+      "help": "Feed synthetic GPS, barometer, and attitude telemetry into the AR games so you can test AR rendering indoors on the bench without a GPS fix or air unit. Turn off before flying."
     }
   },
   "menu": [

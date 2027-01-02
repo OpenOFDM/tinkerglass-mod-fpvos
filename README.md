@@ -31,7 +31,7 @@ The goggles transmit on 5.8 GHz during a session, to answer the air unit. Follow
 - **Link:** 5 to 40 MHz wide (up to 20 unless you allow more), rate and width chosen by the signal. The Goggles 3 receives with the best four of its six antennas, the Goggles N3 with all four
 - **On screen:** The flight controller's OSD, and the fpvOS HUD (`kestrel-gnd`), with its own menu and Stats screen. Or a small reception HUD: antennas, channel, signal, goggles battery
 - **Recording:** To the SD card, also by itself from arming to disarming
-- **AR games:** fpvOS's own, off until you turn them on in **HUD > AR Games**. They need a GPS and a barometer on the quad, a 16:9 picture and Picture Size 100 %, and have no sound
+- **AR games:** fpvOS's own, off until you turn them on in **HUD > AR Games**. They need a GPS and a barometer on the quad, a 16:9 picture, and have no sound. To test AR indoors on the bench without a GPS fix or air unit, turn on **AR Demo mode (no GPS)** under **Mods > fpvOS** (turn it back off before flying)
 - **Settings:** Channel, video mode, air unit power, camera, bitrate and more, all from the goggles
 
 ### Goggles N3

@@ -118,7 +118,8 @@ struct fpvos_ui {
     uint64_t bar_until;  /* the buttons are DJI's until then: its quick bar was asked for */
     int bar_busy, dji;
     int picture_pct, picture_want, fcc; /* as the video and the radio were started with; as chosen */
-    int audio_rec, luma_on;
+    int audio_rec, luma_on, ar_demo;
+    uint64_t demo_t0_us, demo_last_us;
     int pct, temp;
     int left, top, w, h, given; /* the drawings' place and size on the screen; one was taken */
     uint32_t *px;
@@ -253,6 +254,7 @@ static void ui_ask(fpvos_ui *ui, int what) { ui->cfg.act(what, ui->cfg.ctx); }
 static void ui_msp(uint16_t cmd, const uint8_t *payload, size_t len, void *ctx) {
     fpvos_ui *ui = ctx;
     fpvos_srec_msp(ui->srec, cmd, payload, len);
+    if (__atomic_load_n(&ui->ar_demo, __ATOMIC_RELAXED)) return; /* demo mode owns synthetic MSP telemetry */
     kg_goggles *kg = __atomic_load_n(&ui->kg, __ATOMIC_ACQUIRE);
     if (kg) kg_goggles_msp(kg, cmd, payload, len);
 }
@@ -383,6 +385,13 @@ static void ui_read_page(fpvos_ui *ui) {
     if (audio_on != ui->audio_rec) {
         ui->audio_rec = audio_on;
         fpvos_srec_set_audio(ui->srec, audio_on);
+    }
+    const int demo_on = *fpvos_setting_text("ar_demo", line, sizeof line) == '1';
+    if (demo_on != __atomic_load_n(&ui->ar_demo, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&ui->ar_demo, demo_on, __ATOMIC_RELAXED);
+        ui->demo_t0_us = demo_on ? ui_now_us() : 0u;
+        ui->demo_last_us = 0u;
+        printf("join: ui: AR Demo mode (no GPS) %s\n", demo_on ? "ON" : "OFF");
     }
 }
 
@@ -646,7 +655,7 @@ static void tell_air(fpvos_ui *ui) {
         .focus = a->focus, .dnr = a->dnr, .power_mw = a->power, .power_dbm = fpvos_ui_air_rough(a) ? fpvos_ui_air_dbm(a) : a->dbm, .low_power = a->low_power == 1,
         .camera_hot = a->camera_off == 1, .temperature_c = a->temp_c == AR8030_NO_TEMP ? -100 : a->temp_c,
         .standby_known = a->low_setting >= 0, .standby = a->low_setting == 1, .camera_lead = atof(a->camlock) > 0.0,
-        .takes_ar = (a->flags & FPVOS_UI_AIR_AR) != 0,
+        .takes_ar = (a->flags & FPVOS_UI_AIR_AR) != 0 || __atomic_load_n(&ui->ar_demo, __ATOMIC_RELAXED),
     };
     for (size_t i = 0; i < sizeof k / sizeof k[0]; i++)
         if (a->flags & k[i].flag) t.features |= k[i].feature;
@@ -765,6 +774,13 @@ static void ui_values(fpvos_ui *ui, uint64_t now) {
         .bind_seconds = binding && window < FPVOS_BIND_WINDOW_US ? (int)((FPVOS_BIND_WINDOW_US - window) / 1000000u) : 0,
         .peer = l->peer, .foreign = l->foreign,
     };
+    /* In AR Demo mode, synthesize a 16:9 link if no air unit is connected so AR renders on the bench too. */
+    if (__atomic_load_n(&ui->ar_demo, __ATOMIC_RELAXED) && (!t.up || !t.video_width)) {
+        t.up = 1;
+        t.video_width = 1920, t.video_height = 1080, t.video_fps = 60;
+        t.video_us = now;
+        if (t.mcs <= -99) t.mcs = 8, t.width_mhz = 20, t.video_kbps = 25000, t.link_kbps = 50000;
+    }
     kg_goggles_set_link(ui->kg, &t);
     tell_air(ui);
     tell_held(ui);
@@ -930,6 +946,76 @@ static kg_goggles *ui_open(fpvos_ui *ui) {
     return kg;
 }
 
+static void ui_demo_step(fpvos_ui *ui, uint64_t now) {
+    if (!__atomic_load_n(&ui->ar_demo, __ATOMIC_RELAXED) || !ui->kg) return;
+    if (ui->demo_last_us && now - ui->demo_last_us < 20000u) return; /* 50 Hz synthetic MSP */
+    ui->demo_last_us = now;
+    if (!ui->demo_t0_us) ui->demo_t0_us = now;
+    const double t = (double)(now - ui->demo_t0_us) * 1e-6;
+    const int armed = t >= 2.0; /* 2 s disarmed on ground so GogglesAr latches home & altitude */
+    const double ft = armed ? (t - 2.0) : 0.0;
+    /* Smooth 20 s oval (80 m x 45 m, ~16 m/s) around origin 37.4220 N, -122.0841 W */
+    const double w = 2.0 * 3.14159265358979323846 / 20.0;
+    const double th = w * ft;
+    const double north_m = 40.0 * sin(th);
+    const double east_m  = 22.5 * (1.0 - cos(th));
+    const double vn = armed ? 40.0 * w * cos(th) : 0.0;
+    const double ve = armed ? 22.5 * w * sin(th) : 0.0;
+    const double spd = sqrt(vn * vn + ve * ve);
+    const double hdg_rad = armed ? atan2(ve, vn) : 0.0;
+    double hdg_deg = hdg_rad * (180.0 / 3.14159265358979323846);
+    if (hdg_deg < 0.0) hdg_deg += 360.0;
+    const double alt_m = armed ? (12.0 + 4.0 * sin(2.0 * th)) : 0.0;
+    const double vario = armed ? (8.0 * w * cos(2.0 * th)) : 0.0;
+    const double roll_deg = armed ? 24.0 * sin(th) : 0.0;
+    const double pitch_deg = armed ? (12.0 - 6.0 * cos(2.0 * th)) : 0.0; /* BF MSP_ATTITUDE: + is nose down */
+
+    /* MSP_STATUS (101): sensors=0x0f (acc+baro+mag+gps), flags bit 0 = BOXARM */
+    uint8_t st[11] = { 0 };
+    st[4] = 0x0fu;
+    st[6] = armed ? 1u : 0u;
+    kg_goggles_msp(ui->kg, 101u, st, sizeof st);
+
+    /* MSP_RAW_GPS (106): fix=2, sats=12, lat/lon 1e-7 deg, alt m, speed cm/s, course 0.1 deg */
+    const int32_t lat = (int32_t)llround((37.4220 + north_m / 111320.0) * 1e7);
+    const int32_t lon = (int32_t)llround((-122.0841 + east_m / (111320.0 * 0.7942)) * 1e7);
+    const uint16_t gps_alt = (uint16_t)(alt_m > 0.0 ? llround(alt_m) : 0);
+    const uint16_t gps_spd = (uint16_t)llround(spd * 100.0);
+    const uint16_t course10 = (uint16_t)(((int)llround(hdg_deg * 10.0) % 3600 + 3600) % 3600);
+    uint8_t gps[16];
+    gps[0] = 2u; gps[1] = 12u;
+    gps[2] = (uint8_t)lat; gps[3] = (uint8_t)(lat >> 8); gps[4] = (uint8_t)(lat >> 16); gps[5] = (uint8_t)(lat >> 24);
+    gps[6] = (uint8_t)lon; gps[7] = (uint8_t)(lon >> 8); gps[8] = (uint8_t)(lon >> 16); gps[9] = (uint8_t)(lon >> 24);
+    gps[10] = (uint8_t)gps_alt; gps[11] = (uint8_t)(gps_alt >> 8);
+    gps[12] = (uint8_t)gps_spd; gps[13] = (uint8_t)(gps_spd >> 8);
+    gps[14] = (uint8_t)course10; gps[15] = (uint8_t)(course10 >> 8);
+    kg_goggles_msp(ui->kg, 106u, gps, sizeof gps);
+
+    /* MSP_COMP_GPS (107): distance to home m, direction to home deg */
+    const uint16_t hdist = (uint16_t)llround(sqrt(north_m * north_m + east_m * east_m));
+    double hdir_d = atan2(-east_m, -north_m) * (180.0 / 3.14159265358979323846);
+    if (hdir_d < 0.0) hdir_d += 360.0;
+    const int16_t hdir = (int16_t)llround(hdir_d);
+    uint8_t cgps[4] = { (uint8_t)hdist, (uint8_t)(hdist >> 8), (uint8_t)hdir, (uint8_t)(hdir >> 8) };
+    kg_goggles_msp(ui->kg, 107u, cgps, sizeof cgps);
+
+    /* MSP_ATTITUDE (108): roll 0.1 deg, pitch 0.1 deg (+ nose down), heading deg */
+    const int16_t r10 = (int16_t)llround(roll_deg * 10.0);
+    const int16_t p10 = (int16_t)llround(pitch_deg * 10.0);
+    const int16_t yaw = (int16_t)(((int)llround(hdg_deg) % 360 + 360) % 360);
+    uint8_t att[6] = { (uint8_t)r10, (uint8_t)(r10 >> 8), (uint8_t)p10, (uint8_t)(p10 >> 8), (uint8_t)yaw, (uint8_t)(yaw >> 8) };
+    kg_goggles_msp(ui->kg, 108u, att, sizeof att);
+
+    /* MSP_ALTITUDE (109): estimated altitude cm (i32), vario cm/s (i16) */
+    const int32_t alt_cm = (int32_t)llround(alt_m * 100.0);
+    const int16_t var_cms = (int16_t)llround(vario * 100.0);
+    uint8_t alt[6] = {
+        (uint8_t)alt_cm, (uint8_t)(alt_cm >> 8), (uint8_t)(alt_cm >> 16), (uint8_t)(alt_cm >> 24),
+        (uint8_t)var_cms, (uint8_t)(var_cms >> 8)
+    };
+    kg_goggles_msp(ui->kg, 109u, alt, sizeof alt);
+}
+
 static void *ui_thread(void *arg) {
     fpvos_ui *ui = arg;
     struct pollfd fd[2];
@@ -960,6 +1046,7 @@ static void *ui_thread(void *arg) {
         if (!slow_at || now - slow_at >= SLOW_US) ui_self(ui), slow_at = now;
         if (!values_at || now - values_at >= VALUES_US) ui_values(ui, now), values_at = pictures_at = now;
         else if (now - pictures_at >= PICTURES_US) ui_pictures(ui), pictures_at = now;
+        ui_demo_step(ui, now);
 
         const uint64_t began = ui_now_us(), cpu = ui_cpu_us();
         ui->sent_us = 0u;
@@ -970,6 +1057,7 @@ static void *ui_thread(void *arg) {
             break;
         }
         wait_ms = next >= 100000 ? 100 : (next + 999) / 1000;
+        if (__atomic_load_n(&ui->ar_demo, __ATOMIC_RELAXED) && wait_ms > 20) wait_ms = 20;
         const kg_goggles_state s = kg_goggles_get_state(kg);
         ui_drew(ui, began, ui_cpu_us() - cpu, s.menu_open);
         ui_place_picture(ui, &s);
