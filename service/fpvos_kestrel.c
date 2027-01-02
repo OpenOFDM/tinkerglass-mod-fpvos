@@ -64,6 +64,7 @@
 #define SECOND_US    1000000u
 #define SLOW_US      5000000u  /* the goggles' own readings */
 #define BAR_US       4000000u  /* DJI's quick bar, if it never says it is in use */
+#define BACK_EXIT_US 4000000u  /* hold Back this long to exit fpvOS and return to DJI */
 #define HOLD_US     30000000u  /* all buttons are kept at most this long while the radio starts */
 #define SLOW_DRAW_US   40000u  /* a drawing that takes longer is worth a line in the log, */
 #define TELL_US      5000000u  /* at most this often */
@@ -116,6 +117,7 @@ struct fpvos_ui {
     uint64_t pairing_since, bound_at, bind_failed_at, armed_at, flying_since, heard_us[5];
     uint64_t rec_us;     /* since when something records, 0: nothing */
     uint64_t bar_until;  /* the buttons are DJI's until then: its quick bar was asked for */
+    uint64_t back_down_us; /* since when Back is held down, 0: not held */
     int bar_busy, dji;
     int picture_pct, picture_want, fcc; /* as the video and the radio were started with; as chosen */
     int audio_rec, luma_on, ar_demo;
@@ -811,8 +813,18 @@ static int ui_holds(const fpvos_ui *ui, uint64_t now) { return ui->restart_us &&
 
 /* One press, or a repeat of one. Returns who had it, for the log. */
 static const char *ui_press(fpvos_ui *ui, const struct input_event *e, uint64_t now) {
-    if (ui_busy(ui) || ui->bar_until) { /* the buttons are DJI's */
-        if (ui->bar_until) ui->bar_until = e->code == TG_KEY_BACK_CODE && !ui_busy(ui) ? 0u : now + BAR_US;
+    const int busy = ui_busy(ui);
+    if (ui->bar_until && !busy && (ui->bar_busy || now >= ui->bar_until || e->code == TG_KEY_OK_CODE)) {
+        /* Quick bar already closed, timed out, or never opened (e.g. accidental Down nudge before OK): take keys back. */
+        ui->bar_until = 0u;
+        ui->bar_busy = 0;
+        if (ui->dji) {
+            ui->dji = 0;
+            kg_goggles_share(ui->kg, 0);
+        }
+    }
+    if (busy || ui->bar_until) { /* the buttons are DJI's */
+        if (ui->bar_until) ui->bar_until = e->code == TG_KEY_BACK_CODE && !busy ? 0u : now + BAR_US;
         return "for DJI's screen";
     }
     const kg_goggles_state s = kg_goggles_get_state(ui->kg);
@@ -853,7 +865,12 @@ static void ui_read_keys(fpvos_ui *ui, struct pollfd fd[2]) {
         struct input_event e;
         if (fd[i].revents & (POLLERR | POLLHUP | POLLNVAL)) fd[i].fd = -1; /* that device is gone */
         while (fd[i].fd >= 0 && read(fd[i].fd, &e, sizeof e) == (ssize_t)sizeof e) {
-            if (e.type != EV_KEY || (e.value != 1 && e.value != 2)) continue;
+            if (e.type != EV_KEY) continue;
+            if (e.code == TG_KEY_BACK_CODE) {
+                if (e.value == 1) ui->back_down_us = ui_now_us();
+                else if (e.value == 0) ui->back_down_us = 0u;
+            }
+            if (e.value != 1 && e.value != 2) continue;
             const char *did = ui_press(ui, &e, ui_now_us()), *name = ui_key_name(e.code);
             const kg_goggles_state s = kg_goggles_get_state(ui->kg);
             ui_claim(ui, &s); /* at once: the next press may come before the next drawing */
@@ -1027,12 +1044,22 @@ static void *ui_thread(void *arg) {
     __atomic_store_n(&ui->kg, kg, __ATOMIC_RELEASE);
     fpvos_companion *companion = kg ? fpvos_companion_start(ui->cfg.run_root, kg_goggles_version()) : NULL;
     if (!kg) __atomic_store_n(&ui->gone, 1, __ATOMIC_RELEASE);
+    else {
+        const kg_goggles_state s0 = kg_goggles_get_state(kg);
+        ui_claim(ui, &s0);
+    }
 
     while (kg && !__atomic_load_n(&ui->done, __ATOMIC_ACQUIRE) && !__atomic_load_n(&ui->gone, __ATOMIC_RELAXED)) {
         fd[0].revents = fd[1].revents = 0;
         if (poll(fd, 2, wait_ms) < 0) usleep(10000);
-        ui_read_keys(ui, fd);
         const uint64_t now = ui_now_us();
+        const int busy0 = ui_busy(ui);
+        if (busy0 && ui->bar_until) ui->bar_busy = 1;
+        if (!busy0 && (ui->bar_busy || now >= ui->bar_until)) ui->bar_until = 0u, ui->bar_busy = 0;
+        ui->dji = busy0 || ui->bar_until;
+        if (ui->dji != dji_was) kg_goggles_share(kg, dji_was = ui->dji);
+
+        ui_read_keys(ui, fd);
         const int busy = ui_busy(ui);
         if (ui->shut && !ui->dji) kg_goggles_share(kg, 1), kg_goggles_share(kg, 0); /* closes all: the pairing's words are on the screen behind */
         ui->shut = 0;
@@ -1040,6 +1067,12 @@ static void *ui_thread(void *arg) {
         if (!busy && (ui->bar_busy || now >= ui->bar_until)) ui->bar_until = 0u, ui->bar_busy = 0; /* closed, or never opened */
         ui->dji = busy || ui->bar_until;
         if (ui->dji != dji_was) kg_goggles_share(kg, dji_was = ui->dji);
+        if (ui->back_down_us && !ui->stop_asked && ui_now_us() - ui->back_down_us >= BACK_EXIT_US) {
+            ui->back_down_us = 0u;
+            on_tone(ui, KG_TONE_CLICK);
+            printf("join: ui: Back held 4 s: Exit to DJI\n");
+            on_ask(ui, KG_ASK_EXIT, 0);
+        }
 
         ui_write_page(ui);
         if ((!second_at || now - second_at >= SECOND_US) && !ui->writer) ui_read_page(ui), second_at = now;
