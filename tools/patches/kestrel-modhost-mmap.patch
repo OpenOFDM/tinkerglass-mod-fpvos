@@ -1,0 +1,13 @@
+diff --git a/modhost/host.cpp b/modhost/host.cpp
+index d777123..9f35de2 100644
+--- a/modhost/host.cpp
++++ b/modhost/host.cpp
+@@ -1902,7 +1902,7 @@ int run() {
+     unsigned seed = 1;
+     if (std::sscanf(hello.c_str(), "H fpvos-host 1 %llu %llu %u %llu", &files, &common, &seed, &zip) != 4 || common != sizeof(wire::Shared)) return 2;
+     if (files) {
+-        void* p = mmap(nullptr, (size_t)files, PROT_READ, MAP_SHARED, 4, 0);
++        void* p = mmap(nullptr, (size_t)files, PROT_READ, MAP_PRIVATE, 4, 0);
+         if (p == MAP_FAILED) return 3;
+         if (!read_files((const uint8_t*)p, (size_t)files, &h->files)) return 3;
+         munmap(p, (size_t)files);
