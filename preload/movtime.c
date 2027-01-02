@@ -15,6 +15,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 #include "movtime.h"
@@ -55,6 +56,35 @@ static int find(int fd, uint64_t at, uint64_t end, const char *type, box_t *out)
 
 static int one(int fd, box_t in, const char *type, box_t *out) { return find(fd, in.at, in.end, type, out) == 1 ? 0 : -1; }
 
+/* Locate the unique "vide" track inside moov (allows an audio "soun" track muxed by fpvos_mov_add_audio to coexist). */
+static int find_vide_trak(int fd, box_t moov, box_t *out)
+{
+    uint64_t at = moov.at;
+    int found = 0;
+    while (at + 8 <= moov.end) {
+        uint8_t h[16];
+        if (rd(fd, at, h, 8)) return -1;
+        uint64_t size = be32(h), hdr = 8;
+        if (size == 1) {
+            if (rd(fd, at + 8, h + 8, 8)) return -1;
+            size = (uint64_t)be32(h + 8) << 32 | be32(h + 12);
+            hdr = 16;
+        } else if (size == 0) size = moov.end - at;
+        if (size < hdr || size > moov.end - at) return -1;
+        if (!memcmp(h + 4, "trak", 4)) {
+            box_t tr = { at + hdr, at + size }, mdia, hdlr;
+            uint8_t hb[12];
+            if (!one(fd, tr, "mdia", &mdia) && !one(fd, mdia, "hdlr", &hdlr) &&
+                hdlr.end - hdlr.at >= 12 && !rd(fd, hdlr.at, hb, 12) && !memcmp(hb + 8, "vide", 4)) {
+                if (found++) return -1;
+                *out = tr;
+            }
+        }
+        at += size;
+    }
+    return found == 1 ? 0 : -1;
+}
+
 typedef struct {
     uint64_t mvhd, tkhd, elst, mdhd, stts; /* payloads */
     uint32_t movie_scale, scale, entries;
@@ -70,7 +100,7 @@ static int parse(int fd, mov_t *m)
     box_t file = { 0, size > 0 ? (uint64_t)size : 0 }, moov, mvhd, trak, tkhd, edts, elst, mdia, mdhd, hdlr, minf, stbl, stts, stsz;
     uint8_t b[24];
     memset(m, 0, sizeof *m);
-    if (one(fd, file, "moov", &moov) || one(fd, moov, "mvhd", &mvhd) || one(fd, moov, "trak", &trak) ||
+    if (one(fd, file, "moov", &moov) || one(fd, moov, "mvhd", &mvhd) || find_vide_trak(fd, moov, &trak) ||
         one(fd, trak, "tkhd", &tkhd) || one(fd, trak, "edts", &edts) || one(fd, edts, "elst", &elst) ||
         one(fd, trak, "mdia", &mdia) || one(fd, mdia, "mdhd", &mdhd) || one(fd, mdia, "hdlr", &hdlr) ||
         one(fd, mdia, "minf", &minf) || one(fd, minf, "stbl", &stbl) || one(fd, stbl, "stts", &stts) ||
@@ -120,14 +150,15 @@ int movtime_read(int fd, movtime_t *out)
 
 int movtime_retime(int fd, double period, double hole, movtime_t *out)
 {
+    (void)flock(fd, LOCK_EX);
     mov_t m;
-    if (parse(fd, &m) || !(period > 0) || !(hole >= 0) || period * m.scale < 1) return -1;
+    if (parse(fd, &m) || !(period > 0) || !(hole >= 0) || period * m.scale < 1) { (void)flock(fd, LOCK_UN); return -1; }
     const double per = period * m.scale;
     const double all = (period * (m.is.frames + 1.0) + hole * m.is.hole_s + 1.0) * (m.scale > m.movie_scale ? m.scale : m.movie_scale);
-    if (all > UINT32_MAX) return -1;
+    if (all > UINT32_MAX) { (void)flock(fd, LOCK_UN); return -1; }
     const size_t n = 8ull * m.entries;
     uint8_t *was = malloc(2 * n), *is = was ? was + n : NULL;
-    if (!was || rd(fd, m.stts + 8, was, n)) { free(was); return -1; }
+    if (!was || rd(fd, m.stts + 8, was, n)) { free(was); (void)flock(fd, LOCK_UN); return -1; }
     memcpy(is, was, n);
     /* An entry's frames share one delta: the one that ends them nearest to where they belong. What a long entry is off by,
      * the next ones make up for, none by more than a quarter of its frames' time. */
@@ -142,13 +173,13 @@ int movtime_retime(int fd, double period, double hole, movtime_t *out)
         const uint32_t now = want < 1 ? 1 : (uint32_t)llround(want);
         put32(is + 8 * i + 4, now);
         t += (uint64_t)c * now;
-        if (fabs((double)t - end) > OFF_MAX * m.scale || t > UINT32_MAX) { free(was); return -1; }
+        if (fabs((double)t - end) > OFF_MAX * m.scale || t > UINT32_MAX) { free(was); (void)flock(fd, LOCK_UN); return -1; }
     }
     const uint32_t media = (uint32_t)t, movie = (uint32_t)llround((double)t * m.movie_scale / m.scale);
     const uint64_t at[4] = { m.mdhd + 16, m.tkhd + 20, m.elst + 8, m.mvhd + 16 };
     uint8_t old[4][4], new[4][4];
     for (int i = 0; i < 4; i++) {
-        if (rd(fd, at[i], old[i], 4)) { free(was); return -1; }
+        if (rd(fd, at[i], old[i], 4)) { free(was); (void)flock(fd, LOCK_UN); return -1; }
         put32(new[i], i ? movie : media);
     }
     int bad = wr(fd, m.stts + 8, is, n);
@@ -158,8 +189,12 @@ int movtime_retime(int fd, double period, double hole, movtime_t *out)
         int lost = wr(fd, m.stts + 8, was, n);
         for (int i = 0; i < 4; i++) lost |= wr(fd, at[i], old[i], 4);
         free(was);
-        return lost | fsync(fd) ? -3 : -2;
+        const int err = lost | fsync(fd) ? -3 : -2;
+        (void)flock(fd, LOCK_UN);
+        return err;
     }
     free(was);
-    return out ? movtime_read(fd, out) : 0;
+    const int rc = out ? movtime_read(fd, out) : 0;
+    (void)flock(fd, LOCK_UN);
+    return rc;
 }

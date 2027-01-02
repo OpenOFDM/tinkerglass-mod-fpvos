@@ -20,6 +20,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 #ifdef __cplusplus
@@ -134,7 +135,7 @@ static inline int fpvos_mov_has_moov_at_end(int fd, uint64_t *moov_off_out, uint
 
 /* Append a mono 16-bit LE PCM (sowt) audio track to an open O_RDWR MOV/MP4 fd.
  * Returns 0 on success, 1 if an audio track already exists, negative on error. */
-static inline int fpvos_mov_add_audio(int fd, const uint8_t *pcm_le16, uint64_t n_samples, uint32_t sample_rate) {
+static inline int fpvos_mov_add_audio_locked(int fd, const uint8_t *pcm_le16, uint64_t n_samples, uint32_t sample_rate) {
     if (fd < 0 || !pcm_le16 || !n_samples || !sample_rate) return -1;
     uint64_t moov_off = 0u, moov_size = 0u, file_end = 0u;
     if (!fpvos_mov_has_moov_at_end(fd, &moov_off, &moov_size, &file_end)) return -2;
@@ -310,6 +311,14 @@ static inline int fpvos_mov_add_audio(int fd, const uint8_t *pcm_le16, uint64_t 
     if (fpvos_mov_wr(fd, moov_off + 4u, "free", 4u) != 0) return -9;
     (void)fdatasync(fd);
     return 0;
+}
+
+static inline int fpvos_mov_add_audio(int fd, const uint8_t *pcm_le16, uint64_t n_samples, uint32_t sample_rate) {
+    if (fd < 0) return -1;
+    (void)flock(fd, LOCK_EX);
+    const int rc = fpvos_mov_add_audio_locked(fd, pcm_le16, n_samples, sample_rate);
+    (void)flock(fd, LOCK_UN);
+    return rc;
 }
 
 #ifdef __cplusplus

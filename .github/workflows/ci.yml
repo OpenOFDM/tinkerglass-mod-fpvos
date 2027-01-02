@@ -242,8 +242,5 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -O2 -Wno-missing-field-initializers -Wno-format-truncation -D_GNU_SOURCE -DMIN_DRAWINGS=8 -DFPVOS_UI_CHECK -DFPVOS_INPUT_DIR='"./"' -Iinclude -Igen -Itinkerglass/device/sdk -Itinkerglass/device/lib/ui -Itinkerglass/gen service/fpvos_ui.c service/fpvos_ui_stats.c service/fpvos_ui_stats_page.c service/fpvos_ui_hud.c service/fpvos_ui_menu.c service/fpvos_ui_air.c service/ar8030_osd.c service/fpvos_ui_region.c service/fpvos_ui_region_data.c test/fpvos_ui_loop_test.c -lm -lz -lpthread -o /tmp/fpvos_ui_loop_test
           rm -rf /tmp/ui_loop && mkdir /tmp/ui_loop
           /tmp/fpvos_ui_loop_test "$PWD/assets" /tmp/ui_loop
-          if [ -n "${KESTREL_HOST_LIB:-}" ] && [ -d "${KESTREL_ASSETS:-}" ]; then
-            test/fpvos_kestrel_test.sh tinkerglass "$KESTREL_HOST_LIB" "$KESTREL_ASSETS"
-          fi
   # The ZIP needs kestrel-gnd's library (libkestrel_goggles.a), which TinkerGlass's own workflows do not build:
   # fpvOS's builder makes it (./build.sh dji-goggles-3), and runs the host tests and test/fpvos_kestrel_test.sh too.

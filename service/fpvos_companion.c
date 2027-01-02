@@ -23,6 +23,9 @@
 #include <unistd.h>
 
 #include "tg_contract.h"
+#if __has_include("tg_fpvos_contract.h")
+#include "tg_fpvos_contract.h"
+#endif
 #include "tg_stream.h"
 
 #define HEADER     36u

@@ -34,7 +34,7 @@
 #define AUDIO_PRE_MAX 24000u                    /* 3 s of 8 kHz PCM buffered before alignment */
 #define SCREEN_PCM_MAX (32u << 20)              /* 32 MiB (~34 min of 8 kHz mono 16-bit PCM) */
 #define SCREEN_WAIT_US 12000000u                /* wait up to 12 s after stop for DJI's .MOV */
-#define SCREEN_STABLE_US 600000u                /* .MOV size unchanged this long before muxing */
+#define SCREEN_STABLE_US (TG_S2DSP_BOARD_N3 ? 600000u : 1500000u) /* give G3 rec_times room before muxing */
 #define QUEUE_BYTES  (16u << 20)                /* waiting for the card at most */
 #define FRAG_TICKS   TIMESCALE                  /* a fragment holds about a second */
 #define FRAG_BYTES   (4u << 20)
@@ -134,8 +134,8 @@ struct fpvos_srec {
     int audio_session;
     fpvos_g726_dec g726;
     int audio_aligned, audio_have_pts0, audio_have_vid0, audio_offset_known;
-    int64_t audio_pts0_ms, audio_offset_ms, audio_next_pts_us;
-    uint64_t audio_vid0_us;
+    int64_t audio_pts0_ms, audio_offset_ms, audio_stream_pts0_ms;
+    uint64_t audio_vid0_us, audio_vid0_mono_us, audio_pre0_mono_us, audio_emitted_since_pts0;
     int16_t *apre;
     size_t n_apre, cap_apre;
     buf afrag;
@@ -697,8 +697,9 @@ static void audio_reset_session(fpvos_srec *r)
     fpvos_g726_reset(&r->g726);
     r->audio_aligned = r->audio_have_pts0 = r->audio_have_vid0 = r->audio_offset_known = 0;
     r->audio_pts0_ms = r->audio_offset_ms = 0;
-    r->audio_next_pts_us = -1;
-    r->audio_vid0_us = 0u;
+    r->audio_stream_pts0_ms = -1;
+    r->audio_emitted_since_pts0 = 0u;
+    r->audio_vid0_us = r->audio_vid0_mono_us = r->audio_pre0_mono_us = 0u;
     r->n_apre = 0u;
     memset(r->audio_port_pkts, 0, sizeof r->audio_port_pkts);
     r->audio_fmt3 = r->audio_fmt_other = r->audio_gap_ms = 0u;
@@ -739,6 +740,8 @@ static void audio_pre_push(fpvos_srec *r, const int16_t *pcm, size_t n)
         const size_t drop = r->n_apre - AUDIO_PRE_MAX;
         memmove(r->apre, r->apre + drop, AUDIO_PRE_MAX * sizeof *r->apre);
         r->n_apre = AUDIO_PRE_MAX;
+        r->audio_pts0_ms += (int64_t)(drop / 8u);
+        if (r->audio_pre0_mono_us) r->audio_pre0_mono_us += (uint64_t)drop * 125u;
     }
 }
 
@@ -750,10 +753,27 @@ static void audio_align(fpvos_srec *r, int64_t elapsed_ms)
     r->audio_offset_ms = offset;
     r->audio_offset_known = 1;
     if (offset > 2000 || offset < -2000) {
-        const int64_t pad = elapsed_ms > 2000 ? 2000 : elapsed_ms < 0 ? 0 : elapsed_ms;
-        printf("join: record: audio pts offset %lld ms implausible - aligning to arrival (%lld ms)\n",
-               (long long)offset, (long long)pad);
-        audio_push_silence(r, (size_t)pad * 8u);
+        /* Different clock domains (e.g. air audio DSP clock vs goggles/kestrel monotonic): align by arrival mono_us. */
+        int64_t mono_off = elapsed_ms;
+        if (r->audio_pre0_mono_us && r->audio_vid0_mono_us) {
+            mono_off = ((int64_t)r->audio_pre0_mono_us - (int64_t)r->audio_vid0_mono_us) / 1000;
+        }
+        if (mono_off > 0) {
+            const int64_t pad = mono_off > 2000 ? 2000 : mono_off;
+            printf("join: record: audio pts offset %lld ms implausible - aligning by arrival (+%lld ms silence)\n",
+                   (long long)offset, (long long)pad);
+            audio_push_silence(r, (size_t)pad * 8u);
+        } else if (mono_off < 0) {
+            const int64_t trim = -mono_off > 3000 ? 3000 : -mono_off;
+            printf("join: record: audio pts offset %lld ms implausible - trimming %lld ms pre-keyframe audio\n",
+                   (long long)offset, (long long)trim);
+            const size_t want_drop = (size_t)trim * 8u;
+            const size_t drop = want_drop < r->n_apre ? want_drop : r->n_apre;
+            if (drop < r->n_apre) memmove(r->apre, r->apre + drop, (r->n_apre - drop) * sizeof *r->apre);
+            r->n_apre -= drop;
+        } else {
+            printf("join: record: audio pts offset %lld ms implausible - aligned by arrival (0 ms)\n", (long long)offset);
+        }
     } else if (offset > 0) {
         printf("join: record: audio starts %lld ms after video - silence padded\n", (long long)offset);
         audio_push_silence(r, (size_t)offset * 8u);
@@ -804,54 +824,66 @@ static void audio_packet(fpvos_srec *r, const au *a)
     int16_t pcm[512];
     const size_t pay_len = a->len <= 192u ? a->len : 192u;
     const size_t samples = fpvos_g726_decode(&r->g726, a->data, pay_len, pcm);
-    const int64_t pts_us = (int64_t)pts_ms * 1000;
 
     if (r->screen_active) {
         if (!r->screen_got_audio) {
             r->screen_got_audio = 1;
-            const uint64_t lead_ms = a->mono_us > r->screen_t0_us ? (a->mono_us - r->screen_t0_us) / 1000u : 0u;
-            const size_t pad_ms = lead_ms > 2000u ? 2000u : (size_t)lead_ms;
+            r->audio_stream_pts0_ms = (int64_t)pts_ms;
+            r->audio_emitted_since_pts0 = 0u;
+            const int64_t lead_ms = ((int64_t)a->mono_us - (int64_t)r->screen_t0_us) / 1000;
+            const size_t pad_ms = lead_ms > 2000 ? 2000u : lead_ms > 0 ? (size_t)lead_ms : 0u;
             printf("join: record: first screen audio packet port%d fmt=3 seq=%d pts_ms=%u lead=%zu ms\n",
                    port, seq, pts_ms, pad_ms);
             screen_push_silence(r, pad_ms * 8u);
-        } else if (r->audio_next_pts_us >= 0) {
-            const int64_t delta = pts_us - r->audio_next_pts_us;
-            if (delta > 20000) {
-                const int64_t pad = delta / 1000 > 1000 ? 1000 : delta / 1000;
-                r->audio_gap_ms += (uint64_t)pad;
-                screen_push_silence(r, (size_t)pad * 8u);
+        } else if (r->audio_stream_pts0_ms >= 0) {
+            const int64_t expected = ((int64_t)pts_ms - r->audio_stream_pts0_ms) * 8;
+            const int64_t drift = expected - (int64_t)r->audio_emitted_since_pts0;
+            if (drift > 160) {
+                const size_t pad = (size_t)(drift > 8000 ? 8000 : drift);
+                r->audio_gap_ms += (uint64_t)(pad / 8u);
+                screen_push_silence(r, pad);
+                r->audio_emitted_since_pts0 += pad;
+            } else if (drift < -8000) {
+                r->audio_stream_pts0_ms = (int64_t)pts_ms;
+                r->audio_emitted_since_pts0 = 0u;
             }
         }
-        r->audio_next_pts_us = pts_us + (int64_t)samples * 125;
         screen_push_pcm(r, pcm, samples);
+        r->audio_emitted_since_pts0 += samples;
         return;
     }
 
     if (!r->audio_have_pts0) {
         r->audio_have_pts0 = 1;
         r->audio_pts0_ms = (int64_t)pts_ms;
+        r->audio_pre0_mono_us = a->mono_us;
+        r->audio_stream_pts0_ms = (int64_t)pts_ms;
+        r->audio_emitted_since_pts0 = 0u;
         printf("join: record: first audio packet port%d fmt=3 seq=%d pts_ms=%u payload=%zu\n",
                port, seq, pts_ms, a->len);
-    }
-    if (r->audio_next_pts_us >= 0) {
-        const int64_t delta = pts_us - r->audio_next_pts_us;
-        if (delta > 20000) {
-            const int64_t pad = delta / 1000 > 1000 ? 1000 : delta / 1000;
-            r->audio_gap_ms += (uint64_t)pad;
-            if (r->audio_aligned) audio_push_silence(r, (size_t)pad * 8u);
-            else audio_pre_push(r, NULL, (size_t)pad * 8u);
-            printf("join: record: audio gap %lld ms padded with silence\n", (long long)pad);
-        } else if (delta < -1000000) {
-            printf("join: record: audio pts jumped back %lld ms - resync\n", (long long)(-delta / 1000));
+    } else if (r->audio_stream_pts0_ms >= 0) {
+        const int64_t expected = ((int64_t)pts_ms - r->audio_stream_pts0_ms) * 8;
+        const int64_t drift = expected - (int64_t)r->audio_emitted_since_pts0;
+        if (drift > 160) {
+            const size_t pad = (size_t)(drift > 8000 ? 8000 : drift);
+            r->audio_gap_ms += (uint64_t)(pad / 8u);
+            if (r->audio_aligned) audio_push_silence(r, pad);
+            else audio_pre_push(r, NULL, pad);
+            r->audio_emitted_since_pts0 += pad;
+            printf("join: record: audio gap %zu ms padded with silence\n", pad / 8u);
+        } else if (drift < -8000) {
+            printf("join: record: audio pts jumped back %lld ms - resync\n", (long long)(-drift / 8));
+            r->audio_stream_pts0_ms = (int64_t)pts_ms;
+            r->audio_emitted_since_pts0 = 0u;
         }
     }
-    r->audio_next_pts_us = pts_us + (int64_t)samples * 125;
     if (r->audio_aligned) {
         audio_push_pcm(r, pcm, samples);
     } else {
         audio_pre_push(r, pcm, samples);
         audio_align(r, (int64_t)(r->decode_time / 90u));
     }
+    r->audio_emitted_since_pts0 += samples;
 }
 
 /* Newest finished DJI_*.MOV under dcim ("100MEDIA/DJI_0068.MOV"), or "". */
@@ -1163,7 +1195,9 @@ static void file_close(fpvos_srec *r)
     if (!r->n_chunks) (void)unlink(r->name); /* not one picture in it */
     if (r->audio_session) {
         r->audio_aligned = r->audio_have_pts0 = r->audio_have_vid0 = 0;
-        r->audio_next_pts_us = -1;
+        r->audio_stream_pts0_ms = -1;
+        r->audio_emitted_since_pts0 = 0u;
+        r->audio_vid0_mono_us = r->audio_pre0_mono_us = 0u;
         r->n_apre = 0u;
     }
 }
@@ -1211,6 +1245,7 @@ static int picture(fpvos_srec *r, const au *a)
     if (r->audio_session && !r->audio_have_vid0) {
         r->audio_have_vid0 = 1;
         r->audio_vid0_us = a->time_us;
+        r->audio_vid0_mono_us = a->mono_us;
         audio_align(r, 0);
     }
     last_lasted(r, ticks);
@@ -1334,7 +1369,24 @@ static void *writer(void *arg)
                 audio_reset_session(r);
                 r->screen_pcm.len = 0; r->screen_pcm.bad = 0;
                 r->screen_got_audio = 0;
-                r->screen_t0_us = now;
+                /* Compensate for UI/writer polling lag using the `recording` flag file's mtime + DJI's first-frame offset. */
+                uint64_t t0 = now;
+                const char *slash = strrchr(r->request, '/');
+                if (slash) {
+                    char rflag[360];
+                    struct stat rst;
+                    struct timespec rt;
+                    snprintf(rflag, sizeof rflag, "%.*s/recording", (int)(slash - r->request), r->request);
+                    if (stat(rflag, &rst) == 0 && clock_gettime(CLOCK_REALTIME, &rt) == 0) {
+                        const int64_t age_us = ((int64_t)rt.tv_sec - (int64_t)rst.st_mtim.tv_sec) * 1000000
+                                             + ((int64_t)rt.tv_nsec - (int64_t)rst.st_mtim.tv_nsec) / 1000;
+                        if (age_us > 0 && age_us < 2000000) t0 = now - (uint64_t)age_us;
+                    }
+                }
+#ifdef TG_RECORD_FIRST_MS
+                t0 += (uint64_t)TG_RECORD_FIRST_MS * 1000u;
+#endif
+                r->screen_t0_us = t0;
                 r->screen_active = 1;
                 __atomic_store_n(&r->audio_on, 1, __ATOMIC_RELEASE);
                 printf("join: record: screen audio capture started (after %s)\n",

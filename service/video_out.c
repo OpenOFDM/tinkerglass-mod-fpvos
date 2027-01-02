@@ -149,6 +149,7 @@ struct fpvos_video_out {
     void *over[N_OVER_BUFS], *over_va[N_OVER_BUFS];
     int8_t over_plane;  /* -1: no layer */
     int over_next;
+    int over_ar_held;   /* ring index currently handed to SoftMesh via overlay_buffer (-1: none) */
     fpvos_ink over_stale[N_OVER_BUFS]; /* where each buffer differs from the picture given last */
     void *disp_dev, *disp, *ion;
     int8_t plane;
@@ -518,7 +519,8 @@ static int overlay_push(fpvos_video_out *v, const uint32_t *argb, const fpvos_in
     _Static_assert(PANEL_W == FPVOS_INK_W && PANEL_H == FPVOS_INK_H, "fpvos_layers.h is for another screen");
     if (!v || v->over_plane < 0) return -1;
     pthread_mutex_lock(&v->over_mu);
-    /* in turn: at a few pictures a second, or 30 of the panels moving, the one before last is long off the panel */
+    /* If SoftMesh currently holds over_next (100% zero-copy AR), skip past it so HUD never collides with SoftMesh workers. */
+    if (v->over_next == v->over_ar_held) v->over_next = (v->over_next + 1) % N_OVER_BUFS;
     const int i = v->over_next;
     v->over_next = (i + 1) % N_OVER_BUFS;
     for (int k = 0; k < N_OVER_BUFS; k++) {
@@ -544,6 +546,7 @@ int fpvos_video_overlay_buffer(fpvos_video_out *v, uint32_t **argb) {
     if (!v || v->over_plane < 0) return -1;
     pthread_mutex_lock(&v->over_mu);
     const int idx = v->over_next;
+    v->over_ar_held = idx;
     *argb = v->over_va[idx];
     pthread_mutex_unlock(&v->over_mu);
     return idx;
@@ -553,9 +556,11 @@ int fpvos_video_overlay_flip_rows(fpvos_video_out *v, int buffer, int y0, int y1
     if (!v || v->over_plane < 0) return -1;
     pthread_mutex_lock(&v->over_mu);
     if (buffer != v->over_next) {
+        if (buffer == v->over_ar_held) v->over_ar_held = -1;
         pthread_mutex_unlock(&v->over_mu);
         return -1;
     }
+    if (buffer == v->over_ar_held) v->over_ar_held = -1;
     v->over_next = (buffer + 1) % N_OVER_BUFS;
     fpvos_ink_full(&v->over_stale[buffer]);
     const int rc = overlay_mem_sync_rows(v, buffer, y0, y1) == 0 && H.push_frame(v->disp, v->over_plane, v->over[buffer]) == 0 ? 0 : -1;
@@ -571,9 +576,11 @@ int fpvos_video_overlay_blit_rows(fpvos_video_out *v, int buffer, const uint32_t
     if (!v || v->over_plane < 0 || !src || x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > PANEL_W || y + h > PANEL_H) return -1;
     pthread_mutex_lock(&v->over_mu);
     if (buffer != v->over_next || !v->over_va[buffer]) {
+        if (buffer == v->over_ar_held) v->over_ar_held = -1;
         pthread_mutex_unlock(&v->over_mu);
         return -1;
     }
+    if (buffer == v->over_ar_held) v->over_ar_held = -1;
     uint32_t *dst = (uint32_t *)v->over_va[buffer];
     if (clear_border) memset(dst, 0, (size_t)PANEL_W * PANEL_H * 4u);
     const size_t row_bytes = (size_t)w * 4u;
@@ -1641,6 +1648,7 @@ fpvos_video_out *fpvos_video_open(int codec, int width, int height, int hide_gui
 
     v->hide_fd = -1;
     v->over_plane = -1;
+    v->over_ar_held = -1;
     pthread_mutex_init(&v->lease_mu, NULL);
     pthread_mutex_init(&v->over_mu, NULL);
     v->panel.guard = -1;
