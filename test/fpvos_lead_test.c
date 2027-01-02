@@ -254,6 +254,19 @@ int main(void) {
         assert(fpvos_lead_vblank(&r, 9100000u, NULL, 0, P, 0, 0) && r.seq == 2u && !r.period_q8 && !r.running);
         assert(!fpvos_lead_vblank(&r, 9200000u, NULL, 0, P, 0, 0) && r.seq == 2u); /* let go once */
     }
+    { /* custom platform cutoff (Goggles N3 3800 us DISPSRV + c2d deadline) */
+        static fpvos_lead_run r;
+        r.cutoff_us = 3800.0;
+        const double P = 1e6 / 60.0;
+        uint64_t cap = 5000000u;
+        int i = 0;
+        for (; i < 200; i++) {
+            const uint64_t vb = (uint64_t)(1000000.0 + i * P);
+            const fpvos_lead_arrival a = { vb - 4200u, cap += 16667u };
+            if (fpvos_lead_vblank(&r, vb, &a, 1u, P, P, 60.214)) break;
+        }
+        assert(i < 200 && r.lead.cutoff_us == 3800.0 && r.lead.wait_us >= 3800.0);
+    }
     printf("fpvos_lead_test: ok\n");
     return 0;
 }

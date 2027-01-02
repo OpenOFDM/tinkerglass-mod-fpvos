@@ -407,6 +407,49 @@ int main(void) {
     fpvos_width_owe(&o, t, right);
     assert(!fpvos_width_owes(&o, t += 900000u, 1, 0, 1, right) && !o.on);
 
+    /* High thermal SNR (PA-EVM floor at 26 dBm): 14 passes/half-burst (0.875/pair) at 20 MHz MCS 8 promotes to 40 MHz
+     * when thermal SNR >= 36 dB, but stays at 20 MHz when noise-limited (SNR < 36 dB). */
+    {
+        fpvos_width w;
+        fpvos_width_init(&w, 40, 0);
+        w.step = 1;
+        fpvos_width_seen s = { .linked = 1, .mhz = 20, .sure = 1, .mcs = 8, .snr = 220 };
+        uint64_t t = 1000000u;
+        fpvos_width_windows(&w, t, &s);
+        for (int i = 0; i < 25; i++) {
+            s.halves += 18u;
+            s.passes += 18u * 14u;
+            assert(!fpvos_width_step(&w, t += 50000u, &s));
+        }
+        assert(w.step == 1);
+        s.snr = 480;
+        int moved = 0;
+        for (int i = 0; i < 25 && !moved; i++) {
+            s.halves += 18u;
+            s.passes += 18u * 14u;
+            moved = fpvos_width_step(&w, t += 50000u, &s);
+        }
+        assert(moved && w.step == 2 && w.at[w.step] == 40);
+    }
+    /* Toggling between MCS 0 and MCS -1 under >50% loss still rescues to 5 MHz in 1.0 s */
+    {
+        fpvos_width w;
+        fpvos_width_init(&w, 20, 0);
+        w.step = 1;
+        fpvos_width_seen s = { .linked = 1, .mhz = 20, .sure = 1, .mcs = 0 };
+        uint64_t t = 1000000u;
+        fpvos_width_windows(&w, t, &s);
+        fpvos_width_lost_from(&w, t, &s);
+        int rescued = 0;
+        for (int i = 0; i < 25 && !rescued; i++) {
+            s.mcs = (i & 1) ? -1 : 0;
+            s.halves += 10u;
+            s.bad += 6u;
+            rescued = fpvos_width_step(&w, t += 50000u, &s);
+        }
+        assert(rescued && w.step == 0);
+    }
+
     assert(fpvos_width_parse("20 MHz") == 20 && fpvos_width_parse("5 MHz\n") == 5 && fpvos_width_parse("40") == 40);
     assert(fpvos_width_parse("") == 0 && fpvos_width_parse("15 MHz") == 0 && fpvos_width_parse("20x") == 0);
     puts("fpvos_width_test: ok");

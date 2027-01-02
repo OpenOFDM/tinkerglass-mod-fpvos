@@ -1659,6 +1659,8 @@ fpvos_video_out *fpvos_video_open(int codec, int width, int height, int hide_gui
     v->strips_n = strips;
     v->started = !strips;
     v->lead_run = calloc(1, sizeof *v->lead_run); /* NULL: the camera is let be */
+    /* Goggles N3 DISPSRV + c2d enlarge (~2.3 ms) needs ~3.8 ms before VSYNC to avoid plane-4 frame drops. */
+    if (v->lead_run && TG_S2DSP_BOARD_N3) v->lead_run->cutoff_us = 3800.0;
     pthread_mutex_init(&v->mu, NULL);
     pthread_mutex_init(&v->luma_mu, NULL);
     pthread_cond_init(&v->strm_cv, NULL);

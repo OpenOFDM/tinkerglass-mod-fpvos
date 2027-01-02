@@ -1895,7 +1895,8 @@ static void stream_tlm(uint32_t at) {
     tw[19] = g_correct_bb;          /* how long a pass of the correction takes: the jobs' ticks, */
     tw[20] = (g_correct_passes & 0xfffffu) | g_correct_jobs << 20; /* their passes and how many they were */
     tw[18] = FPVOS_KEYS_REPORT(g_loop.keys, g_loop.lost.mended, g_loop.lost.gone, g_loop.lost.spared);
-    tw[23] = !g_loop.pwr.on ? 0u : FPVOS_PWR_REPORT(g_loop.pwr.is, g_loop.pwr.asked, g_loop.pwr.why, g_loop.pwr.requests, g_loop.pwr.last > 0 ? g_loop.pwr.last / 10 : 0);
+    tw[23] = !(g_loop.pwr.on || g_loop.pwr.why == FPVOS_PWR_FIXED) ? 0u
+           : FPVOS_PWR_REPORT(g_loop.pwr.is, g_loop.pwr.asked, g_loop.pwr.why, g_loop.pwr.requests, g_loop.pwr.last > 0 ? g_loop.pwr.last / 10 : 0);
     tw[24] = g_rxg_tlm[0];
     tw[25] = g_rxg_tlm[1];
     tw[26] = g_comb_tlm;
@@ -2699,6 +2700,7 @@ static void burst_off(uint32_t base, uint32_t ant) {
     iq_ring_stop(base);
     if (g_comb_want != 2u && g_rr_fast) g_rate_seq = l1c_lite_post(FPVOS_L1C_CMD_SET_RATE, FPVOS_L1C_RATE_11M2, 0x03u, 0u); /* at the same time as: */
     g_burst_mhz = g_burst_go = g_b.gone = g_b.cp_mrc = g_b.cp_pil_busy = 0u;
+    g_b.snr = g_loop.snr = 0;
     if (BURST_DSP(DSP_MB + 4u) != 0u) g_dsp_state = DSP_FAILED;
     dsp_other(DSP_MB_MAGIC);
     if (g_dsp_state != DSP_RUNS) {
@@ -2817,6 +2819,7 @@ static void burst_on(uint32_t base, uint32_t ant) {
     BURST_DSP(FPVOS_BURST_AT_NUM + 4u * FPVOS_BURST_SIGNS) = 0u;
     g_b.good = g_b.t.step = fpvos_wide_step(&g_b.t.s, g_track.step);
     g_b.tries = 0u;
+    g_b.snr = g_loop.snr = 0;
     g_b.job = BURST_NOTHING;
     g_b.gain_seq = g_b.jumps_after = g_b.gap = g_b.made = g_b.sent = g_b.finds = g_b.overruns = g_b.longest = g_b.silent = g_b.seen_rate = g_b.was = 0u;
     g_b.heard_bb = g_b.told_bb = bb_now();
@@ -2875,6 +2878,7 @@ static void burst_change(uint32_t base, uint32_t ant) {
     fpvos_bend_width(&g_b.bend, &g_b.t.s);
     g_b.good = g_b.t.step = fpvos_wide_step(&g_b.t.s, narrow);
     g_b.tries = 0u;
+    g_b.snr = g_loop.snr = 0;
     g_b.t.taken = g_b.t.missed = g_b.gap = 0u;
     fpvos_again_none(&g_b.again);
     fpvos_loop_spoilt(&g_loop);
@@ -3068,8 +3072,10 @@ static void burst_begin(void) {
     fpvos_comb_cov_copy(&g_comb.quiet[0], &g_b.quiet);
     fpvos_comb_weigh(&g_comb, &g_b.cov, 3);
     if (g_b.quiet_p) {
-        const int32_t snr = fpvos_pwr_snr10(g_b.cov.p, g_b.quiet.p, g_b.ants, g_comb.excl);
-        g_b.snr += (snr - g_b.snr) / 8;
+        /* (at 10 MHz the samples are 20 MHz's, and hold twice the noise of the link's own tones) */
+        const int32_t snr = fpvos_pwr_snr10(g_b.cov.p, g_b.quiet.p, g_b.ants, g_comb.excl) + (g_burst_mhz == 10u ? 30 : 0);
+        g_b.snr = g_b.snr ? g_b.snr + (snr - g_b.snr) / 8 : snr;
+        g_loop.snr = g_b.snr;
         fpvos_pwr_burst(&g_loop.pwr, 1000u * (uint64_t)ap_now_ms(), snr);
     }
     uint32_t times = fpvos_burst_times(loud);

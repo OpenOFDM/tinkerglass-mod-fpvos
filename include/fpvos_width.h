@@ -59,6 +59,7 @@ typedef struct {
     int      sure;      /* its bursts are followed and answered */
     int      mcs;       /* as the last ones came */
     int      held;      /* the rate is a fixed one */
+    int      snr;       /* 1/10 dB over thermal noise (0: unknown) */
     uint64_t halves, bad, passes;
     uint64_t halves1, bad1, passes1; /* of these the bursts' first halves */
 } fpvos_width_seen;
@@ -150,9 +151,13 @@ static inline uint64_t fpvos_width_pairs2(int mhz, int mcs) {
 
 #define FPVOS_WIDTH_UP40_10    100       /* the same at MCS 10, which is there only because 40 MHz were not to be tried again yet */
 #define FPVOS_WIDTH_UP40       50u       /* 1/100 passes a pair at MCS 8 up to which 40 MHz are tried: 8 a half burst */
+/* At high thermal SNR (>= 36 dB, >= 15 dB link margin) the air unit's PA self-EVM ceiling (esp. fixed 26 dBm on
+ * Ascent Lite+) floors 20 MHz MCS 8 at ~9-17 passes/half-burst even when 40 MHz decodes at ~4 passes/half-burst. */
+#define FPVOS_WIDTH_SNR40      360       /* 1/10 dB thermal SNR above which passes are EVM-limited, not noise-limited */
+#define FPVOS_WIDTH_UP40_STRONG 115u     /* 1/100 passes a pair at MCS 8 when SNR >= 36 dB: 18.4 a half burst */
 /* 1/100 passes a pair up to which there is enough for the next step, and the rate to begin with there; -1: any number will do, 0: none.
  * 20 MHz are 6 dB, and then MCS 3 has 2.5 left; 10 MHz are 3 */
-static inline int fpvos_width_up(const fpvos_width *w, int mcs, int *first) {
+static inline int fpvos_width_up(const fpvos_width *w, int mcs, int snr, int *first) {
     *first = w->step && !w->fixed && mcs == 10 ? 8 : mcs;
     if (w->fixed) return -1;
     if (w->step == 0) {
@@ -160,8 +165,8 @@ static inline int fpvos_width_up(const fpvos_width *w, int mcs, int *first) {
         return mcs == 6 ? 200 : mcs == 8 ? 240 : mcs == 10 ? -1 : 0;
     }
     /* 20 to 40 MHz: 3 dB. With 0.9 it went up at 12 to 15 passes a half burst and came back four times in 30 s, a keyframe and lost
-     * blocks each time (2026-12-25, the air unit at 25 mW); a strong signal has 0.1 to 0.5 */
-    return mcs == 8 ? FPVOS_WIDTH_UP40 : mcs == 10 ? FPVOS_WIDTH_UP40_10 : 0; /* (from MCS 10 on with 8) */
+     * blocks each time (2026-12-25, the air unit at 25 mW); a strong signal has 0.1 to 0.5, unless PA-EVM limited at high SNR */
+    return mcs == 8 ? (snr >= FPVOS_WIDTH_SNR40 ? (int)FPVOS_WIDTH_UP40_STRONG : (int)FPVOS_WIDTH_UP40) : mcs == 10 ? FPVOS_WIDTH_UP40_10 : 0; /* (from MCS 10 on with 8) */
 }
 #define FPVOS_WIDTH_ENOUGH0    140u      /* 1/100 passes at MCS -1 up to which MCS 0 holds */
 #define FPVOS_WIDTH_DOWN40     160u      /* 1/100 passes at MCS 8 from which on 40 MHz are too much: 2.5 dB are left */
@@ -246,8 +251,10 @@ static inline int fpvos_width_step(fpvos_width *w, uint64_t now, const fpvos_wid
         fpvos_width_go(w, w->steps - 1, s->mcs > 8 ? 8 : s->mcs, now, s);
         return 1;
     }
-    /* Too weak for any wide link, or our requests do not get through (2026-12-24: 40 s without a picture) */
-    if (!w->step || s->mhz == 5 || s->mcs != w->lost_mcs) {     /* (or the rate still changes) */
+    /* Too weak for any wide link, or our requests do not get through (2026-12-24: 40 s without a picture).
+     * Toggling between base rates MCS 0 and MCS -1 under >50% loss does not reset the timer. */
+    const int base_pair = s->mcs >= -1 && s->mcs <= 0 && w->lost_mcs >= -1 && w->lost_mcs <= 0;
+    if (!w->step || s->mhz == 5 || (!base_pair && s->mcs != w->lost_mcs)) {     /* (or the rate still changes) */
         fpvos_width_lost_from(w, now, s);
     } else if (now - w->lost_t0 >= FPVOS_WIDTH_LOST_US) {
         const uint64_t all = s->halves - w->lost_n0, lost = s->bad - w->lost_bad0;
@@ -313,7 +320,7 @@ static inline int fpvos_width_step(fpvos_width *w, uint64_t now, const fpvos_wid
     n = s->halves - w->up_n0, bad = s->bad - w->up_bad0;
     const uint64_t passes = s->passes - w->up_passes0;
     int first;
-    const int most = fpvos_width_up(w, s->mcs, &first);
+    const int most = fpvos_width_up(w, s->mcs, s->snr, &first);
     const int good = n >= FPVOS_WIDTH_LEAST_N && 200u * bad <= n && most && (most < 0 || 200u * passes <= (uint64_t)most * fpvos_width_pairs2(mhz, s->mcs) * n);
     w->up_t0 = now;
     w->up_n0 = s->halves;

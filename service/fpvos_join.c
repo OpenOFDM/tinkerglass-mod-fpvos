@@ -196,6 +196,7 @@ typedef struct {
     int              widths_want, say_widths; /* FPVOS_WIDTHS(), s_mu; the one it has, -1: none */
     /* ... and how strong the air unit sends */
     int              air_rough;            /* its reading is known at both ends only (fpvos_air_pwr.h), s_mu */
+    int              air_standby;          /* air_most == 0 is due to low-power standby or unlink, not Fixed mode, s_mu */
     int              air_most, say_most;   /* the highest level it may be asked for, dBm, s_mu; the one the modem has, -1: none */
     int              air_fixed, say_fixed; /* --air-power=DBM (bench): that level and no other; 0: as it suits; the one the modem has */
     uint32_t         air_said, say_said;   /* a report's count << 8 | the level in it, 1/4 dBm, s_mu; the one the modem has */
@@ -299,6 +300,8 @@ typedef struct {
     int              audio_sent;    /* last AR8030_CMD_AUDIO_SEND sent (-1: none) */
     uint32_t         audio_run;     /* air unit's run ID when audio send was set */
     int              ar_sent;       /* it was told to ask the flight controller for AR */
+    int              max_bw_sent;   /* last AR8030_CMD_MAX_BW sent (-1: none) */
+    uint32_t         max_bw_run;    /* air unit's run ID when max_bw was sent */
     int              turn;          /* the picture is to be turned: the video mode has to be sent again */
     int              armed;         /* 1: the flight controller is, as far as the air unit's power tells */
     char             vtx[96];       /* what run/fpvos/vtx says */
@@ -992,6 +995,26 @@ static void join_width_setting(join_ctx *c) {
     fpvos_width_most(&c->widths, most);
 }
 
+/* Max Bandwidth (AR8030_CMD_MAX_BW = 0x41): tell kestrel-air its bitrate ceiling (20 or 40 MHz) */
+static void join_max_bw(join_ctx *c, int linked) {
+    if (!linked || !c->live_tx || c->widths.fixed || !c->widths.most) { c->max_bw_sent = -1; return; }
+    pthread_mutex_lock(&c->rx_mu);
+    const ar8030_air_report air = fpvos_rx_osd(c->rx)->air;
+    pthread_mutex_unlock(&c->rx_mu);
+    if (!air.max_bw || !air.versions) return;
+    const int want = c->widths.most >= 40 ? 40 : 20;
+    if (want == c->max_bw_sent && air.run == c->max_bw_run) return;
+    const uint8_t d = (uint8_t)want;
+    pthread_mutex_lock(&c->s_mu);
+    const int busy = c->link.set_left != 0u;
+    if (!busy) fpvos_link_ask_set(&c->link, AR8030_CMD_MAX_BW, &d, 1u);
+    pthread_mutex_unlock(&c->s_mu);
+    if (busy) return;
+    c->max_bw_sent = want;
+    c->max_bw_run = air.run;
+    printf("join: width: telling air unit max bandwidth %d MHz\n", want);
+}
+
 /* The modem asks the air unit for the level that suits (fpvos_air_pwr.h). What it asked for and why, and the unit's own reports for it */
 static void join_power(join_ctx *c, const fpvos_rx_stats *st) {
     static const char *const k_why[] = { "", "strong signal", "weak signal", "half bursts lost", "back at 5 MHz", "it says so", "fixed", "it does not answer", "once more, to be sure" };
@@ -1038,6 +1061,7 @@ static void join_air(join_ctx *c, int linked, uint64_t now) {
     pthread_mutex_lock(&c->s_mu);
     const int most = linked ? fpvos_air_most(&c->air, &want, &r) : 0, news = most && most != c->air_most;
     c->air_most = most;
+    c->air_standby = !most && (!linked || r.low_power != 0);
     c->air_rough = most && known_model && fpvos_air_rough(&r);
     pthread_mutex_unlock(&c->s_mu);
     /* for the list "Air unit power", once it has said both in this link */
@@ -1822,8 +1846,8 @@ static int join_say_next(join_ctx *c, uint64_t now) {
             c->say_fixed = c->air_fixed;
             join_say_order(c, FPVOS_SAY_AIR_FIXED, (uint32_t)c->say_fixed);
             return 1;
-        } else if ((c->air_most | c->air_rough << 7) != c->say_most) {
-            c->say_most = c->air_most | c->air_rough << 7;
+        } else if ((c->air_most | (c->air_standby ? (int)FPVOS_AIR_MOST_STANDBY : 0) | (c->air_rough ? (int)FPVOS_AIR_MOST_ROUGH : 0)) != c->say_most) {
+            c->say_most = c->air_most | (c->air_standby ? (int)FPVOS_AIR_MOST_STANDBY : 0) | (c->air_rough ? (int)FPVOS_AIR_MOST_ROUGH : 0);
             join_say_order(c, FPVOS_SAY_AIR_MOST, (uint32_t)c->say_most);
             return 1;
         } else if (c->air_said != c->say_said) {
@@ -2653,6 +2677,7 @@ static void *join_ctl_worker(void *arg) {
                 fpvos_session_log_cap();
                 __atomic_store_n(&c->ui_linked, linked, __ATOMIC_RELAXED);
                 join_width_setting(c);
+                join_max_bw(c, linked);
                 join_rate_setting(c);
                 const int ours = join_unit(c, linked);
                 join_air(c, ours, now);
@@ -2665,6 +2690,7 @@ static void *join_ctl_worker(void *arg) {
                 join_ar(c, linked);
             } else if (getenv("FPVOS_AIR")) { /* bench: the settings' width and power also without a session */
                 join_width_setting(c);
+                join_max_bw(c, linked);
                 join_air(c, 1, now);
                 join_place(c, linked);
             }
@@ -3037,7 +3063,7 @@ static void join_link_new(join_ctx *c, const join_ctx *fresh, const uint8_t grou
     AS_NEW(slot_for); AS_NEW(air_id); AS_NEW(burst_for); AS_NEW(burst_row); AS_NEW(gain_tlm); AS_NEW(comb_tlm); AS_NEW(comb_tlm2); AS_NEW(comb_excl);
     AS_NEW(say_step); AS_NEW(say_at); AS_NEW(say_no); AS_NEW(say_done); AS_NEW(say_again); AS_NEW(say_kind); AS_NEW(say_count); AS_NEW(say_msg);
     AS_NEW(say_one); AS_NEW(say_us); AS_NEW(say_t0); AS_NEW(say_login); AS_NEW(say_rates); AS_NEW(say_pwrs); AS_NEW(say_asks); AS_NEW(say_tx_step); AS_NEW(say_ant_done);
-    AS_NEW(policy_want); AS_NEW(say_policy); AS_NEW(widths_want); AS_NEW(say_widths); AS_NEW(air_most); AS_NEW(air_rough); AS_NEW(say_most); AS_NEW(say_fixed);
+    AS_NEW(policy_want); AS_NEW(say_policy); AS_NEW(widths_want); AS_NEW(say_widths); AS_NEW(air_most); AS_NEW(air_rough); AS_NEW(air_standby); AS_NEW(say_most); AS_NEW(say_fixed);
     AS_NEW(air_said); AS_NEW(say_said); AS_NEW(say_key); AS_NEW(rate_report); AS_NEW(rate_blk_report); AS_NEW(tpc_report); AS_NEW(tpc_was); AS_NEW(tx_tlm_w); AS_NEW(ant_div); AS_NEW(ant_rssi);
     AS_NEW(pwr_report); AS_NEW(pwr_was); AS_NEW(pwr_halves); AS_NEW(pwr_passes); AS_NEW(keys_report); AS_NEW(keys_was);
     AS_NEW(width_report); AS_NEW(width_was); AS_NEW(width_since); AS_NEW(width_halves); AS_NEW(width_passes); AS_NEW(width_narrow); AS_NEW(width_seek);
@@ -3049,6 +3075,8 @@ static void join_link_new(join_ctx *c, const join_ctx *fresh, const uint8_t grou
     AS_NEW(strips_most); AS_NEW(strips_seen); AS_NEW(strips_asked_us); AS_NEW(strips_step); AS_NEW(gate_anew); AS_NEW(lead_sent); AS_NEW(lead_holds); AS_NEW(ar_sent);
     c->audio_sent = -1;
     c->audio_run = 0;
+    c->max_bw_sent = -1;
+    c->max_bw_run = 0;
     c->set.known = 0; /* what it was told stays, as over a new start (join_told()) */
     c->set.infos = 0u;
     c->gate.since_us = 0u; /* the decoders that are open stay */
@@ -3365,6 +3393,8 @@ int cmd_join(int argc, char **argv) {
     c->slot_addr[0] = slots[0];
     c->slot_addr[1] = slots[1];
     c->slot_for = -1;
+    c->audio_sent = -1;
+    c->max_bw_sent = -1;
     fpvos_told_none(&c->set.told);
     c->max_mcs = -1;
     if (c->session) {

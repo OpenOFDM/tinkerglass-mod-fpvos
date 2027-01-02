@@ -238,6 +238,7 @@ int ar8030_osd_push(ar8030_osd_parser *p, const uint8_t *d, size_t n) {
             p->air.low_setting = (int8_t)(d[i + 21u] & 1u);
             p->air.fine_power = d[i + 7u] == 'K' && d[i + 8u] == 'A' && (d[i + 10u] & 0x80u);
             p->air.p864 = d[i + 7u] == 'K' && d[i + 8u] == 'A' && (d[i + 10u] & 0x40u);
+            p->air.max_bw = d[i + 7u] == 'K' && d[i + 8u] == 'A' && (d[i + 10u] & 0x10u);
             p->air.versions++;
             i += 7u + len;
         } else if (type == 2u && len && i + 7u + len <= n) {

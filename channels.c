@@ -30,8 +30,8 @@
 #include "tgc.h"
 
 #define STOP_WAIT_S 60
-#define FPVOS_ROWS  20 /* in a list for the air unit, at most */
-_Static_assert(FPVOS_ROWS >= FPVOS_VIDEOS && FPVOS_ROWS >= FPVOS_AIR_LEVELS, "they fit");
+#define FPVOS_ROWS  28 /* in a list for the air unit, at most (auto + fixed power levels fit) */
+_Static_assert(FPVOS_ROWS >= FPVOS_VIDEOS && FPVOS_ROWS >= 2 * FPVOS_AIR_LEVELS, "they fit");
 #define NOTE_WAIT_S 5
 
 enum { DO_NOTHING = 0, DO_WATCH, DO_PAIR };
@@ -162,7 +162,7 @@ static int choose(tg_ui *ui, const choices *c, const char *model, int *sel) {
     return key == TG_UI_OK && *sel >= 1 ? *sel - 1 : -1;
 }
 
-/* The air unit's power: a running session reads it every second */
+/* The air unit's power: a running session reads it every second. Lists both Auto ("Up to") and Fixed levels. */
 static int power(tg_ui *ui, const char *run) {
     char vtx[320], file[320], line[128], model[80];
     int fine, pwr400, sel = 0;
@@ -170,17 +170,31 @@ static int power(tg_ui *ui, const char *run) {
     snprintf(file, sizeof file, "%s/" TG_FPVOS_POWER_FILE, g_data);
     for (;;) {
         fpvos_air_choice k[FPVOS_AIR_LEVELS];
-        choices c = { .title = "Air unit power", .tab = "Power", .status = "When armed, as much as the link needs. Mind what is allowed" };
+        int row_power[FPVOS_ROWS];
+        choices c = { .title = "Air unit power", .tab = "Power", .status = "Auto (Up to) adjusts by signal; Fixed stays at the set level", .is = -1 };
         read_line(vtx, 1, line, sizeof line);
         fpvos_air_noted(line, &fine, &pwr400, model, sizeof model);
-        c.n = fpvos_air_offer(model, fine, pwr400, k);
-        c.is = fpvos_air_chosen(k, c.n, power_set(file));
-        for (int i = 0; i < c.n; i++)
-            snprintf(c.label[i], sizeof c.label[i], "%s%d %s", i ? "Up to " : "", k[i].mw < 1000 ? k[i].mw : k[i].mw / 1000, k[i].mw < 1000 ? "mW" : "W");
+        const int nk = fpvos_air_offer(model, fine, pwr400, k);
+        const int set = fpvos_air_clamp(power_set(file), model, fine, pwr400);
+        c.n = 0;
+        for (int i = 0; i < nk && c.n < FPVOS_ROWS; i++) {
+            row_power[c.n] = k[i].power;
+            snprintf(c.label[c.n], sizeof c.label[c.n], "%s%d %s", i ? "Up to " : "", k[i].mw < 1000 ? k[i].mw : k[i].mw / 1000, k[i].mw < 1000 ? "mW" : "W");
+            if (row_power[c.n] == set) c.is = c.n;
+            c.n++;
+        }
+        for (int i = 1; i < FPVOS_AIR_LEVELS && c.n < FPVOS_ROWS; i++) {
+            const int mw = k_fpvos_air[i].mw;
+            if (fpvos_air_clamp(mw, model, fine, pwr400) != mw) continue;
+            row_power[c.n] = mw;
+            snprintf(c.label[c.n], sizeof c.label[c.n], "%d %s (Fixed)", mw < 1000 ? mw : mw / 1000, mw < 1000 ? "mW" : "W");
+            if (row_power[c.n] == set) c.is = c.n;
+            c.n++;
+        }
         const int got = choose(ui, &c, model, &sel);
         if (got == -2) return 0;
         if (got < 0) continue;
-        snprintf(line, sizeof line, "%d\n", k[got].power);
+        snprintf(line, sizeof line, "%d\n", row_power[got]);
         if (tgc_write_str(file, line) != 0) return 1;
     }
 }

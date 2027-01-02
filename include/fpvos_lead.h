@@ -65,6 +65,7 @@ typedef struct {
     double   T0, E0, T, E;                 /* the first grid (the rate's reference), and the grid now */
     double   follow_err, wait_us, late;
     double   drop_us;                      /* what a late picture weighs, 0: FPVOS_LEAD_DROPPED_US */
+    double   cutoff_us;                    /* how long before a refresh a picture has to be ready, 0: FPVOS_LEAD_CUTOFF_US */
     uint32_t period_q8, anchor;            /* as last said, 0: nothing yet */
     uint64_t said_t;
     double   said_E, said_T;
@@ -281,7 +282,8 @@ static inline int fpvos_lead_update(fpvos_lead *l, uint64_t now_us, double refre
         const fpvos_lead_picture *p = fpvos_lead_at(l, i);
         l->u[i] = fpvos_lead_mod(p->x - fpvos_lead_mod((double)p->cap - l->E, l->T), l->P);
     }
-    double g = fpvos_lead_wrap(fpvos_lead_target(l, l->n, l->P, FPVOS_LEAD_CUTOFF_US, 0.0, FPVOS_LEAD_STAY_US), l->P);
+    const double cutoff = l->cutoff_us > 0 ? l->cutoff_us : FPVOS_LEAD_CUTOFF_US;
+    double g = fpvos_lead_wrap(fpvos_lead_target(l, l->n, l->P, cutoff, 0.0, FPVOS_LEAD_STAY_US), l->P);
     /* Later, the camera falls back at once. Earlier, it can only catch up by what its fastest rate leaves: with the
      * camera on the grid, the grid moves no faster than half of that. */
     if (g > 0 && l->held) {
@@ -290,7 +292,7 @@ static inline int fpvos_lead_update(fpvos_lead *l, uint64_t now_us, double refre
     }
     if (g != 0) {
         l->E -= g;
-        fpvos_lead_cost(l->u, l->n, l->P, FPVOS_LEAD_CUTOFF_US, l->drop_us > 0 ? l->drop_us : FPVOS_LEAD_DROPPED_US, fpvos_lead_mod(g, l->P), &l->wait_us, &l->late);
+        fpvos_lead_cost(l->u, l->n, l->P, cutoff, l->drop_us > 0 ? l->drop_us : FPVOS_LEAD_DROPPED_US, fpvos_lead_mod(g, l->P), &l->wait_us, &l->late);
     }
     /* where the camera is on it: the last half second's captures */
     uint32_t n = 0;
@@ -328,6 +330,7 @@ static inline int fpvos_lead_update(fpvos_lead *l, uint64_t now_us, double refre
 
 typedef struct {
     int        tight;               /* LEAD TIGHT is chosen */
+    double     cutoff_us;           /* platform VSYNC latch deadline (us), 0: FPVOS_LEAD_CUTOFF_US */
     fpvos_lead lead;
     double     Pm, Pc;              /* the refresh and the camera's frame (us) as taken, 0: not yet known */
     uint64_t   vb_prev;
@@ -377,6 +380,7 @@ static inline int fpvos_lead_vblank(fpvos_lead_run *r, uint64_t vb, const fpvos_
             fpvos_lead_add(&r->lead, in[i].t_us, in[i].cap_us, fpvos_lead_mod((double)in[i].t_us - (double)r->vb_prev, r->Pm));
     r->vb_prev = vb;
     r->lead.drop_us = r->tight ? FPVOS_LEAD_TIGHT_US : 0;
+    r->lead.cutoff_us = r->cutoff_us;
     if (++r->frames < 10) return 0;
     r->frames = 0;
     double k = floor(r->Pc / r->Pm + 0.5);

@@ -85,6 +85,10 @@ static const struct { uint8_t pairs2, up; } k_fpvos_reserve[FPVOS_RATES] = { { 1
  * failed, 0.3 and 1.0 % at MCS 6 after it, 0.0 and 0.3 % at MCS 3. So from MCS 3 on with enough for MCS 6, and 2 dB to spare. */
 #define FPVOS_RATE_WIDE_NOT    3
 #define FPVOS_RATE_WIDE_UP3    90u  /* 1/100 passes a pair at MCS 3 */
+/* Wide-link MCS 6 -> 8 hysteresis: require ~1.2 dB extra margin (21.6 passes/half vs 27.2) and 2 consecutive
+ * zero-error plenty-reserve windows (~0.27-0.36 s, well inside 40 MHz's 1.2 s dip budget) before bypassing backoff. */
+#define FPVOS_RATE_WIDE_UP6      135u
+#define FPVOS_RATE_WIDE_CLEAN_US 130000u
 
 typedef struct {
     int      on, automatic;
@@ -339,13 +343,14 @@ static inline void fpvos_rate_choose(fpvos_rate *r, uint64_t now_us, const uint6
     }
     const int up = fpvos_rate_higher(r, t), ten = up < FPVOS_RATES && fpvos_rate_ten(r, up);
     const uint32_t enough = ten && r->wide > 2u ? (r->at40 ? FPVOS_RATE_TEN_UP40 : FPVOS_RATE_TEN_UP)
-                          : r->wide > 1u && up != t + 1 ? FPVOS_RATE_WIDE_UP3 : k_fpvos_reserve[t].up;
+                          : r->wide > 1u && up != t + 1 ? FPVOS_RATE_WIDE_UP3
+                          : r->wide > 1u && k_fpvos_rate[t].mcs == 6 ? FPVOS_RATE_WIDE_UP6 : k_fpvos_reserve[t].up;
     const uint64_t took = 200u * (r->passes - r->passes0), most = (uint64_t)enough * (t || r->wide > 1u ? k_fpvos_reserve[t].pairs2 * r->wide : 2u) * r->n;
     const int good = !r->bad && took <= most;
     const int raw_plenty = good && !ten && (r->wide > 1u ? FPVOS_RATE_WIDE_PLENTY : 2u) * took <= most;
-    const int plenty = raw_plenty && !low_latency;
     if (raw_plenty) { if (!r->clean_since) r->clean_since = now_us; }
     else r->clean_since = 0u;
+    const int plenty = raw_plenty && !low_latency && (r->wide == 1u || now_us - r->clean_since >= FPVOS_RATE_WIDE_CLEAN_US);
     if (now_us - r->since >= (r->wide > 1u ? FPVOS_RATE_HOLDS_US : 2u * (uint64_t)FPVOS_RATE_BLOCK_US)) {
         for (int j = 0; j <= t; j++) { /* it holds, so every rate up to it holds too */
             r->block_us[j] = 0u;

@@ -616,8 +616,9 @@ static void ui_values(fpvos_ui *ui, const ar8030_osd_screen *screen, uint64_t no
         if (l->fps > 0 && ui->air.fps) d.fps = ui->air.fps;
         d.low_power = ui->air.low_power == 1;
         d.air_fpvos = ui->air.have_info;
-        const int set_mw = ui->air.power; /* AUTO is the level plus one */
-        d.air_auto = set_mw > 1 && set_mw % 5 == 1; /* 26, 101 ... 4001 */
+        const int raw_mw = ui->air.power; /* AUTO is the level plus one; 25 mW AUTO is reported as 25 */
+        const int set_mw = raw_mw == 25 && ui->menu.want[FPVOS_ROW_PWR] == 26 ? 26 : raw_mw;
+        d.air_auto = set_mw == 26 || (set_mw > 26 && (set_mw & 1)); /* 26, 101, 151, 201, 317, 401, 501 ... 4001 */
         const int live_dbm = fpvos_ui_hud_live_dbm(set_mw ? set_mw - d.air_auto : 0,
                                                    fpvos_ui_air_dbm(&ui->air));
         d.air_mw = fpvos_ui_hud_air_mw(set_mw ? set_mw - d.air_auto : 0, live_dbm, d.low_power);

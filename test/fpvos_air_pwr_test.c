@@ -382,6 +382,33 @@ int main(void) {
     run(20.0, 1.0);
     asks = u.asks;
     for (int i = 0; i < 40; i++) assert(!fpvos_pwr_step(&p, now += 50000u, &seen));
+    /* Rate-degraded or strained link: never step down while degraded; restore on severe degradation;
+     * strained at 26 dBm & >= 42 dB SNR allows PA-EVM relief down to 22 dBm only. */
+    begin(26, 46.0);
+    seen.degraded = 1;
+    run(10.0, 1.0);
+    assert(u.level == 26);
+    seen.degraded = 0;
+    seen.strained = 1;
+    run(15.0, 1.0);
+    assert(u.level == 22); /* PA relief stopped at 22 dBm linear sweet spot */
+    seen.strained = 0;
+    run(15.0, 1.0);
+    assert(u.level <= 18); /* unstrained strong link steps down further */
+    seen.degraded = 2;
+    run(0.15, 1.0);
+    assert(u.level == 26 && p.why == FPVOS_PWR_WEAK);
+    seen.degraded = 0;
+
+    /* Live AUTO -> FIXED switch while stepped down: emits one-shot restore to full power and stops */
+    begin(26, 46.0);
+    run(20.0, 1.0);
+    assert(u.level <= 18);
+    fpvos_pwr_set(&p, 0, 0);
+    const int32_t back = fpvos_pwr_step(&p, now += 50000u, &seen);
+    assert(back == 26 && !p.on && p.why == FPVOS_PWR_FIXED);
+    assert(fpvos_pwr_step(&p, now += 50000u, &seen) == 0);
+
     printf("fpvos_air_pwr_test: ok\n");
     return 0;
 }

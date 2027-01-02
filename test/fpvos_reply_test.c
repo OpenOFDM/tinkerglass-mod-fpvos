@@ -904,6 +904,26 @@ static void test_loop_tpc(void) {
     assert(((rep >> 8) & 15u) == (uint32_t)FPVOS_TPC_WHY_FADE);
     assert(((rep >> 20) & 0xffu) == 38u);
     assert(((rep >> 28) & 15u) == 1u);
+
+    /* Air power: disarming into standby (FPVOS_AIR_MOST_STANDBY) must NOT queue a 26 dBm PHY restore,
+     * whereas switching AUTO -> FIXED (count = 0) while stepped down DOES queue a one-shot restore. */
+    assert(order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_AIR_MOST, 26u | FPVOS_AIR_MOST_ROUGH, ++no)) == 1u);
+    assert(l.pwr.most == 26 && l.pwr.rough == 1u);
+    fpvos_loop_policy(&l, now += 50000u, 20u, FPVOS_LOOP_SURE | FPVOS_LOOP_SEEKS);
+    assert(l.pwr.on == 1u);
+    l.pwr.is = 16; /* stepped down in flight */
+    assert(order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_AIR_MOST, FPVOS_AIR_MOST_STANDBY, ++no)) == 1u);
+    assert(l.pwr.restore == 0);
+    fpvos_loop_policy(&l, now += 50000u, 20u, FPVOS_LOOP_SURE | FPVOS_LOOP_SEEKS);
+    assert(l.pwr_left == 0u);
+    /* Re-arm in AUTO, step down to 16 dBm, then user switches live to FIXED (count = 0) */
+    assert(order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_AIR_MOST, 26u, ++no)) == 1u);
+    fpvos_loop_policy(&l, now += 50000u, 20u, FPVOS_LOOP_SURE | FPVOS_LOOP_SEEKS);
+    l.pwr.is = 16;
+    assert(order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_AIR_MOST, 0u, ++no)) == 1u);
+    assert(l.pwr.restore == 26);
+    fpvos_loop_policy(&l, now += 50000u, 20u, FPVOS_LOOP_SURE | FPVOS_LOOP_SEEKS);
+    assert(l.pwr_level == 26u && l.pwr_left == FPVOS_PWR_UP_TIMES && l.pwr.why == FPVOS_PWR_FIXED);
 }
 
 int main(void) {

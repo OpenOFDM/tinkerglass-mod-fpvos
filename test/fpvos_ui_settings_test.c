@@ -118,6 +118,18 @@ static void rows(void) {
     fpvos_ui_page_want(&p, want);
     CHECK(want[FPVOS_ROW_SYNC] == 0);
     p.sync = 1;
+    /* 25 mW AUTO (26) is kept in hud.conf when the power file stores 25, just like LEAD TIGHT */
+    want[FPVOS_ROW_PWR] = 26;
+    p.power = 25;
+    fpvos_ui_page_want(&p, want);
+    CHECK(want[FPVOS_ROW_PWR] == 26);
+    fpvos_ui_page_not_kept(want);
+    CHECK(want[FPVOS_ROW_PWR] == 26);
+    p.power = 500;
+    fpvos_ui_page_want(&p, want);
+    CHECK(want[FPVOS_ROW_PWR] == 500);
+    fpvos_ui_page_not_kept(want);
+    CHECK(want[FPVOS_ROW_PWR] == FPVOS_UI_MENU_UNSET);
     p.max_mcs = 0; /* their MCS 0 is the menu's -1 */
     fpvos_ui_page_want(&p, before);
     CHECK(before[FPVOS_ROW_MAX_MCS] == -1);

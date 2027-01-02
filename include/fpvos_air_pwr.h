@@ -68,11 +68,14 @@ typedef struct {
     int      changes;       /* the width does */
     int      rate;          /* wanted; any number for it */
     uint64_t halves_bad;    /* so far */
+    int      degraded;      /* 1: below cruise MCS (no step-down); 2: far below (restore full power) */
+    int      strained;      /* 1: high LDPC passes at cruise MCS (hold power, except close-in PA relief) */
 } fpvos_pwr_seen;
 
 typedef struct {
     int32_t  most;          /* its highest level, dBm; 0: it takes no requests */
     int32_t  fixed;         /* bench: this one and no other; 0: as it suits */
+    int32_t  restore;       /* pending one-shot restore to `most` when auto is turned off while stepped down */
     int32_t  is, asked;     /* the level we take it to have, the one last asked for */
     int32_t  top;           /* how far it really goes: `most`, or less by its own reports */
     uint32_t rough;         /* its reading is known at both ends only: a Lite+ (ar8030_lite_plus_dbm()) */
@@ -117,6 +120,8 @@ static inline void fpvos_pwr_set(fpvos_air_pwr *a, int32_t most, int32_t fixed) 
     most -= most == FPVOS_PWR_UNSAID;
     fixed -= fixed == FPVOS_PWR_UNSAID;
     if (most == a->most && fixed == a->fixed) return;
+    if (!most && !fixed && a->on && a->most > 0 && a->is < a->most) a->restore = a->most;
+    else if (most || fixed) a->restore = 0;
     a->most = most;
     a->fixed = fixed;
     a->on = 0u;
@@ -188,8 +193,24 @@ static inline void fpvos_pwr_said(fpvos_air_pwr *a, uint64_t now, int32_t said) 
 
 /* Every 50 ms or so. The level to ask for in the next replies, 0: none */
 static inline int32_t fpvos_pwr_step(fpvos_air_pwr *a, uint64_t now, const fpvos_pwr_seen *s) {
-    if (!s->linked || !a->most) {
+    if (!s->linked) {
         a->on = 0u;
+        a->why = 0u;
+        a->restore = 0;
+        return 0;
+    }
+    if (!a->most) {
+        a->on = 0u;
+        if (a->restore > 0) {
+            const int32_t back = a->restore;
+            a->restore = 0;
+            a->is = a->asked = back;
+            a->why = FPVOS_PWR_FIXED;
+            a->since = now;
+            a->requests++;
+            a->twice = 0u;
+            return back;
+        }
         return 0;
     }
     const uint64_t bad = s->halves_bad - a->bad;
@@ -239,10 +260,19 @@ static inline int32_t fpvos_pwr_step(fpvos_air_pwr *a, uint64_t now, const fpvos
     if (a->is < a->top) {
         if (s->mhz < 10) return fpvos_pwr_ask(a, now, a->most, FPVOS_PWR_NARROW);
         if (fails) return fpvos_pwr_ask(a, now, a->most, FPVOS_PWR_FAILS);
+        if (s->degraded >= 2) return fpvos_pwr_ask(a, now, a->most, FPVOS_PWR_WEAK);
         if (a->n && fpvos_pwr_suits(a, a->fast, a->is) >= a->is + FPVOS_PWR_UP_BY) return fpvos_pwr_ask(a, now, a->most, FPVOS_PWR_WEAK);
     }
     if (s->mhz < 10 || now - a->up_at < a->hold || now - a->rate_at < FPVOS_PWR_RATE_US || now - a->t0 < FPVOS_PWR_DOWN_US) return 0;
-    const int32_t suits = a->n >= FPVOS_PWR_DOWN_N ? fpvos_pwr_suits(a, a->low, a->is) : a->most;
+    /* Close-in PA compression (>22 dBm at >=42 dB thermal SNR): allow backing off to 22 dBm even when
+     * strained by PA self-EVM, but never step down while rate-degraded or below 22 dBm under strain. */
+    const int pa_relief = !s->degraded && a->is > 22 && a->n >= FPVOS_PWR_DOWN_N && a->low >= 420;
+    if (s->degraded || (s->strained && !pa_relief)) {
+        fpvos_pwr_window(a, now);
+        return 0;
+    }
+    int32_t suits = a->n >= FPVOS_PWR_DOWN_N ? fpvos_pwr_suits(a, a->low, a->is) : a->most;
+    if (s->strained && suits < 22) suits = 22;
     if (suits < a->is) return fpvos_pwr_ask(a, now, suits < a->is - FPVOS_PWR_DOWN_BY ? a->is - FPVOS_PWR_DOWN_BY : suits, FPVOS_PWR_STRONG);
     fpvos_pwr_window(a, now);
     return 0;

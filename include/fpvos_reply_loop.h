@@ -64,7 +64,9 @@
 /* The same kind: a request for the air unit's power. `part` 0: for 0 dBm, i: what bit i - 1 of the level turns over */
 #define FPVOS_SAY_PWR_AT(part, command) (0x20u | (uint32_t)(part) | (uint32_t)(command) << 4)
 #define FPVOS_SAY_PWR_PARTS 7u
-#define FPVOS_SAY_AIR_MOST  25u     /* `count` = the highest level the air unit may be asked for, dBm; 0: it takes no requests now. 0x80: its reading is a rough one. No message */
+#define FPVOS_SAY_AIR_MOST  25u     /* `count` = the highest level the air unit may be asked for, dBm; 0: it takes no requests now. 0x40: standby/unlinked (do not send fixed restore). 0x80: its reading is a rough one. No message */
+#define FPVOS_AIR_MOST_STANDBY 0x40u
+#define FPVOS_AIR_MOST_ROUGH   0x80u
 #define FPVOS_SAY_AIR_FIXED 26u     /* `count` = that level and no other (bench); 0: as it suits */
 #define FPVOS_SAY_AIR_SAID  27u     /* `count` = the level it says it sends at, 1/4 dBm */
 #define FPVOS_SAY_TX_MIN    28u     /* `count` = (uint8_t)(int8_t)min_hdb: goggles TX TPC floor (0.5 dB steps) */
@@ -149,6 +151,9 @@ typedef struct {
     uint64_t blocks1, failed1, passes1; /* the first halves of 5 MHz bursts */
     fpvos_rate rate;
     fpvos_air_pwr pwr;
+    int32_t  snr;                   /* 1/10 dB wide-link thermal SNR from burst_begin() (0: unknown/5 MHz) */
+    uint64_t pwr_blocks0, pwr_passes0; /* recent wide-link half-bursts and passes for auto-power strain guard */
+    uint32_t pwr_strained;
     uint32_t pwr_left, pwr_level;   /* replies its last request still goes into */
     uint32_t have_pwr[2];           /* bit i: part i has come */
     uint32_t air_said;              /* last FPVOS_SAY_AIR_SAID (1/4 dBm), even when pwr.on == 0 */
@@ -170,6 +175,8 @@ typedef struct {
 static inline void fpvos_loop_policy_off(fpvos_reply_loop *l) {
     l->policy = l->ask_left = l->watched = l->level = 0u;
     l->passes = l->blocks1 = l->failed1 = l->passes1 = 0u;
+    l->pwr_blocks0 = l->pwr_passes0 = 0u;
+    l->pwr_strained = 0u;
     for (uint32_t i = 0u; i < FPVOS_RATE_STATS; i++) l->blocks[i] = l->failed[i] = 0u;
     l->gap.n = l->gap.bad = 0u;
     l->gap.lost = 0u;
@@ -185,8 +192,11 @@ static inline void fpvos_loop_reset(fpvos_reply_loop *l) {
     l->have_width &= 15u;           /* (a packet for a keyframe is the old link's) */
     fpvos_lost_init(&l->lost);
     l->pwr_left = 0u;
-    l->pwr.on = l->pwr.rough = 0u;
-    l->pwr.most = l->pwr.fixed = 0; /* the host says them again */
+    l->pwr.on = l->pwr.rough = l->pwr.why = 0u;
+    l->pwr.most = l->pwr.fixed = l->pwr.restore = 0; /* the host says them again */
+    l->snr = 0;
+    l->pwr_blocks0 = l->pwr_passes0 = 0u;
+    l->pwr_strained = 0u;
     l->air_said = 0u;
     l->missed_total = l->missed_prev = 0u;
     l->lost_replies = l->lost_replies_prev = l->lost_reply_at = l->spoilt_until = 0u;
@@ -315,12 +325,14 @@ FPVOS_LOOP_FN uint32_t fpvos_loop_order(fpvos_reply_loop *l, uint32_t head) {
         fpvos_width_most(&l->width, count & 1u ? 5 << (count >> 1 & 3u) : 5); /* (a narrower one is left at the next look) */
         l->widths = count;
     } else if (kind == FPVOS_SAY_AIR_MOST) {
-        const uint32_t rough = count >> 7;
+        const uint32_t rough = (count & FPVOS_AIR_MOST_ROUGH) != 0u;
+        const uint32_t standby = (count & FPVOS_AIR_MOST_STANDBY) != 0u;
         if (rough != l->pwr.rough) {
             l->pwr.rough = rough;
             l->pwr.on = 0u;
         }
-        fpvos_pwr_set(&l->pwr, (int32_t)(count & 0x7fu), l->pwr.fixed);
+        fpvos_pwr_set(&l->pwr, (int32_t)(count & 0x3fu), l->pwr.fixed);
+        if (standby) l->pwr.restore = 0;
     } else if (kind == FPVOS_SAY_AIR_FIXED) {
         fpvos_pwr_set(&l->pwr, l->pwr.most, (int32_t)count);
     } else if (kind == FPVOS_SAY_AIR_SAID) {
@@ -424,8 +436,8 @@ static inline uint32_t fpvos_loop_wide(fpvos_reply_loop *l, uint64_t now, uint32
     const int linked = (int)fpvos_loop_linked(l);
     if (!w->steps) return 1u;
     fpvos_width_seen seen = { .linked = linked, .mhz = (int)mhz, .sure = (int)(state & FPVOS_LOOP_SURE),
-                              .mcs = l->rate.received >= 0 ? k_fpvos_rate[l->rate.received].mcs : -99, .held = !l->rate.automatic, .passes = l->passes,
-                              .halves1 = l->blocks1, .bad1 = l->failed1, .passes1 = l->passes1 };
+                              .mcs = l->rate.received >= 0 ? k_fpvos_rate[l->rate.received].mcs : -99, .held = !l->rate.automatic, .snr = (int)l->snr,
+                              .passes = l->passes, .halves1 = l->blocks1, .bad1 = l->failed1, .passes1 = l->passes1 };
     uint64_t right = 0u;
     for (int i = 0; i < FPVOS_RATES; i++) {
         const int s = k_fpvos_rate[i].stat;
@@ -454,6 +466,7 @@ static inline uint32_t fpvos_loop_wide(fpvos_reply_loop *l, uint64_t now, uint32
         fpvos_loop_ask_key(l);
     }
     const int want = w->at[w->step];
+    if (!w->step) l->snr = 0;
     const int owes = fpvos_width_owes(&l->owed, now, linked, !w->step, mhz == 5u, right);
     if (!linked) return 1u;
     if (owes && !w->waits) fpvos_loop_ask_width(l, 5);
@@ -465,11 +478,37 @@ static inline uint32_t fpvos_loop_wide(fpvos_reply_loop *l, uint64_t now, uint32
     return w->step && !w->waits ? (want == 10 ? 2u : 4u) : 1u;
 }
 
-/* fpvos_loop_policy()'s look at the air unit's power, after the others: `mhz` as there, `bad`: half bursts lost so far */
-static inline void fpvos_loop_power(fpvos_reply_loop *l, uint64_t now, uint32_t mhz, uint64_t bad) {
-    const fpvos_pwr_seen seen = { .linked = (int)fpvos_loop_linked(l), .mhz = (int)mhz, .changes = (int)fpvos_loop_changes(l), .rate = l->rate.target, .halves_bad = bad };
+/* fpvos_loop_policy()'s look at the air unit's power, after the others: `mhz` as there, `halves`/`bad`: half bursts so far */
+static inline void fpvos_loop_power(fpvos_reply_loop *l, uint64_t now, uint32_t mhz, uint64_t halves, uint64_t bad) {
+    int degraded = 0, strained = 0;
+    const int rx = l->rate.received;
+    if (mhz >= 10u && l->rate.on && l->rate.automatic && rx >= 0) {
+        const int top = fpvos_rate_top(&l->rate);
+        const int cruise = k_fpvos_rate[top].mcs == 10 && top > 0 ? top - 1 : top;
+        const int tgt = l->rate.target >= 0 ? l->rate.target : rx;
+        const int cur = rx < tgt ? rx : tgt;
+        if (cur < cruise) degraded = (k_fpvos_rate[cur].mcs <= 3 || cur + 1 < cruise) ? 2 : 1;
+        if (halves < l->pwr_blocks0 || l->passes < l->pwr_passes0) {
+            l->pwr_blocks0 = halves;
+            l->pwr_passes0 = l->passes;
+            l->pwr_strained = 0u;
+        }
+        const uint64_t dn = halves - l->pwr_blocks0, dp = l->passes - l->pwr_passes0;
+        if (dn >= 8u) {
+            l->pwr_blocks0 = halves;
+            l->pwr_passes0 = l->passes;
+            l->pwr_strained = 200u * dp > FPVOS_WIDTH_UP40_STRONG * fpvos_width_pairs2((int)mhz, k_fpvos_rate[rx].mcs) * dn;
+        }
+        strained = (int)l->pwr_strained;
+    } else {
+        l->pwr_blocks0 = halves;
+        l->pwr_passes0 = l->passes;
+        l->pwr_strained = 0u;
+    }
+    const fpvos_pwr_seen seen = { .linked = (int)fpvos_loop_linked(l), .mhz = (int)mhz, .changes = (int)fpvos_loop_changes(l),
+                                  .rate = l->rate.target, .halves_bad = bad, .degraded = degraded, .strained = strained };
     const int32_t level = fpvos_pwr_step(&l->pwr, now, &seen);
-    if (!l->pwr.on) l->pwr_left = 0u;
+    if (!fpvos_loop_linked(l)) l->pwr_left = 0u;
     if (level <= 0) return;
     l->pwr_level = (uint32_t)level;
     l->pwr_left = l->pwr.why == FPVOS_PWR_STRONG ? FPVOS_PWR_DOWN_TIMES : FPVOS_PWR_UP_TIMES;
@@ -486,7 +525,7 @@ FPVOS_LOOP_FN void fpvos_loop_policy(fpvos_reply_loop *l, uint64_t now, uint32_t
     }
     if (fpvos_gap_over(&l->gap, halves, bad)) fpvos_loop_ask_key(l);
     const uint32_t wide = fpvos_loop_wide(l, now, mhz, state);
-    fpvos_loop_power(l, now, mhz, bad);
+    fpvos_loop_power(l, now, mhz, halves, bad);
     if (!l->rate.on) return;
     fpvos_rate_width(&l->rate, now, wide, l->passes);
     int ask = -1;

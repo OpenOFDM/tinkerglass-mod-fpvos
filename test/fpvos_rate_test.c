@@ -377,6 +377,42 @@ int main(void) {
     r.target = 4;
     assert(fpvos_rate_block_report(&r, A.now) == 0u);
 
+    /* Wide-link MCS 6 -> 8 hysteresis: 1.50 passes/pair (24/half) does not promote (needs <= 1.35),
+     * and a single 200 ms plenty window does not cancel a 4 s backoff (needs 2 consecutive clean windows, >= 130 ms after first). */
+    {
+        uint64_t n[FPVOS_RATE_STATS] = { 0 }, bad[FPVOS_RATE_STATS] = { 0 };
+        fpvos_rate_parse(&r, "auto:8");
+        r.received = 4;
+        fpvos_rate_go(&r, 4, 1000000u);
+        r.last_block = r.fine = 1000000u;
+        fpvos_rate_width(&r, 1000000u, 4u, 0u);
+        const int stat = k_fpvos_rate[4].stat;
+        uint64_t now = 1000000u;
+        for (int i = 0; i < 12; i++) {
+            now += 50000u;
+            n[stat] += 18u;
+            r.passes += 18u * 24u; /* 1.50 passes/pair at 20 MHz MCS 6 */
+            (void)fpvos_rate_step(&r, now, n, bad, 1);
+        }
+        assert(r.target == 4);
+        fpvos_rate_block(&r, 5, now); /* 4 s backoff on MCS 8 */
+        assert(r.block_us[5] == FPVOS_RATE_WIDE_FIRST);
+        for (int i = 0; i < 4; i++) { /* 1st full 72-block plenty window (200 ms): arms clean_since, holds MCS 6 */
+            now += 50000u;
+            n[stat] += 18u;
+            r.passes += 18u * 2u;
+            (void)fpvos_rate_step(&r, now, n, bad, 1);
+        }
+        assert(r.target == 4 && r.clean_since != 0u);
+        for (int i = 0; i < 4; i++) { /* 2nd consecutive 72-block plenty window (+200 ms >= 130 ms): unlocks MCS 8 */
+            now += 50000u;
+            n[stat] += 18u;
+            r.passes += 18u * 2u;
+            (void)fpvos_rate_step(&r, now, n, bad, 1);
+        }
+        assert(r.target == 5);
+    }
+
     printf("fpvos_rate_test: ok\n");
     return 0;
 }
