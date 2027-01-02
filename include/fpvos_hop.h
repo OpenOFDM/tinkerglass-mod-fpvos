@@ -126,7 +126,7 @@ static inline void fpvos_hop_message(uint32_t mhz, const volatile uint32_t *said
 }
 
 /* The channel, MHz, that the air unit goes to, and `*bursts`: how many more it sends here, this one among them. `said`: header symbol 1's
- * row, at 5 MHz symbol 2's behind it. */
+ * row from the link's first tone on, at 5 MHz symbol 2's behind it. */
 static inline int32_t fpvos_hop_read(uint32_t mhz, const volatile uint32_t *said, uint32_t *bursts) {
     uint8_t m[7];
     if (fpvos_hop_command(mhz, said) != FPVOS_HOP_COMMAND) return FPVOS_HOP_NO;

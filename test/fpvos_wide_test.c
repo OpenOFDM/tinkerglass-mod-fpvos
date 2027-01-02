@@ -12,6 +12,7 @@
 
 #include "ar8030_burst.h"
 #include "fpvos_wide.h"
+#include "fpvos_burst_cells.h"
 
 enum { LEAD = 2048, LEN = LEAD + 27 * 2176 + 512 };
 int burst_test_make(const ar8030_burst_tables *t, int mcs, int which, double snr_db, double carrier, double loud, uint32_t seed,
@@ -40,6 +41,64 @@ static void test_aligned(uint32_t mhz) {
         int32_t late = 9999;
         assert(fpvos_wide_aligned(row[0], sym0[0], &s, &late) && abs(late - by) <= 12);
         assert(!fpvos_wide_aligned(row[0], sym0[1], &s, &late) && !fpvos_wide_aligned(row[1], sym0[0], &s, &late));
+    }
+}
+
+/* Windows up to 50 us off either way, over a burst's beginning: what repeats, symbol 0, symbols 1 and 2. What they say, and the next answer where that is asked for
+ * (burst_place()), leads to the place; a window that is over half a symbol late may not see symbol 0, then one a symbol sooner does */
+enum { FAR_PRE = 4400, FAR_ALL = FAR_PRE + 2048 + 2 * 2176 + 2600 };
+static double far_cos[2048]; /* 2,048 to the turn */
+#define FAR_SIN(i) far_cos[((i) + 1536) & 2047]
+static void far_rows(uint32_t *rows, const double (*air)[2], int from, const fpvos_wide_shape *s, int noise) {
+    for (uint32_t two = 0u; two < 2u; two++) for (uint32_t ant = 0u; ant < 4u; ant++) for (uint32_t i = 0u; i < 256u; i++) {
+        const uint32_t at = (i & 128u ? 288u * s->m + 1u : 72u * s->m) + (i & 127u);
+        const int tone = (int)at - 216 * (int)s->m + (i >= 128u);
+        double re = 0.0, im = 0.0;
+        for (int n = 0; n < 2048; n++) {
+            const double *x = air[FAR_PRE + from - 64 + n + (int)two * 2176];
+            const int t = -tone * (n - 64) & 2047;
+            re += x[0] * far_cos[t] - x[1] * FAR_SIN(t), im += x[0] * FAR_SIN(t) + x[1] * far_cos[t];
+        }
+        const double size = (ant ? 1.2 : 0.5) * (1.0 + 0.5 * cos(tone * 0.011 * (ant + 1u))), t = tone * 0.004 * ant + ant; /* its channel */
+        const double a = size * (re * cos(t) - im * sin(t)) + (rand() % 2001 - 1000) * 1e-3 * noise, b = size * (re * sin(t) + im * cos(t)) + (rand() % 2001 - 1000) * 1e-3 * noise;
+        rows[(two * 4u + ant) * s->row + at] = ((uint32_t)lround(a) & 0xffffu) | (uint32_t)lround(b) << 16;
+    }
+}
+static void test_aligned_far(uint32_t mhz) {
+    static uint32_t rows[8 * 1728], sym0[1728];
+    static double air[FAR_ALL][2];
+    fpvos_wide_shape s;
+    assert(fpvos_wide_shape_of(mhz, &s) == 0);
+    const int half = 216 * (int)s.m, most = (int)(50u * s.per_ms / 1000u);
+    for (int i = 0; i < 2048; i++) far_cos[i] = cos(2.0 * 3.14159265358979323846 * i / 2048.0);
+    srand(mhz);
+    memset(air, 0, sizeof air);
+    for (int i = 0; i < 2 * half; i++) {
+        const int tone = i < half ? i - half : i - half + 1, bits = rand(), sign[3] = { bits & 64 ? 1 : -1, bits & 128 ? 1 : -1, bits & 256 ? 1 : -1 };
+        sym0[i] = (uint32_t)(sign[0] * 11585) & 0xffffu;
+        for (int t = -FAR_PRE; t < FAR_ALL - FAR_PRE; t++) {
+            const int which = t < 2048 ? 0 : t < 2048 + 2176 ? 1 : 2;
+            if (which == 0 && (tone & 1)) { t = 2047; continue; }
+            const double size = which ? 1.0 : 1.414;
+            const int turn = tone * (t - which * 2176) & 2047;
+            air[FAR_PRE + t][0] += size * sign[which] * far_cos[turn], air[FAR_PRE + t][1] += size * sign[which] * FAR_SIN(turn);
+        }
+    }
+    for (int noise = 0; noise <= 800; noise += 800) for (int off = -most; off <= most; off += most / 14) {
+        int from = -off, sooner = 0; /* the burst is `off` later than the windows */
+        for (int asked = 0; asked < 4; asked++) {
+            int32_t late;
+            far_rows(rows, (const double (*)[2])air, from, &s, noise);
+            if (!fpvos_wide_aligned_n(rows, 4u, sym0, &s, &late)) {
+                assert(!sooner && from > 512);
+                sooner = 1;
+                from -= 2176;
+                continue;
+            }
+            from += late = fpvos_wide_aligned_far(rows, 4u, &s, late);
+            if (late > -512) break;
+        }
+        assert(from <= 24 && from >= -24);
     }
 }
 
@@ -88,7 +147,7 @@ static void test_track(uint32_t mhz, int mcs, double snr_db, double at, double t
     uint32_t turns[FPVOS_BURST_TURN_WORDS], head[FPVOS_BURST_HEAD_WORDS];
     fpvos_wide_track t;
     assert(fpvos_wide_shape_of(mhz, &t.s) == 0);
-    if (tab.m != (int)t.s.m) assert(ar8030_burst_tables_make(&tab, (int)t.s.m) == 0);
+    if (tab.link != (int)t.s.m) assert(ar8030_burst_tables_make(&tab, (int)t.s.m) == 0);
     const double carrier = -480062.5 / (1000.0 * t.s.per_ms) + 0.31 / t.s.fft; /* turns a sample */
     const double period = 16.0 * t.s.period_q8 / 256.0 / 122880.0 * t.s.per_ms + 1.3;
     double due = t.s.wrap - 2.5 * period; /* round the clock's end */
@@ -149,7 +208,7 @@ static int sways(uint32_t mhz, int mcs, double snr_db, double hz, double often, 
     const double pi = 3.14159265358979323846;
     fpvos_wide_track t;
     assert(fpvos_wide_shape_of(mhz, &t.s) == 0);
-    if (tab.m != (int)t.s.m) assert(ar8030_burst_tables_make(&tab, (int)t.s.m) == 0);
+    if (tab.link != (int)t.s.m) assert(ar8030_burst_tables_make(&tab, (int)t.s.m) == 0);
     const double rate = 1000.0 * t.s.per_ms, carrier = -480062.5 / rate;
     const uint32_t times = fpvos_burst_times(40000u);
     const ar8030_ci16 dc[2] = { { (int16_t)(-7 * (1 << times)), (int16_t)(3 * (1 << times)) }, { 0, 0 } };
@@ -185,9 +244,9 @@ static int sways(uint32_t mhz, int mcs, double snr_db, double hz, double often, 
             }
             if (swayed && k) fpvos_sway_heard(&sway, &t.s, (const uint32_t *)st.num, k, count);
             if (k || !follows) continue;
-            for (uint32_t i = 0u; i < 3u; i++) memcpy(said + i * 432u * t.s.m, st.said[i], 432u * t.s.m * 4u);
+            for (uint32_t i = 0u; i < 3u; i++) memcpy(said + i * t.s.row, st.said[i], t.s.row * 4u);
             sway.points = 0u;
-            swayed = fpvos_sway_head(&sway, &t.s, said);
+            swayed = fpvos_sway_head(&sway, &t.s, said + t.s.on);
             assert(swayed);
             const int32_t step = fpvos_sway_due(&sway, 0u, 3u);
             const double is = hz * sin(2.0 * pi * often * (from + 1.5 * t.s.symbol / rate));
@@ -230,11 +289,15 @@ static void test_says(void) {
     const uint32_t mhz[3] = { 5u, 20u, 40u };
     for (int k = 0; k < 3; k++) {
         const uint16_t *at = k ? k_fpvos_says20 : k_fpvos_says5;
-        const int n = k ? 32 : 6, spare = k ? 4 : 1;
+        const int n = k ? 32 : 6, spare = k ? 7 : 1;
         for (int turned = 0; turned <= n; turned++) {
             for (uint32_t i = 0u; i < 2u * 1728u; i++) row[i] = i % 3u ? 0x7fff8123u : 0x80000123u; /* the upper half has no say */
             for (int i = 0; i < n; i++) row[at[i] & 0x7fffu] = (at[i] >> 15 != 0) != (i < turned) ? 0xfedcu : 0x0123u;
             assert(fpvos_wide_says(mhz[k], row) == (turned >= n - spare));
+        }
+        for (int faded = 0; faded <= n / 2; faded++) for (int all = 0; all < 2; all++) { /* tones that are all but gone, and wrong, change nothing */
+            for (int i = 0; i < n; i++) row[at[i] & 0x7fffu] = i < faded ? ((at[i] >> 15 != 0) != !all ? 0xffe0u : 0x0020u) : (at[i] >> 15 != 0) != all ? 0xfedcu : 0x0123u;
+            assert(fpvos_wide_says(mhz[k], row) == all);
         }
     }
     assert(!fpvos_wide_says(10u, row));
@@ -252,14 +315,18 @@ static void test_says(void) {
         assert(deg > 25 || !fpvos_wide_half(row, deg % 2 ? 1u : 4u));
         assert(deg > 25 || !fpvos_wide_half_sway(row, deg % 2 ? 1u : 4u));
     }
+    for (int across = 40; across <= 100; across += 10) { /* noise beside the bits, as a fade leaves it: 1.97 to 1 is still at its place, 1.5 is not */
+        for (uint32_t i = 0u; i < 1728u; i++) row[i] = 9000u | (uint32_t)(90 * across) << 16;
+        assert(fpvos_wide_half(row, 4u) == (across >= 60) && fpvos_wide_half_sway(row, 4u) == (across >= 60));
+    }
     assert(fpvos_wide_half(row + 1728, 4u) && fpvos_wide_half(row + 1728, 1u));
     assert(fpvos_wide_half_sway(row + 1728, 4u) && fpvos_wide_half_sway(row + 1728, 1u));
 }
 
-/* What the bridge puts into the DSP's job, and where the channel follows the pilots: at 20 and 40 MHz */
+/* What the bridge puts into the DSP's job, and where the channel follows the pilots: on all but 5 MHz */
 static void test_follows(void) {
     assert(fpvos_burst_windows(15u, 4u) == (15u | 4u << 8));
-    assert(fpvos_burst_follows(20u) && fpvos_burst_follows(40u) && !fpvos_burst_follows(10u) && !fpvos_burst_follows(5u));
+    assert(fpvos_burst_follows(20u) && fpvos_burst_follows(40u) && fpvos_burst_follows(10u) && !fpvos_burst_follows(5u));
 }
 
 /* A burst at 40 MHz with four antennas, as the bridge does it: jobs of two pairs, 12 us a pair and 17.6 a pass, `want` passes a pair (12 or more:
@@ -301,8 +368,34 @@ static void test_share(void) {
     assert(fpvos_wide_passes(-500, 16u, 192u, 12, 20) == 0u && fpvos_wide_passes(100000, 16u, 192u, 12, 20) == 192u);
 }
 
+/* The code words' tables have a place each, 10 MHz's and the others', none over another, and the bridge lets the host write all of them but MCS 10's
+ * and 8's for 20 and 40 MHz, which have a window of their own */
+static void test_cells(void) {
+    struct { uint32_t at, to; } is[256];
+    uint32_t n = 0u;
+    for (uint32_t link = 2u; link <= 4u; link += 2u) for (uint32_t r = 1u; r <= FPVOS_BURST_RATES; r++) {
+        const uint32_t pairs = fpvos_burst_pairs(r, link), all = fpvos_burst_cells_n(r, link);
+        assert(all % pairs == 0u);
+        for (uint32_t p = 0u; p < pairs; p++) {
+            const uint32_t at = fpvos_burst_cells_at(r, p, link), len = all / pairs * FPVOS_BURST_TABLE;
+            assert(at % 64u == 0u && at == fpvos_burst_cells_at(r, 0u, link) + p * len);
+            assert(fpvos_burst_cells_in(at, len) || (link == 4u && fpvos_burst_high(r)));
+            for (uint32_t i = 0u; i < n; i++) assert(at >= is[i].to || at + len <= is[i].at);
+            is[n].at = at, is[n++].to = at + len;
+        }
+    }
+    assert(!fpvos_burst_cells_in(0u, 4u) && !fpvos_burst_cells_in((uint32_t)TG_S2DSP_CP_MRC_SHM_BASE, 4u) &&
+           !fpvos_burst_cells_in((uint32_t)TG_S2DSP_CP_MRC_STASH_BASE - 4u, 8u) && !fpvos_burst_cells_in((uint32_t)TG_S2DSP_DSP_BURST_BASE - 4u, 8u));
+    /* An end beyond 4 GiB is not before theirs, and nothing is longer than they are */
+    assert(!fpvos_burst_cells_in(0xfffff000u, 0x1000u) && !fpvos_burst_cells_in(0xfffffffcu, 8u) && !fpvos_burst_cells_in(fpvos_burst_cells10(1u), 0u - 4u));
+}
+
 int main(void) {
+    test_cells();
     test_share();
+    test_aligned_far(20u);
+    test_aligned_far(40u);
+    test_aligned_far(10u);
     test_only5(10u);
     test_only5(20u);
     test_only5(40u);
@@ -315,18 +408,18 @@ int main(void) {
     for (int i = 0; i < 4; i++) test_time(mhz[i]);
     for (int i = 1; i < 4; i++) test_aligned(mhz[i]);
     test_track(5u, 6, 14.0, 20.0, 0.02, 2);
-    test_track(10u, 8, 20.0, -25.0, -0.02, 2);
+    test_track(10u, 8, 20.0, -50.0, -0.02, 2);
     test_track(20u, 6, 16.0, 45.0, 0.03, 2);
     test_track(40u, 8, 20.0, -60.0, -0.03, 2);
     test_track(5u, 6, 14.0, -512.0 + 9.0, 0.02, 3); /* half a symbol early */
-    test_track(10u, 8, 20.0, -512.0 - 12.0, -0.02, 3);
+    test_track(10u, 8, 20.0, -1024.0 - 12.0, -0.02, 3);
     test_track(20u, 8, 20.0, -1024.0 + 15.0, 0.03, 3);
     test_track(40u, 8, 20.0, -1024.0 - 20.0, -0.03, 3);
     /* Whole turns of the pilots off, 0.157 tones each. With two of them and half a symbol early nothing could be read, and it stayed so
      * (flight of 2026-12-25) */
     for (int side = -1; side <= 1; side += 2) {
         test_track(5u, 6, 14.0, 9.0, side * 0.157, 2);
-        test_track(10u, 8, 20.0, -512.0, side * 0.314, 3);
+        test_track(10u, 8, 20.0, -1024.0, side * 0.314, 3);
         test_track(20u, 3, 16.0, 0.0, side * 0.12, 2);
         test_track(20u, 8, 20.0, 0.0, side * 0.314, 3);
         test_track(20u, 3, 16.0, -1024.0, side * 0.314, 3);

@@ -8,6 +8,7 @@
  */
 #define _DEFAULT_SOURCE
 #include "s2_loader.h"
+#include "fpvos_burst_cells.h"
 #include "fpvos_bins_sched.h"
 #include "fpvos_bridge_cmd.h"
 
@@ -48,6 +49,7 @@ static uint32_t rd_le32(const uint8_t *p) {
 }
 
 _Static_assert(S2_FIQ_WORDS_OFF + 16u <= S2_WIRE_WORDS_TLM && S2_WIRE_WORDS_TLM + S2_WIRE_TLM_BYTES + 4u <= S2_WIRE_WORDS, "short slot");
+_Static_assert(S2_FIQ_NOT_ASKED_OFF + 8u <= S2_FIQ_TLM_OFF + S2_WIRE_TLM_BYTES, "the telemetry's last word comes out of a short slot too");
 
 /* A slot's size on USB, by its head. What our DSP image has worked on is short. */
 static size_t slot_wire_bytes(const uint8_t *slot) {
@@ -87,7 +89,6 @@ static void sched_tlm_parse(const uint32_t *w, size_t nwords, s2_sched_tlm *out)
 #define SET_DIR    TG_PATH_RADIO_FIRMWARE_SET "/"
 #define CALI_DIR   TG_PATH_RADIO_CALIBRATION "/"
 
-#define S2_L1C_MAX         65536u
 #define S2_DOWNLOAD_BUF    0x61128000u
 
 /* What DJI's bootloader and our two M7 images need of DJI's; not its l1c, cp, dsp and ap images. */
@@ -492,7 +493,7 @@ int s2_radio_stock(int wait) {
 
 int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
     if (!plan || !plan->ap || plan->ap_len < 256u || plan->ap_len > (size_t)TG_S2DSP_AP_STANDALONE_MAX ||
-        !plan->l1c || plan->l1c_len < 256u || plan->l1c_len > S2_L1C_MAX) {
+        !plan->l1c || plan->l1c_len < 256u || plan->l1c_len > (size_t)TG_S2DSP_L1C_STANDALONE_MAX) {
         return s2_fail("firmware image size invalid");
     }
     if (set_agent(0, AGENT_MS) < 0) return -1;
@@ -606,7 +607,7 @@ int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
     /* Optional standalone CP (624 MHz Cortex-M7) per-subcarrier 4-ant MRC/IRC coprocessor.
      * Non-fatal if omitted or unresponsive: AP detects magic/ready at 0x70200100 and falls back
      * seamlessly to wideband combining if CP is absent. */
-    if (plan->cp && plan->cp_len >= 256u && plan->cp_len <= 65536u) {
+    if (plan->cp && plan->cp_len >= 256u && plan->cp_len <= (size_t)TG_S2DSP_CP_STANDALONE_MAX) {
         const uint32_t cp_itcm = (uint32_t)TG_S2DSP_CP_ITCM_GLOBAL;
         const uint32_t cp_ctrl = (uint32_t)TG_S2DSP_CP_CTRL_GLOBAL;
         const size_t   cslen   = (plan->cp_len + 0xfffu) & ~(size_t)0xfffu;
@@ -1005,56 +1006,66 @@ int s2_bridge_dsp_image(const uint8_t *boot, size_t boot_len, const uint8_t *ima
     return dsp_arm((uint32_t)TG_S2DSP_DSP_IMAGE_BOOT_BASE);
 }
 
-static uint8_t *g_burst_ref;      /* what was put there */
-static size_t g_burst_image_len;
-int s2_bridge_burst_image(const uint8_t *boot, size_t boot_len, const uint8_t *image, size_t image_len, const uint32_t cells[FPVOS_BURST_CELLS_ALL], const uint32_t thin[FPVOS_BURST_THIN_ALL]) {
-    const size_t cells_len = 4u * FPVOS_BURST_CELLS_ALL, thin_len = 4u * FPVOS_BURST_THIN_ALL;
-    if (!boot || !image || !cells || !thin || boot_len == 0u || boot_len > 0x800u || image_len == 0u ||
+/* What was put there, for the check: the image, the tables of its code words, each where it is */
+static struct { uint32_t at; size_t len; uint8_t *is; } g_burst_ref[3u + FPVOS_BURST_RATES];
+static uint32_t g_burst_refs;
+static int burst_put(uint32_t at, const void *data, size_t len) {
+    if (g_burst_refs == sizeof g_burst_ref / sizeof g_burst_ref[0] || write_shm_all(at, (const uint8_t *)data, len) != 0) return -1;
+    uint8_t *is = malloc(len);
+    if (!is) return -1;
+    memcpy(is, data, len);
+    g_burst_ref[g_burst_refs].at = at;
+    g_burst_ref[g_burst_refs].len = len;
+    g_burst_ref[g_burst_refs++].is = is;
+    return 0;
+}
+int s2_bridge_burst_image(const uint8_t *boot, size_t boot_len, const uint8_t *image, size_t image_len, const uint32_t cells[FPVOS_BURST_CELLS_ALL], const uint32_t thin[FPVOS_BURST_THIN_ALL],
+                          const uint32_t *cells10, const uint32_t *thin10) {
+    if (!boot || !image || !cells || !thin || !cells10 != !thin10 || boot_len == 0u || boot_len > 0x800u || image_len == 0u ||
         image_len > (size_t)(TG_S2DSP_DSP_BURST_CELLS_BASE - TG_S2DSP_DSP_BURST_BASE)) return -1;
+    while (g_burst_refs) free(g_burst_ref[--g_burst_refs].is);
     if (write_shm_all((uint32_t)TG_S2DSP_DSP_BURST_BOOT_BASE, boot, boot_len) != 0 ||
-        write_shm_all((uint32_t)TG_S2DSP_DSP_BURST_BASE, image, image_len) != 0 ||
-        write_shm_all((uint32_t)TG_S2DSP_DSP_BURST_CELLS_BASE, (const uint8_t *)cells, cells_len) != 0 ||
-        write_shm_all((uint32_t)TG_S2DSP_DSP_BURST_THIN_BASE, (const uint8_t *)thin, thin_len) != 0) return -1;
-    free(g_burst_ref);
-    if ((g_burst_ref = malloc(image_len + cells_len + thin_len))) {
-        memcpy(g_burst_ref, image, image_len);
-        memcpy(g_burst_ref + image_len, cells, cells_len);
-        memcpy(g_burst_ref + image_len + cells_len, thin, thin_len);
-        g_burst_image_len = image_len;
-    }
+        burst_put((uint32_t)TG_S2DSP_DSP_BURST_BASE, image, image_len) != 0 || /* (the first: s2_bridge_burst_sym0()) */
+        burst_put((uint32_t)TG_S2DSP_DSP_BURST_CELLS_BASE, cells, 4u * FPVOS_BURST_CELLS_ALL) != 0 ||
+        burst_put((uint32_t)TG_S2DSP_DSP_BURST_THIN_BASE, thin, 4u * FPVOS_BURST_THIN_ALL) != 0) return -1;
+    for (uint32_t r = 1u; cells10 && r <= FPVOS_BURST_RATES; r++)
+        if (burst_put(fpvos_burst_cells10(r), (fpvos_burst_high(r) ? cells10 : thin10) + fpvos_burst_cells(r, 0u) / 4u, fpvos_burst_cells_n(r, 2u) * FPVOS_BURST_TABLE) != 0) return -1;
     return dsp_arm((uint32_t)TG_S2DSP_DSP_BURST_BOOT_BASE);
 }
 
-uint32_t s2_bridge_burst_sym0(const uint32_t *row, size_t words) {
+uint32_t s2_bridge_burst_sym0(int link, const uint32_t *row, size_t words) {
+    const size_t on = 4u * (size_t)FPVOS_BURST_ON(link), all = g_burst_refs ? g_burst_ref[0].len : 0u;
     size_t off = 0u;
-    while (g_burst_ref && off + 32u <= g_burst_image_len) { /* sections: kind, bytes, place, 5 more words; then the bytes */
+    uint8_t *last = NULL;
+    while (off + 32u <= all) { /* sections: kind, bytes, place, 5 more words; then the bytes */
         uint32_t h[3];
-        memcpy(h, g_burst_ref + off, sizeof h);
+        memcpy(h, g_burst_ref[0].is + off, sizeof h);
         off += 32u;
-        if (h[0] == 0u || h[1] > g_burst_image_len - off) break;
-        if (h[0] == 2u && h[2] == FPVOS_BURST_AT_SYM0 && 4u * words <= h[1]) {
-            memcpy(g_burst_ref + off, row, 4u * words);
-            return (uint32_t)TG_S2DSP_DSP_BURST_BASE + (uint32_t)off;
+        if (h[0] == 0u || h[1] > all - off) break;
+        if (h[0] == 2u && h[2] == FPVOS_BURST_AT_SYM0 && on + 4u * words <= h[1]) {
+            last = g_burst_ref[0].is + off + on;
+            if (link == 2) break; /* 10 MHz's is the first of two (dsp/ceva/build_fpvos_burst.py), the others' the last */
         }
         off += h[1];
     }
-    return 0u;
+    if (!last) return 0u;
+    memcpy(last, row, 4u * words);
+    return g_burst_ref[0].at + (uint32_t)(last - g_burst_ref[0].is);
 }
 
 int s2_bridge_burst_check(void) {
-    if (!g_burst_ref) return -1;
-    const size_t cells = g_burst_image_len, thin = cells + 4u * FPVOS_BURST_CELLS_ALL, all = thin + 4u * FPVOS_BURST_THIN_ALL;
-    for (size_t off = 0u; off < all;) {
-        uint8_t got[4096];
-        const size_t end = off < cells ? cells : off < thin ? thin : all, n = end - off < sizeof got ? end - off : sizeof got;
-        const uint32_t at = off < cells ? (uint32_t)TG_S2DSP_DSP_BURST_BASE + (uint32_t)off : off < thin ? (uint32_t)TG_S2DSP_DSP_BURST_CELLS_BASE + (uint32_t)(off - cells) :
-                                                                                                         (uint32_t)TG_S2DSP_DSP_BURST_THIN_BASE + (uint32_t)(off - thin);
-        if (s2_bridge_read_shm(at, got, (uint32_t)(n + 3u) & ~3u, 1000) != 0) return -1;
-        if (memcmp(got, g_burst_ref + off, n) != 0) {
-            fprintf(stderr, "s2_loader: the burst image or its table was written over at 0x%08x\n", at);
-            return 1;
+    if (!g_burst_refs) return -1;
+    for (uint32_t i = 0u; i < g_burst_refs; i++) {
+        for (size_t off = 0u, n; off < g_burst_ref[i].len; off += n) {
+            uint8_t got[4096];
+            const uint32_t at = g_burst_ref[i].at + (uint32_t)off;
+            n = g_burst_ref[i].len - off < sizeof got ? g_burst_ref[i].len - off : sizeof got;
+            if (s2_bridge_read_shm(at, got, (uint32_t)(n + 3u) & ~3u, 1000) != 0) return -1;
+            if (memcmp(got, g_burst_ref[i].is + off, n) != 0) {
+                fprintf(stderr, "s2_loader: the burst image or its table was written over at 0x%08x\n", at);
+                return 1;
+            }
         }
-        off += n;
     }
     return 0;
 }
@@ -1710,13 +1721,15 @@ int s2_bridge_tune_5g(uint32_t freq_mhz, uint32_t bw_code, s2_rx_stats *out, int
     return -1;
 }
 
-int s2_bridge_burst_image(const uint8_t *boot, size_t boot_len, const uint8_t *image, size_t image_len, const uint32_t cells[FPVOS_BURST_CELLS_ALL], const uint32_t thin[FPVOS_BURST_THIN_ALL]) {
+int s2_bridge_burst_image(const uint8_t *boot, size_t boot_len, const uint8_t *image, size_t image_len, const uint32_t cells[FPVOS_BURST_CELLS_ALL], const uint32_t thin[FPVOS_BURST_THIN_ALL],
+                          const uint32_t *cells10, const uint32_t *thin10) {
+    (void)cells10; (void)thin10;
     (void)boot; (void)boot_len; (void)image; (void)image_len; (void)cells; (void)thin;
     return -1;
 }
 
-uint32_t s2_bridge_burst_sym0(const uint32_t *row, size_t words) {
-    (void)row; (void)words;
+uint32_t s2_bridge_burst_sym0(int link, const uint32_t *row, size_t words) {
+    (void)link; (void)row; (void)words;
     return 0u;
 }
 int s2_bridge_burst_check(void) {

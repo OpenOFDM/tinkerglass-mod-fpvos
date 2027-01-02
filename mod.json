@@ -133,17 +133,17 @@
       "fpvos_ap.bin": {
         "src": "dsp/m7/ap_fpvos.c",
         "ld": "dsp/m7/ap_fpvos.ld",
-        "max": 163840
+        "max": 307200
       },
       "fpvos_l1c_standalone.bin": {
         "src": "dsp/m7/l1c_fpvos.c",
         "ld": "dsp/m7/l1c_fpvos.ld",
-        "max": 65536
+        "max": 307200
       },
       "fpvos_cp.bin": {
         "src": "dsp/m7/cp_fpvos.c",
         "ld": "dsp/m7/cp_fpvos.ld",
-        "max": 65536
+        "max": 409600
       }
     }
   },

@@ -83,7 +83,7 @@ static void run(link *l, double seconds) {
         const int ten = mcs == 10 && l->s.mhz >= 20;
         const double took = ten ? ten_at(o + k_from[l->is] + 0.7) : passes_at(l->is, o), time = l->s.mhz == 40 ? 75.0 / 24.0 : 100.0 / 24.0;
         const double weak = ten && l->no10 ? 1.0 : ten ? (took > time ? 1.0 : took > 0.9 * time ? 0.1 : 0.0) : o < 0.0 ? 1.0 : o < 0.3 ? 0.1 : 0.0;
-        const double aged = l->s.mhz <= 10 && l->is > 1 ? l->ages * (l->is - 1) : 0.0, lost = weak > aged ? weak : aged;
+        const double aged = l->s.mhz == 5 && l->is > 1 ? l->ages * (l->is - 1) : 0.0, lost = weak > aged ? weak : aged;
         {
             const uint64_t n0 = (uint64_t)l->part_n, bad0 = (uint64_t)l->part_bad;
             l->part_n += n;
@@ -307,21 +307,17 @@ int main(void) {
         assert(l.s.mhz == 20 && l.moves == 1);
         run(&l, 60.0);
         assert(l.s.mhz == 20 && l.moves == 1);
-        /* 10 MHz do not follow it, and a fixed rate would have to hold there: as if nothing moved, MCS 3 is not enough */
-        start(&l, 10, 0, "3", db);
+        /* and 10 MHz, if those are the most */
+        start(&l, 10, 0, "auto", db);
         l.ages = ages;
-        run(&l, 30.0);
-        assert(l.s.mhz == 5 && l.moves == 0);
+        run(&l, 60.0);
+        assert(l.s.mhz == 10 && l.moves == 1);
+        /* A fixed rate would have to hold there: as if nothing moved, MCS 3 is not enough */
         start(&l, 20, 0, "3", db);
         l.ages = ages;
         run(&l, 30.0);
         assert(l.s.mhz == 5 && l.moves == 0);
     }
-    /* To 10 MHz only from a second at one rate, whatever the others had left: with this much lost none stays that long */
-    start(&l, 10, 0, "auto", 30.0);
-    l.ages = 0.04;
-    run(&l, 60.0);
-    assert(l.moves == 0);
     /* Also when it loses many: a quarter of the half bursts at MCS 8 */
     for (double db = 14.0; db < 40.0; db += 2.0) {
         start(&l, 20, 0, "auto", db);
@@ -375,6 +371,25 @@ int main(void) {
     fpvos_width_most(&l.w, 40);
     run(&l, 8.0);
     assert(l.s.mhz == 40);
+    /* also to 10 MHz and from there, without 5 in between */
+    for (int from = 20; from <= 40; from += 20) for (double db = 20.0; db < 46.0; db += 5.0) {
+        start(&l, from, 0, "auto", db);
+        run(&l, 14.0);
+        const int was = l.s.mhz;
+        assert(was >= 20);
+        l.moves = 0;
+        fpvos_width_most(&l.w, 10);
+        run(&l, 0.4);
+        assert(l.s.mhz == 10 && l.moves == 1);
+        run(&l, 20.0);
+        assert(l.s.mhz == 10 && l.moves == 1);
+        const uint64_t lost = l.s.bad;
+        fpvos_width_most(&l.w, from);
+        run(&l, 0.4);
+        assert(l.s.mhz == 20 && l.moves == 2);
+        run(&l, 20.0);
+        assert(l.s.mhz == was && l.s.bad - lost <= 8u);
+    }
     /* Fixed ones (bench): each rate at each width, also with little in reserve.*/
     static const char *const rates[FPVOS_RATES] = { "-1", "0", "3", "5", "6", "8", "10" };
     for (int width = 10; width <= 40; width *= 2) for (int i = 0; i < FPVOS_RATES; i++) {

@@ -443,9 +443,9 @@ void sim_sched_dump_state(void)
             (const volatile struct fpvos_cp_ctrl *)s2_sim_phys_ptr((uint32_t)TG_S2DSP_CP_CTRL_GLOBAL);
         if (cp) {
             fprintf(stderr,
-                    "  CP:  magic=0x%08x ready=%u hb=%u req=%u ack=%u w_gen=%u w_slot=%u busy=%d faulted=%d cfsr=0x%08x hfsr=0x%08x\n",
+                    "  CP:  magic=0x%08x ready=%u hb=%u req=%u ack=%u w_gen=%u busy=%d faulted=%d cfsr=0x%08x hfsr=0x%08x\n",
                     cp->magic, cp->ready, cp->heartbeat, cp->req_seq, cp->ack_seq,
-                    cp->w_gen, cp->w_slot, (int)sim_cp_is_busy(), (int)sim_cp_is_faulted(),
+                    cp->w_gen, (int)sim_cp_is_busy(), (int)sim_cp_is_faulted(),
                     cp->fault_cfsr, cp->fault_hfsr);
         }
 

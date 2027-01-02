@@ -31,8 +31,8 @@
  *   - Because E[Z[k] | s_k] = (1/c_h) * power[k] * s_k and Var(noise in Z[k]) = (beta/c_h^2) * power[k],
  *     Z[k] is ALREADY the exact SNR-weighted matched-filter equalized spectrum matching
  *     ar8030_burst.c's post-channel-multiply stage (for ants==1, Q=1, beta=1 it is bit-identical).
- *   - During data symbols d=0..23, per-antenna scattered pilots (4 x 24*m bins/sym) update
- *     each antenna's H_a[k] independently and refresh W[a][k] + power[k] asynchronously on CP.
+ *   - During the data symbols the weights stay the header's: the DSP follows the combined signal itself,
+ *     ar8030_burst_rest().
  */
 #ifndef FPVOS_CP_MRC_H
 #define FPVOS_CP_MRC_H
@@ -45,11 +45,10 @@
 #include "fpvos_hop.h"
 
 #define FPVOS_CP_MRC_MAGIC        0x4d435046u /* 'FPCM' */
-#define FPVOS_CP_MRC_VERSION      1u
+#define FPVOS_CP_MRC_VERSION      2u
 #define FPVOS_CP_CLK_MHZ          624u        /* 1248 MHz / 2 via PMU 0x40004114 (stock cp_bllk 0xb8cc) */
 #define FPVOS_CP_MRC_MAX_ANTS     4u
 #define FPVOS_CP_MRC_MAX_TONES    (4u * FPVOS_BURST_TONES)  /* 1728 */
-#define FPVOS_CP_MRC_MAX_PILOTS   (4u * FPVOS_BURST_PILOTS) /* 96 */
 
 /* Uncached AP <-> CP control block in CP DTCM (624 MHz Cortex-M7 CP has 440 KiB DTCM). */
 #define FPVOS_CP_CTRL_LOCAL       0x20000100u
@@ -58,11 +57,9 @@
 /* CP request bitmask (written by AP before incrementing req_seq). */
 #define FPVOS_CP_REQ_RESET        (1u << 0) /* reset state for new width/session */
 #define FPVOS_CP_REQ_HEADER       (1u << 1) /* estimate H[a][k] from Y_head[3][4][tones] + build W_BUF */
-#define FPVOS_CP_REQ_PILOTS       (1u << 2) /* update H[a][k] from data symbol d's 4-ant pilots + refresh W_BUF */
 
 /* Mode flags in req_flags[31:16]. */
 #define FPVOS_CP_F_IRC            (1u << 16) /* enable 4x4 regularized MMSE-IRC (else diagonal inverse-noise MRC) */
-#define FPVOS_CP_F_FOLLOW         (1u << 17) /* enable per-antenna scattered-pilot channel tracking */
 #define FPVOS_CP_F_NEED_HALF      (1u << 18) /* populate said[1] half-symbol check tones (first burst after width switch) */
 #define FPVOS_CP_F_NEED_SAYS      (1u << 19) /* populate said[1] width-change says tones (width switch pending) */
 #define FPVOS_CP_F_SKIP_SWAY      (1u << 20) /* skip said[0..2] 96-tone sway bins (sway disabled) */
@@ -91,7 +88,7 @@ typedef struct {
 
 /*
  * Lock-free AP <-> CP control mailbox in uncached CP DTCM (0x20000100 local / 0x70200100 global).
- * Strict single-writer per field: CP writes magic/ready/ack_seq/w_gen/w_slot/out_*;
+ * Strict single-writer per field: CP writes magic/ready/ack_seq/w_gen/out_*;
  * AP writes req_* only when req_seq == ack_seq.
  */
 struct fpvos_cp_ctrl {
@@ -101,31 +98,32 @@ struct fpvos_cp_ctrl {
     volatile uint32_t heartbeat;        /* +0x0c: incremented in CP main loop */
     volatile uint32_t req_seq;          /* +0x10: AP increments after filling req_* */
     volatile uint32_t ack_seq;          /* +0x14: CP sets = req_seq after finishing job */
-    volatile uint32_t w_gen;            /* +0x18: CP increments after cleaning W_BUF[w_slot] */
-    volatile uint32_t w_slot;           /* +0x1c: 0 or 1: active W_BUF slot for CEVA-XC */
+    volatile uint32_t w_gen;            /* +0x18: CP increments after writing W_BUF */
+    volatile uint32_t unused0;          /* +0x1c */
 
     /* CP timing & health counters (624 MHz DWT cycles) */
     volatile uint32_t header_cnt;       /* +0x20 */
-    volatile uint32_t pilot_cnt;        /* +0x24 */
+    volatile uint32_t unused1;          /* +0x24 */
     volatile uint32_t last_header_cyc;  /* +0x28 */
     volatile uint32_t max_header_cyc;   /* +0x2c */
-    volatile uint32_t last_pilot_cyc;   /* +0x30 */
+    volatile uint32_t unused2;          /* +0x30 */
     volatile uint32_t irc_used_cnt;     /* +0x34: bursts where off-diag IRC was active */
     volatile uint32_t fault_cfsr;       /* +0x38 */
     volatile uint32_t fault_hfsr;       /* +0x3c */
 
     /* AP -> CP request arguments */
     uint32_t req_flags;                 /* +0x40: FPVOS_CP_REQ_* | FPVOS_CP_F_* */
-    uint32_t req_m;                     /* +0x44: 2 (10 MHz) or 4 (20/40 MHz) */
+    uint32_t req_m;                     /* +0x44: 2 (10 MHz) or 4 (20/40 MHz). A row in SHARERAM is 1,728 tones at either, the link's own from FPVOS_BURST_ON(m) on */
     uint32_t req_ants;                  /* +0x48: 1, 2, or 4 */
-    uint32_t req_sym_d;                 /* +0x4c: data symbol index 0..23 for REQ_PILOTS */
+    uint32_t unused3;                   /* +0x4c */
     uint32_t req_signs_hint;            /* +0x50: last good sym0 sign table (0 or 1) */
     uint32_t req_clip_mask;             /* +0x54: bit a = antenna a clipped -> exclude */
     uint32_t req_air_id;                /* +0x58: air unit XOR id for sym0 table */
-    uint32_t req_y_head_addr;           /* +0x5c: SHARERAM addr of Y_head[3][4][tones] */
-    uint32_t req_pilot_addr;            /* +0x60: SHARERAM addr of Y_pilots[4][24*m] */
-    uint32_t req_w_buf_addr[2];         /* +0x64..+0x6b: SHARERAM addr of W_BUF[0..1] */
-    uint32_t req_said_addr;             /* +0x6c: SHARERAM addr for output said[3][tones] (0=skip) */
+    uint32_t req_y_head_addr;           /* +0x5c: SHARERAM addr of Y_head[3][4][row] */
+    uint32_t unused4;                   /* +0x60 */
+    uint32_t req_w_buf_addr;            /* +0x64: SHARERAM addr of W_BUF */
+    uint32_t unused5;                   /* +0x68 */
+    uint32_t req_said_addr;             /* +0x6c: SHARERAM addr for output said[3][row] (0=skip) */
     uint32_t req_rates_mask;            /* +0x70: bitmask of allowed rates (0x7f) */
     uint32_t req_lead[3];               /* +0x74..+0x7f: packed Q15 header phase LEAD[0..2] */
     fpvos_comb_cov req_quiet;           /* +0x80: pre-burst 4x4 quiet covariance R_nn */
@@ -146,30 +144,28 @@ struct fpvos_cp_ctrl {
 };
 
 /*
- * SHARERAM W_BUF slot layout (64-byte aligned, written by CP + dcache_clean, read by CEVA-XC DDMA_IN):
- *   +0x0000: W[0][tones]      (4 * tones bytes; 6,912 B for m=4, stride 7,168 B = 0x1C00)
+ * SHARERAM W_BUF layout (64-byte aligned, written by CP + dcache_clean, read by CEVA-XC DDMA_IN):
+ *   +0x0000: W[0][row]        (4 * row bytes; 6,912 B for m=4, stride 7,168 B = 0x1C00)
  *   +0x1C00: W[1][tones]
  *   +0x3800: W[2][tones]
  *   +0x5400: W[3][tones]
  *   +0x7000: power_dup[tones] (4 * tones bytes: each tone's int16 power duplicated in lo & hi 16b,
  *                              matching CEVA-XC DMEM POWER layout directly with zero DSP unpack!)
- *   Total per slot: 0x8C00 = 35,840 B (rounded to 0x9000 = 36 KiB; 2 slots = 72 KiB in 0x731a4000..0x731b5fff).
+ *   Total: 0x8C00 = 35,840 B (rounded to 0x9000 = 36 KiB from 0x731a4000 on).
  */
 #define FPVOS_CP_W_ANT_STRIDE     0x1c00u /* 7,168 B >= 4 * 1,728 = 6,912 B, 64B aligned */
 #define FPVOS_CP_W_POWER_OFF      (4u * FPVOS_CP_W_ANT_STRIDE) /* 0x7000 */
-#define FPVOS_CP_W_SLOT_BYTES     0x9000u /* 36 KiB per double-buffer slot */
+#define FPVOS_CP_W_BYTES          0x9000u /* 36 KiB */
 
 /* Private CP DTCM working state (~92 KiB; CP has 440 KiB DTCM). */
 struct fpvos_cp_mrc_state {
     uint32_t m;
     uint32_t tones;
-    uint32_t n_pilots;
     uint32_t ants;
     uint32_t signs;
     uint32_t sure;                      /* the last header was the air unit's, by these signs */
     uint32_t air_id;
     uint32_t valid_tables;
-    uint32_t cur_slot;
     uint32_t irc_active;
     uint32_t excl_mask;
 
@@ -192,8 +188,6 @@ struct fpvos_cp_mrc_state {
 
     /* Cached burst geometry tables (regenerated only when m or air_id changes). */
     int8_t   sym0[2][FPVOS_CP_MRC_MAX_TONES];
-    uint16_t pilots[24][FPVOS_CP_MRC_MAX_PILOTS];
-    int8_t   pilot_signs[24][FPVOS_CP_MRC_MAX_PILOTS];
     uint32_t n_marks;
     fpvos_cp_mark marks[56];
 
@@ -348,14 +342,13 @@ static inline int16_t fpvos_cp_round_i16(float x) {
     return fpvos_cp_sat16(v);
 }
 
-/* ---- Wide-link pilot & rate-mark table generators (freestanding, mirrors ar8030_rx_wide.c) ---- */
+/* ---- Wide-link symbol 0 & rate-mark tables (freestanding, mirrors ar8030_rx_wide.c) ---- */
 
 static inline void fpvos_cp_mrc_init_tables(struct fpvos_cp_mrc_state *st, uint32_t m, uint32_t air_id,
                                             const fpvos_cp_mark *marks, uint32_t n_marks) {
     if (m != 1u && m != 2u && m != 4u) return;
     st->m = m;
     st->tones = m * FPVOS_BURST_TONES;
-    st->n_pilots = m * FPVOS_BURST_PILOTS;
     st->air_id = air_id & 0xffu;
 
     /* Symbol 0 reference signs (both paired air_id and unpaired id=0). */
@@ -365,36 +358,6 @@ static inline void fpvos_cp_mrc_init_tables(struct fpvos_cp_mrc_state *st, uint3
         int id = (w == 0u) ? (int)(air_id & 0xffu) : 0;
         for (uint32_t i = 0u; i < st->tones; i++) {
             st->sym0[w][i] = (int8_t)fpvos_burst_sym0(u, v, (int)m, id, (int)i);
-        }
-    }
-
-    /* Pilot positions & signs (exact match to ar8030_tones_wide / ar8030_burst_tables_make). */
-    uint8_t aseq[FPVOS_BURST_PERIOD];
-    static const uint8_t k_ainit[11] = { 0, 1, 0, 1, 1, 0, 1, 1, 1, 1, 0 };
-    for (uint32_t i = 0u; i < 11u; i++) aseq[i] = k_ainit[i];
-    for (uint32_t i = 11u; i < FPVOS_BURST_PERIOD; i++) {
-        aseq[i] = aseq[i - 2u] ^ aseq[i - 3u] ^ aseq[i - 10u] ^ aseq[i - 11u];
-    }
-
-    const int mid = (int)(216u * m + 1u);
-    const int p_start = (m >= 4u) ? 0 : (m == 2u ? 96 : 144);
-    for (int s = 0; s < 24; s++) {
-        const int j = s + 2, p = j / 2, even = (j % 2 == 0);
-        const int phi = even ? (1903 + 1364 * p / 3) : (1903 + 1364 * (p - 1) / 3 - (p % 3 == 1));
-        const int parity = even ? (p % 3 != 2) : (p % 3 == 2);
-        int idx_m = 0, np = 0;
-        for (int t = 1 - mid; t < mid; t++) {
-            if (t == 0) continue;
-            if ((t + 864) % 9 == (8 + 3 * p) % 9) {
-                if ((t + 864) % 2 == parity && (uint32_t)np < st->n_pilots) {
-                    int raw = t + mid; /* 1..2*mid-1, skipping mid */
-                    int row_i = (m > 1u) ? (raw - 1 - (raw > mid ? 1 : 0)) : (raw - (raw > mid ? 1 : 0));
-                    st->pilots[s][np] = (uint16_t)row_i;
-                    st->pilot_signs[s][np] = aseq[(phi + p_start + idx_m) % FPVOS_BURST_PERIOD] ? 1 : -1;
-                    np++;
-                }
-                idx_m++;
-            }
         }
     }
 
@@ -2099,7 +2062,8 @@ static inline void fpvos_cp_mrc_header_ex(struct fpvos_cp_mrc_state *st,
     }
 
     /* Soft-value scaling factors (exact match to ar8030_burst.c header()). */
-    const int32_t pwr = res->power_sum / (int32_t)st->m;
+    /* (the DSP brings the row and the power to half their size, ar8030_burst_symbol_eq(); m = 1 is for the tests only) */
+    const int32_t pwr = res->power_sum / (int32_t)st->m / (st->m > 1u ? 2 : 1);
     const int32_t mean = pwr >> 4;
     const int32_t due = ((pwr >> 9) * 21183) >> 15;
     int32_t less = (mean > 5829) ? (191010960 / mean) : 32767;
@@ -2128,199 +2092,6 @@ static inline void fpvos_cp_mrc_header(struct fpvos_cp_mrc_state *st,
     fpvos_cp_mrc_header_ex(st, y_head, lead, quiet, ants, clip_mask, irc_en,
                            signs_hint, rates_mask, FPVOS_CP_SAID_ALL,
                            w_out, power_out, said_out, res);
-}
-
-/* ---- Per-antenna scattered-pilot channel tracking within a burst (runs on CP) ---- */
-
-static inline int32_t fpvos_cp_doubled(int32_t *re, int32_t *im) {
-    int32_t seen = (*re ^ (*re >> 31)) | (*im ^ (*im >> 31));
-    int32_t n = 0;
-    for (; n < 6 && seen < 8192; n++) { seen *= 2; *re *= 2; *im *= 2; }
-    return n;
-}
-
-static const int16_t k_fpvos_cp_even[4] = { 8192, 6992, 4096, 1200 }; /* raised cosine over 7 pilots, sum 1 */
-/* One of the residuals smoothed, three neighbours on both sides, mirrored at the band's ends */
-static inline fpvos_cp_ci16 fpvos_cp_even_end(const fpvos_cp_ci16 *off, uint32_t np, uint32_t j) {
-    int32_t er = ((int32_t)off[j].i * k_fpvos_cp_even[0]) >> 15, eq = ((int32_t)off[j].q * k_fpvos_cp_even[0]) >> 15;
-    for (uint32_t k = 1u; k < 4u; k++) {
-        const uint32_t lo = (j >= k) ? (j - k) : (k - j), hi = (j + k < np) ? (j + k) : (2u * np - 2u - j - k);
-        er += (((int32_t)off[lo].i + (int32_t)off[hi].i) * k_fpvos_cp_even[k]) >> 15;
-        eq += (((int32_t)off[lo].q + (int32_t)off[hi].q) * k_fpvos_cp_even[k]) >> 15;
-    }
-    const fpvos_cp_ci16 v = { fpvos_cp_sat16(er), fpvos_cp_sat16(eq) };
-    return v;
-}
-/* All of them; returns the sum of their sizes. Between the ends no place has to be worked out: 63 instructions a pilot and antenna, it was 98 (clang 19, -O2). The
- * sooner the CP is through, the sooner the weights are used: they are for a channel that has moved on since */
-__attribute__((noinline, unused)) /* (within the rest its registers would not do) */
-static int32_t fpvos_cp_even(const fpvos_cp_ci16 *off, fpvos_cp_ci16 *even, uint32_t np) {
-    if (np < 6u) return 0;
-    const int32_t k0 = k_fpvos_cp_even[0], k1 = k_fpvos_cp_even[1], k2 = k_fpvos_cp_even[2], k3 = k_fpvos_cp_even[3];
-    int32_t left = 0;
-    for (uint32_t j = 0u; j < 3u; j++) even[j] = fpvos_cp_even_end(off, np, j), even[np - 1u - j] = fpvos_cp_even_end(off, np, np - 1u - j);
-    fpvos_cp_ci16 *e = even + 3;
-    for (const fpvos_cp_ci16 *o = off + 3, *const end = off + np - 3u; o < end; o++, e++) {
-        const int32_t er = ((o[0].i * k0) >> 15) + (((o[-1].i + o[1].i) * k1) >> 15) + (((o[-2].i + o[2].i) * k2) >> 15) + (((o[-3].i + o[3].i) * k3) >> 15);
-        const int32_t eq = ((o[0].q * k0) >> 15) + (((o[-1].q + o[1].q) * k1) >> 15) + (((o[-2].q + o[2].q) * k2) >> 15) + (((o[-3].q + o[3].q) * k3) >> 15);
-        e->i = fpvos_cp_sat16(er);
-        e->q = fpvos_cp_sat16(eq);
-    }
-    for (uint32_t j = 0u; j < np; j++) left += (even[j].i < 0 ? -even[j].i : even[j].i) + (even[j].q < 0 ? -even[j].q : even[j].q);
-    return left;
-}
-
-/*
- * Update per-antenna channel estimates H[a][0..tones-1] from data symbol `d` (0..23)'s
- * scattered pilot bins `y_pilots[a][0..n_pilots-1]` (4x96 at 20/40 MHz, 4x48 at 10 MHz),
- * reading active combining weights `w_in` (may alias `w_out`) and writing refreshed Q15
- * W_BUF (`w_out`, `power_out`) using the burst's fixed `Q` and `beta`.
- *
- * Uses one joint common-phase reference across all active antennas (so relative inter-antenna
- * phases track true differential Doppler/multipath without per-antenna phase drift!) and
- * per-antenna 7-pilot raised-cosine residual smoothing with noise-adaptive step gain.
- * Returns 1 if weights were updated, 0 if symbol SNR was too weak to update safely.
- */
-static inline int fpvos_cp_mrc_follow(struct fpvos_cp_mrc_state *st, uint32_t d,
-                                      const fpvos_cp_ci16 *const y_pilots[FPVOS_CP_MRC_MAX_ANTS],
-                                      const fpvos_cp_ci16 *const w_in[FPVOS_CP_MRC_MAX_ANTS],
-                                      fpvos_cp_ci16 *w_out[FPVOS_CP_MRC_MAX_ANTS],
-                                      int16_t *power_out) {
-    if (d >= 24u || st->due <= 0) return 0;
-    const uint32_t np = st->n_pilots, n = st->tones, ants = st->ants;
-
-    /* 1. Burst-load scattered pilots from uncached SHARERAM into DTCM, then compute joint pilot sum. */
-    fpvos_cp_ci16 yp_loc[FPVOS_CP_MRC_MAX_ANTS][FPVOS_CP_MRC_MAX_PILOTS];
-    for (uint32_t a = 0u; a < ants; a++) {
-        const uint32_t *src = (const uint32_t *)(const void *)y_pilots[a];
-        uint32_t *dst = (uint32_t *)(void *)yp_loc[a];
-        uint32_t j = 0u;
-        for (; j + 3u < np; j += 4u) fpvos_cp_load4(src + j, dst + j);
-        for (; j < np; j++) dst[j] = src[j];
-    }
-    int32_t cre = 0, cim = 0;
-    for (uint32_t j = 0u; j < np; j++) {
-        uint32_t pt = st->pilots[d][j];
-        int32_t sg = st->pilot_signs[d][j];
-        for (uint32_t a = 0u; a < ants; a++) {
-            fpvos_cp_ci16 v = fpvos_cp_mulc16(yp_loc[a][j], w_in[a][pt]);
-            cre += v.i * sg;
-            cim += v.q * sg;
-        }
-    }
-    cre >>= (4u + st->m / 2u);
-    cim >>= (4u + st->m / 2u);
-    int32_t dbl = fpvos_cp_doubled(&cre, &cim);
-    int32_t half = (st->due << dbl) >> 1;
-    int32_t size = (int32_t)(((uint32_t)(cre * cre) + (uint32_t)(cim * cim)) >> 13);
-    if (half > 32767 || size < 4096 || size < ((half * half) >> 13)) return 0;
-
-    /* Common derotation + scale factor g (shared across all 4 antennas -> preserves inter-antenna phase!). */
-    const int32_t r = (half * 22528) / size;
-    fpvos_cp_ci16 g;
-    g.i = (int16_t)((cre * r) >> 13);
-    g.q = (int16_t)((cim * r) >> 13);
-
-    /* 2. Per-antenna residual estimation, 7-pilot raised-cosine smoothing, and piecewise-linear update. */
-    const uint32_t n_nodes = n / 16u + 1u;
-    const int32_t first = (int32_t)st->pilots[d][0];
-    fpvos_cp_ci16 off[FPVOS_CP_MRC_MAX_PILOTS];
-    fpvos_cp_ci16 even[FPVOS_CP_MRC_MAX_PILOTS];
-    fpvos_cp_ci16 node[FPVOS_CP_MRC_MAX_TONES / 16u + 2u];
-
-    const int fast4 = (ants == 4u && n >= 64u && (n & 15u) == 0u);
-    const uint32_t stp = (n >= 1024u) ? 16u : 8u;
-    const uint32_t half_n = n >> 1;
-    uint16_t anc[128];
-    const uint32_t na = fast4 ? fpvos_cp_build_anchors(n, stp, anc) : 0u;
-    int any_updated = 0;
-    for (uint32_t a = 0u; a < ants; a++) {
-        if (st->excl_mask & (1u << a)) continue;
-        int32_t raw = 0;
-        for (uint32_t j = 0u; j < np; j++) {
-            uint32_t pt = st->pilots[d][j];
-            int32_t sg = st->pilot_signs[d][j];
-            fpvos_cp_ci16 z = fpvos_cp_mulc16(yp_loc[a][j], g);
-            fpvos_cp_ci16 was;
-            if (fast4) {
-                uint32_t k0, k1;
-                if (pt < half_n) {
-                    k0 = pt & ~(stp - 1u);
-                    k1 = (k0 + stp < half_n) ? (k0 + stp) : (half_n - 2u);
-                } else {
-                    const uint32_t off_u = (pt > half_n) ? (pt - (half_n + 1u)) : 0u;
-                    k0 = (half_n + 1u) + (off_u & ~(stp - 1u));
-                    k1 = (k0 + stp < n) ? (k0 + stp) : (n - 1u);
-                }
-                const int32_t span = (int32_t)(k1 - k0);
-                const int32_t f = (int32_t)pt - (int32_t)k0;
-                const fpvos_cp_ci16 h0 = st->h[a][k0], h1 = st->h[a][k1];
-                if (span == (int32_t)stp) {
-                    const uint32_t stp_sh = (stp == 16u) ? 4u : 3u;
-                    was.i = (int16_t)(h0.i + (((int32_t)(h1.i - h0.i) * f) >> stp_sh));
-                    was.q = (int16_t)(h0.q + (((int32_t)(h1.q - h0.q) * f) >> stp_sh));
-                } else if (span > 0) {
-                    const int32_t inv = (span == 14) ? 2341 : 5461; /* 32768 / 14 or 32768 / 6 */
-                    was.i = (int16_t)(h0.i + ((((int32_t)(h1.i - h0.i) * f) * inv) >> 15));
-                    was.q = (int16_t)(h0.q + ((((int32_t)(h1.q - h0.q) * f) * inv) >> 15));
-                } else {
-                    was = h0;
-                }
-            } else {
-                was = st->h[a][pt];
-            }
-            off[j].i = fpvos_cp_sat16(2 * sg * z.i - (was.i >> 2));
-            off[j].q = fpvos_cp_sat16(2 * sg * z.q - (was.q >> 2));
-            raw += (off[j].i < 0 ? -off[j].i : off[j].i) + (off[j].q < 0 ? -off[j].q : off[j].q);
-        }
-        if (raw <= 0) continue;
-        const int32_t left = fpvos_cp_even(off, even, np);
-        /* Adaptive step size (matches ar8030_burst.c FOLLOW_LITTLE=31, FOLLOW_SOME=36). */
-        int32_t up = (64 * left < 31 * raw) ? -2 : (64 * left < 36 * raw) ? 0 : 1;
-        if (fast4) {
-            /* Update the 110 exact anchors directly (division-free monotonic scan). */
-            int32_t j = 0, j18 = 0;
-            for (uint32_t ai = 0u; ai < na; ai++) {
-                const uint32_t c = anc[ai];
-                const int32_t at = (int32_t)(c + (c >= half_n ? 1u : 0u)) - first;
-                while (j + 1 < (int32_t)np && at >= j18 + 18) { j++; j18 += 18; }
-                const int32_t k = (j + 1 < (int32_t)np) ? (j + 1) : j;
-                const int32_t frac = (at < 0) ? 0 : (((at - j18) * 1820) & 32767);
-                const int32_t ci = fpvos_cp_sat16((int32_t)even[j].i + ((((int32_t)even[k].i - even[j].i) * frac) >> 15));
-                const int32_t cq = fpvos_cp_sat16((int32_t)even[j].q + ((((int32_t)even[k].q - even[j].q) * frac) >> 15));
-                const int32_t di = (up < 0) ? (ci >> 2) : (ci << up);
-                const int32_t dq = (up < 0) ? (cq >> 2) : (cq << up);
-                st->h[a][c].i = fpvos_cp_sat16((int32_t)st->h[a][c].i + di);
-                st->h[a][c].q = fpvos_cp_sat16((int32_t)st->h[a][c].q + dq);
-            }
-        } else {
-            for (uint32_t v = 0u; v < n_nodes; v++) {
-                int32_t at = (int32_t)(16u * v + (16u * v >= half_n ? 1u : 0u)) - first;
-                int32_t j = (at < 0) ? 0 : (at / 18 < (int32_t)np - 1 ? at / 18 : (int32_t)np - 1);
-                int32_t k = (j + 1 < (int32_t)np) ? (j + 1) : j;
-                int32_t frac = (at < 0) ? 0 : (((at - 18 * j) * 1820) & 32767);
-                node[v].i = fpvos_cp_sat16((int32_t)even[j].i + ((((int32_t)even[k].i - even[j].i) * frac) >> 15));
-                node[v].q = fpvos_cp_sat16((int32_t)even[j].q + ((((int32_t)even[k].q - even[j].q) * frac) >> 15));
-            }
-            for (uint32_t i = 0u; i < n; i++) {
-                fpvos_cp_ci16 n0 = node[i >> 4];
-                fpvos_cp_ci16 n1 = node[(i >> 4) + 1u];
-                int32_t frac = (int32_t)(i & 15u) * 2048;
-                int32_t ci = (int32_t)n0.i + ((((int32_t)n1.i - n0.i) * frac) >> 15);
-                int32_t cq = (int32_t)n0.q + ((((int32_t)n1.q - n0.q) * frac) >> 15);
-                int32_t di = (up < 0) ? (ci >> 2) : (ci << up);
-                int32_t dq = (up < 0) ? (cq >> 2) : (cq << up);
-                st->h[a][i].i = fpvos_cp_sat16((int32_t)st->h[a][i].i + di);
-                st->h[a][i].q = fpvos_cp_sat16((int32_t)st->h[a][i].q + dq);
-            }
-        }
-        any_updated = 1;
-    }
-
-    if (any_updated) {
-        (void)fpvos_cp_synth_weights(st, 0, w_out, power_out, NULL);
-    }
-    return any_updated;
 }
 
 #endif /* FPVOS_CP_MRC_H */

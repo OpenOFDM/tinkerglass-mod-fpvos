@@ -427,7 +427,7 @@ static enum fpvos_l1c_status rxdfe_start(uint32_t ant_mask, uint32_t rate_mode,
     g_rx_door2_en    = (want_door2 && mask == 0x0fu && fpvos_l1c_door2_rate(rate_mode)) ? 1u : 0u;
     g_rx_block_bytes = g_rx_door2_en ? 44800u : rc.block_bytes;
     g_rx_ring_len    = g_rx_door2_en ? (DOOR2_LANE_STRIDE * 4u) : (rc.block_bytes * rc.ring_blocks);
-    g_rx_door2_is_long = (g_rx_door2_en && g_rx_door2_long && rate_mode == FPVOS_L1C_RATE_44M8) ? 1u : 0u;
+    g_rx_door2_is_long = (g_rx_door2_en && fpvos_l1c_door2_words(rate_mode, g_rx_door2_long) == DOOR2_RING_LONG) ? 1u : 0u;
 
     rxdfe_start_modem_timer();
 

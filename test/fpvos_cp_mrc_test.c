@@ -5,6 +5,7 @@
  */
 #include "ar8030_burst.h"
 #include "fpvos_cp_mrc.h"
+#include "fpvos_wide.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -38,7 +39,7 @@ static void hop_comes_through(struct fpvos_cp_mrc_state *cp, fpvos_cp_ci16 y[3][
                               uint32_t ants, uint32_t clip, int irc, uint32_t rates) {
     static fpvos_cp_ci16 h[3][4][AR8030_BURST_TONES], w[4][AR8030_BURST_TONES], said[3][AR8030_BURST_TONES];
     static int16_t power[AR8030_BURST_TONES];
-    const uint32_t mhz = 5u * cp->m;
+    const uint32_t mhz = 5u * cp->m, on = FPVOS_BURST_ON(cp->m);
     const uint16_t (*at)[4] = fpvos_hop_places(mhz);
     const fpvos_cp_ci16 *yp[3][4];
     fpvos_cp_ci16 *wp[4], *sp[3] = { said[0], said[1], said[2] };
@@ -47,7 +48,7 @@ static void hop_comes_through(struct fpvos_cp_mrc_state *cp, fpvos_cp_ci16 y[3][
     m[0] = fpvos_hop_check(m);
     memcpy(h, y, sizeof h);
     for (int a = 0; a < 4; a++) wp[a] = w[a];
-    for (int s = 0; s < 3; s++) for (int a = 0; a < 4; a++) yp[s][a] = h[s][a];
+    for (int s = 0; s < 3; s++) for (int a = 0; a < 4; a++) yp[s][a] = h[s][a] + on;
     memset(said, 0, sizeof said);
     fpvos_cp_mrc_header_ex(cp, yp, lead, quiet, ants, clip, irc, 0u, rates, FPVOS_CP_SAID_HOP, wp, power, sp, &out);
     uint32_t bursts = 0u;
@@ -56,9 +57,9 @@ static void hop_comes_through(struct fpvos_cp_mrc_state *cp, fpvos_cp_ci16 y[3][
     for (uint32_t b = 0u; b < FPVOS_HOP_BITS; b++) for (uint32_t c = 0u; c < FPVOS_HOP_COPIES; c++) {
         const uint32_t i = at[b][c] & 0x7fffu;
         int32_t sum = 0;
-        for (uint32_t a = 0u; a < ants; a++) sum += fpvos_cp_mulc16(fpvos_cp_mulc16(h[1][a][i], *(const fpvos_cp_ci16 *)(const void *)&lead[1]), w[a][i]).i;
+        for (uint32_t a = 0u; a < ants; a++) sum += fpvos_cp_mulc16(fpvos_cp_mulc16(h[1][a][on + i], *(const fpvos_cp_ci16 *)(const void *)&lead[1]), w[a][i]).i;
         const int is = (sum < 0) ^ (at[b][c] >> 15 & 1);
-        if (is != (m[b >> 3] >> (b & 7u) & 1)) for (uint32_t a = 0u; a < ants; a++) h[1][a][i].i = (int16_t)-h[1][a][i].i, h[1][a][i].q = (int16_t)-h[1][a][i].q;
+        if (is != (m[b >> 3] >> (b & 7u) & 1)) for (uint32_t a = 0u; a < ants; a++) h[1][a][on + i].i = (int16_t)-h[1][a][on + i].i, h[1][a][on + i].q = (int16_t)-h[1][a][on + i].q;
     }
     memset(said, 0, sizeof said);
     fpvos_cp_mrc_header_ex(cp, yp, lead, quiet, ants, clip, irc, 0u, rates, FPVOS_CP_SAID_HOP, wp, power, sp, &out);
@@ -101,25 +102,19 @@ static void test_tables_match(void) {
     static struct fpvos_cp_mrc_state cp;
     for (int mi = 0; mi < 2; mi++) {
         int m = (mi == 0) ? 2 : 4;
+        const int on = FPVOS_BURST_ON(m);
         CHECK(ar8030_burst_tables_make(&bt, m) == 0);
         fpvos_cp_mark marks[56];
         for (int i = 0; i < bt.marks; i++) {
-            marks[i].at = bt.mark[i].at;
+            marks[i].at = (uint16_t)(bt.mark[i].at - on);
             marks[i].positive = bt.mark[i].positive;
             marks[i].pad = 0u;
         }
         fpvos_cp_mrc_init_tables(&cp, (uint32_t)m, FPVOS_BURST_ID_BUILT, marks, (uint32_t)bt.marks);
-        CHECK((int)cp.tones == bt.tones);
-        CHECK((int)cp.n_pilots == m * FPVOS_BURST_PILOTS);
+        CHECK((int)cp.tones == bt.tones - 2 * on && bt.tones == FPVOS_BURST_ROW(m));
         for (int w = 0; w < 2; w++) {
             for (int i = 0; i < bt.tones; i++) {
-                CHECK(cp.sym0[w][i] == bt.sym0[w][i]);
-            }
-        }
-        for (int d = 0; d < 24; d++) {
-            for (int j = 0; j < m * FPVOS_BURST_PILOTS; j++) {
-                CHECK(cp.pilots[d][j] == bt.pilots[d][j]);
-                CHECK(cp.pilot_signs[d][j] == bt.signs[d][j]);
+                CHECK(bt.sym0[w][i] == (i >= on && i < bt.tones - on ? cp.sym0[w][i - on] : 0));
             }
         }
     }
@@ -198,12 +193,12 @@ static void test_precision_matrix(void) {
     CHECK(gain_db > 15.0);
 }
 
-/* Decode a 4-antenna burst using our per-subcarrier MRC/IRC engine (with optional pilot tracking). */
+/* Decode a 4-antenna burst using our per-subcarrier MRC/IRC engine. `hint_en`: also with the other hint for symbol 0. */
 static int decode_burst_per_tone(const ar8030_burst_tables *bt,
                                  const ar8030_ci16 x[4][LEN],
                                  const fpvos_comb_cov *quiet,
                                  uint32_t ants, uint32_t clip_mask,
-                                 int irc_en, int follow_en,
+                                 int irc_en, int hint_en,
                                  double loud,
                                  uint32_t *out_passes,
                                  uint32_t *out_irc_active) {
@@ -212,18 +207,18 @@ static int decode_burst_per_tone(const ar8030_burst_tables *bt,
     static fpvos_cp_ci16 y_head[3][4][AR8030_BURST_TONES];
     static fpvos_cp_ci16 w_buf[4][AR8030_BURST_TONES];
     static fpvos_cp_ci16 y_sym[4][AR8030_BURST_TONES];
-    static fpvos_cp_ci16 y_pil[4][AR8030_BURST_PILOTS];
     static ar8030_ci16 z_row[AR8030_BURST_TONES];
     static uint8_t packed[FPVOS_BURST_PAIRS * 7 * 64];
     uint32_t head[FPVOS_BURST_HEAD_WORDS];
 
+    const int on = FPVOS_BURST_ON(bt->link); /* the CP has the link's own tones only, the DSP's rows are longer */
     fpvos_cp_mark marks[56];
     for (int i = 0; i < bt->marks; i++) {
-        marks[i].at = bt->mark[i].at;
+        marks[i].at = (uint16_t)(bt->mark[i].at - on);
         marks[i].positive = bt->mark[i].positive;
         marks[i].pad = 0u;
     }
-    fpvos_cp_mrc_init_tables(&cp, (uint32_t)bt->m, FPVOS_BURST_ID_BUILT, marks, (uint32_t)bt->marks);
+    fpvos_cp_mrc_init_tables(&cp, (uint32_t)bt->link, FPVOS_BURST_ID_BUILT, marks, (uint32_t)bt->marks);
     memset(&st, 0, sizeof st);
 
     /* Unity-weight carrier turns (for per-antenna FFTs without wideband pre-sum). */
@@ -264,14 +259,14 @@ static int decode_burst_per_tone(const ar8030_burst_tables *bt,
     /* 2. CP header estimation + Q15 per-subcarrier W[4][tones] + effective power[tones]. */
     const fpvos_cp_ci16 *yh_ptr[3][4];
     fpvos_cp_ci16 *w_ptr[4];
-    for (int s = 0; s < 3; s++) for (int a = 0; a < 4; a++) yh_ptr[s][a] = y_head[s][a];
-    for (int a = 0; a < 4; a++) w_ptr[a] = w_buf[a];
+    for (int s = 0; s < 3; s++) for (int a = 0; a < 4; a++) yh_ptr[s][a] = y_head[s][a] + on;
+    for (int a = 0; a < 4; a++) w_ptr[a] = w_buf[a] + on;
 
     hop_comes_through(&cp, y_head, &turns[FPVOS_BURST_LEAD], quiet, ants, clip_mask, irc_en, bt->rates);
-    if (irc_en && follow_en && ants == 4u) hint_does_not_matter(&cp, yh_ptr, &turns[FPVOS_BURST_LEAD], quiet, clip_mask, bt->rates);
+    if (irc_en && hint_en && ants == 4u) hint_does_not_matter(&cp, yh_ptr, &turns[FPVOS_BURST_LEAD], quiet, clip_mask, bt->rates);
     struct fpvos_cp_header_out hout;
     fpvos_cp_mrc_header(&cp, yh_ptr, &turns[FPVOS_BURST_LEAD], quiet, ants, clip_mask, irc_en,
-                        0u, bt->rates, w_ptr, st.power, NULL, &hout);
+                        0u, bt->rates, w_ptr, st.power + on, NULL, &hout);
     st.num[FPVOS_BURST_SIGNS]     = hout.signs;
     st.num[FPVOS_BURST_SLOPE]     = hout.slope[0];
     st.num[FPVOS_BURST_SLOPE + 1] = hout.slope[1];
@@ -289,10 +284,8 @@ static int decode_burst_per_tone(const ar8030_burst_tables *bt,
     uint32_t total_passes = 0u;
     const fpvos_cp_ci16 *ys_ptr[4] = { y_sym[0], y_sym[1], y_sym[2], y_sym[3] };
     const fpvos_cp_ci16 *wc_ptr[4] = { w_buf[0], w_buf[1], w_buf[2], w_buf[3] };
-    const fpvos_cp_ci16 *yp_ptr[4] = { y_pil[0], y_pil[1], y_pil[2], y_pil[3] };
 
     for (int k = 3; k < 27; k++) {
-        const int d = k - 3;
         for (uint32_t a = 0u; a < ants; a++) {
             const ar8030_ci16 *from = x[a] + LEAD + 8 + bt->fft / 32 + k * bt->symbol;
             ar8030_burst_row_ant(bt, turns, dc[a], from, 1, (ar8030_ci16 *)y_sym[a]);
@@ -300,20 +293,13 @@ static int decode_burst_per_tone(const ar8030_burst_tables *bt,
                 y_sym[a][i].i = up < 0 ? (int16_t)(y_sym[a][i].i >> -up) : (int16_t)((uint32_t)y_sym[a][i].i << up);
                 y_sym[a][i].q = up < 0 ? (int16_t)(y_sym[a][i].q >> -up) : (int16_t)((uint32_t)y_sym[a][i].q << up);
             }
-            if (follow_en) {
-                for (uint32_t j = 0u; j < cp.n_pilots; j++) {
-                    y_pil[a][j] = y_sym[a][cp.pilots[d][j]];
-                }
-            }
         }
-        if (follow_en) {
-            (void)fpvos_cp_mrc_follow(&cp, (uint32_t)d, yp_ptr, wc_ptr, w_ptr, st.power);
-        }
+        /* (the weights stay and ar8030_burst_symbol_eq() follows) */
         fpvos_cp_mrc_combine_row(ys_ptr, wc_ptr, ants, (uint32_t)bt->tones, (fpvos_cp_ci16 *)z_row);
         ar8030_burst_symbol_eq(bt, &st, k, z_row);
 
         if (k == 14 || k == 26) {
-            int pairs = (int)fpvos_burst_pairs((uint32_t)st.num[FPVOS_BURST_RATE], (uint32_t)bt->m);
+            int pairs = (int)fpvos_burst_pairs((uint32_t)st.num[FPVOS_BURST_RATE], (uint32_t)bt->link);
             failed_words += ar8030_burst_decode(bt, &st, k == 26, 6 * pairs, head, packed);
             for (int p = 0; p < pairs; p++) total_passes += fpvos_burst_took(head[FPVOS_BURST_H_FAILS + p]);
         }
@@ -533,38 +519,106 @@ static void test_timing_offset_mcs10(void) {
     }
 }
 
-/* The smoothing of the pilots' residuals is what it was when every tap's place was worked out: to the bit, for any values */
-static void test_even(void) {
-    static const int16_t kw[4] = { 8192, 6992, 4096, 1200 };
-    fpvos_cp_ci16 off[FPVOS_CP_MRC_MAX_PILOTS], even[FPVOS_CP_MRC_MAX_PILOTS];
-    uint32_t g = 1u;
-    for (int run = 0; run < 20000; run++) {
-        const uint32_t np = run % 2 ? 96u : 48u, down = (uint32_t)run % 9u;
-        for (uint32_t j = 0u; j < np; j++) {
-            g = g * 1664525u + 1013904223u;
-            off[j].i = (int16_t)((int16_t)(g >> 16) >> down);
-            g = g * 1664525u + 1013904223u;
-            off[j].q = run % 7 ? (int16_t)((int16_t)(g >> 16) >> down) : (int16_t)(g >> 31 ? 32767 : -32768);
+/* Close by and fast: a reflection of each antenna turns against the direct path within the burst, so what the header told of the channel is no longer true
+ * at its end. The weights stay the header's; ar8030_burst_rest() has to follow what comes of them. (Until 2026-12-31 nothing did between the CP's updates,
+ * one a burst at 40 MHz, and such second halves were lost at 40 dB: seen in flight.) */
+static void test_reflection_that_moves(void) {
+    static ar8030_burst_tables bt;
+    static ar8030_cf air[LEN];
+    static uint8_t sent[2 * WORDS][L];
+    static ar8030_ci16 x[4][LEN];
+    static const int mcs[3] = { 6, 8, 10 };
+    CHECK(ar8030_burst_tables_make(&bt, 4) == 0);
+    for (int r = 0; r < 3; r++) for (int back = 0; back < 2; back++) {
+        const int len = burst_test_air(&bt, mcs[r], 0, 0, 300u + (uint32_t)r, air, sent);
+        double sum = 0.0;
+        for (int i = LEAD; i < LEAD + 27 * bt.symbol; i++) sum += air[i].re * air[i].re + air[i].im * air[i].im;
+        const double scale = 300.0 / sqrt(sum / (27.0 * bt.symbol)), noise = 300.0 * pow(10.0, -30.0 / 20.0) * sqrt((double)bt.fft / bt.tones / 2.0);
+        for (int a = 0; a < 4; a++) for (int i = 0; i < len; i++) {
+            const int late = 3 + a;
+            const double turn = (back ? -1.0 : 1.0) * (0.5 + 0.1 * a) * 6.283185307179586 * (i - LEAD) / (27.0 * bt.symbol) + 1.7 * a, c = 0.5 * cos(turn), q = 0.5 * sin(turn);
+            const double er = i >= late ? air[i - late].re : 0.0, ei = i >= late ? air[i - late].im : 0.0;
+            x[a][i].i = (int16_t)lround(fmax(-2048.0, fmin(2047.0, (air[i].re + er * c - ei * q) * scale + noise * nrand())));
+            x[a][i].q = (int16_t)lround(fmax(-2048.0, fmin(2047.0, (air[i].im + er * q + ei * c) * scale + noise * nrand())));
         }
-        const int32_t left = fpvos_cp_even(off, even, np);
-        int32_t sum = 0;
-        for (uint32_t j = 0u; j < np; j++) {
-            int32_t er = ((int32_t)off[j].i * kw[0]) >> 15, eq = ((int32_t)off[j].q * kw[0]) >> 15;
-            for (uint32_t k = 1u; k < 4u; k++) {
-                const uint32_t lo = (j >= k) ? (j - k) : (k - j), hi = (j + k < np) ? (j + k) : (2u * np - 2u - j - k);
-                er += (((int32_t)off[lo].i + (int32_t)off[hi].i) * kw[k]) >> 15;
-                eq += (((int32_t)off[lo].q + (int32_t)off[hi].q) * kw[k]) >> 15;
-            }
-            const int16_t i = fpvos_cp_sat16(er), q = fpvos_cp_sat16(eq);
-            CHECK(even[j].i == i && even[j].q == q);
-            sum += (i < 0 ? -i : i) + (q < 0 ? -q : q);
-        }
-        CHECK(left == sum);
+        fpvos_comb_cov quiet;
+        measure_quiet(x, 256, &quiet);
+        uint32_t passes = 0u;
+        const int fail = decode_burst_per_tone(&bt, x, &quiet, 4u, 0u, 1, 1, 300.0, &passes, NULL);
+        printf("cp_mrc_test: MCS %d, reflections that turn %s -> failed=%d passes=%u\n", mcs[r], back ? "back" : "on", fail, passes);
+        CHECK(fail == 0 && passes <= (mcs[r] == 10 ? 150u : 32u)); /* (MCS 10: 115 to 125 in 24 bursts that turn back. Some tones get three times as strong, and REST_MOST follows to 1.7: with 16000 it was 83 to 92, but that runs over on the DSP) */
     }
 }
 
+/* The header of a burst whose windows are off their place, as after a change of width: beyond 64 samples the CP reads another rate and it looks like
+ * half a symbol early, wherever it is. Symbol 0 says before that how far off they are; taken again there it is read, and half a symbol is only that. */
+static void test_header_off_its_place(void) {
+    static ar8030_burst_tables bt;
+    static ar8030_cf air[LEN];
+    static uint8_t sent[2 * WORDS][L];
+    static ar8030_ci16 x[4][LEN];
+    static fpvos_cp_ci16 y[3][4][AR8030_BURST_TONES], w[4][AR8030_BURST_TONES], said[3][AR8030_BURST_TONES];
+    static struct fpvos_cp_mrc_state cp;
+    static int16_t power[AR8030_BURST_TONES];
+    static uint32_t sym0[AR8030_BURST_TONES];
+    const double ant_gain[4] = { 0.05, 0.40, 1.00, 0.90 }, ant_ph[4] = { 0.0, 1.3, -2.1, 0.7 }; /* (the first one hears next to nothing) */
+    const int32_t unity[4][2] = { { 32767, 0 }, { 32767, 0 }, { 32767, 0 }, { 32767, 0 } };
+    const int offs[] = { -480, -300, -170, -130, -100, -40, 0, 40, 100, 130, 170, 300, 480, -1024 };
+    fpvos_wide_shape shape;
+    CHECK(fpvos_wide_shape_of(40u, &shape) == 0 && ar8030_burst_tables_make(&bt, 4) == 0);
+    const int len = burst_test_air(&bt, 3, 0, 0, 77u, air, sent);
+    double sum = 0.0;
+    for (int i = LEAD; i < LEAD + 27 * bt.symbol; i++) sum += air[i].re * air[i].re + air[i].im * air[i].im;
+    const double scale = 450.0 / sqrt(sum / (27.0 * bt.symbol)), noise = 450.0 * pow(10.0, -20.0 / 20.0) * sqrt((double)bt.fft / bt.tones / 2.0);
+    for (int a = 0; a < 4; a++) for (int i = 0; i < len; i++) {
+        const double c = cos(ant_ph[a]) * ant_gain[a] * scale, s = sin(ant_ph[a]) * ant_gain[a] * scale;
+        x[a][i].i = (int16_t)lround(fmax(-2048.0, fmin(2047.0, air[i].re * c - air[i].im * s + noise * nrand())));
+        x[a][i].q = (int16_t)lround(fmax(-2048.0, fmin(2047.0, air[i].re * s + air[i].im * c + noise * nrand())));
+    }
+    fpvos_comb_cov quiet;
+    measure_quiet(x, 256, &quiet);
+    fpvos_cp_mark marks[56];
+    for (int i = 0; i < bt.marks; i++) marks[i] = (fpvos_cp_mark){ bt.mark[i].at, bt.mark[i].positive, 0u };
+    int misled = 0;
+    for (unsigned o = 0; o < sizeof offs / sizeof *offs; o++) {
+        int off = offs[o];
+        for (int again = 0; again < 2; again++) {
+            uint32_t turns[FPVOS_BURST_TURN_WORDS4];
+            ar8030_ci16 dc[4];
+            const fpvos_cp_ci16 *yp[3][4];
+            fpvos_cp_ci16 *wp[4], *sp[3] = { said[0], said[1], said[2] };
+            struct fpvos_cp_header_out h;
+            fpvos_cp_mrc_init_tables(&cp, 4u, FPVOS_BURST_ID_BUILT, marks, (uint32_t)bt.marks);
+            burst_test_turns_n(0.0, 450.0, unity, 4, bt.symbol, turns, dc);
+            memset(dc, 0, sizeof dc);
+            for (int k = 0; k < 3; k++) for (int a = 0; a < 4; a++) {
+                ar8030_burst_row_ant(&bt, turns, dc[a], x[a] + LEAD + bt.fft / 32 + k * bt.symbol + off, 1, (ar8030_ci16 *)y[k][a]);
+                yp[k][a] = y[k][a];
+                wp[a] = w[a];
+            }
+            fpvos_cp_mrc_header_ex(&cp, yp, &turns[FPVOS_BURST_LEAD], &quiet, 4u, 0u, 0, 0u, 0x7fu, FPVOS_CP_SAID_ALL, wp, power, sp, &h);
+            const int half = fpvos_wide_half((const uint32_t *)(const void *)said[1], 4u), sway = fpvos_wide_half_sway((const uint32_t *)(const void *)said[1], 4u);
+            int32_t by = 9999;
+            for (int i = 0; i < bt.tones; i++) sym0[i] = (uint32_t)(uint16_t)(int16_t)(cp.sym0[0][i] * 16384);
+            const int seen = fpvos_wide_aligned_n((const uint32_t *)(const void *)y[0], 4u, sym0, &shape, &by);
+            CHECK(seen);
+            if (!again) {
+                misled += offs[o] != -1024 && FPVOS_SYM0_FITS(h.along, h.all) && half && sway && h.rate != 3;
+                CHECK(abs(offs[o] == -1024 ? by : by + offs[o]) <= 8);
+                off += by;
+                continue;
+            }
+            CHECK(abs(by) <= 8 && FPVOS_SYM0_FITS(h.along, h.all));
+            CHECK(offs[o] == -1024 ? half && sway : !half && !sway && h.rate == 3); /* (3: MCS 3) */
+        }
+    }
+    printf("cp_mrc_test: %d of 13 headers off their place misled the half symbol check, none once symbol 0 had said where\n", misled);
+    CHECK(misled >= 6);
+}
+
 int main(void) {
-    test_even();
+    test_reflection_that_moves();
+    test_header_off_its_place();
     test_weights_end();
     test_smooth_ends();
     test_clean_mcs10();

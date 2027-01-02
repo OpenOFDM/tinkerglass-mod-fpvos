@@ -151,20 +151,19 @@ static void receive_per_tone(const ar8030_burst_tables *t, const ar8030_ci16 x[M
     static fpvos_cp_ci16 y_head[3][MOST][AR8030_BURST_TONES];
     static fpvos_cp_ci16 w_buf[MOST][AR8030_BURST_TONES];
     static fpvos_cp_ci16 y_sym[MOST][AR8030_BURST_TONES];
-    static fpvos_cp_ci16 y_pil[MOST][AR8030_BURST_PILOTS];
     static ar8030_ci16 z_row[AR8030_BURST_TONES];
     static uint8_t packed[FPVOS_BURST_PAIRS * 7 * 64];
     uint32_t head[FPVOS_BURST_HEAD_WORDS];
-    const int pairs = 4 * t->m;
+    const int pairs = 4 * t->link, on = FPVOS_BURST_ON(t->link);
 
-    if (!cp.valid_tables || (int)cp.m != t->m) {
+    if (!cp.valid_tables || (int)cp.m != t->link) {
         fpvos_cp_mark marks[56];
         for (int i = 0; i < t->marks; i++) {
-            marks[i].at = t->mark[i].at;
+            marks[i].at = (uint16_t)(t->mark[i].at - on);
             marks[i].positive = t->mark[i].positive;
             marks[i].pad = 0u;
         }
-        fpvos_cp_mrc_init_tables(&cp, (uint32_t)t->m, FPVOS_BURST_ID_BUILT, marks, (uint32_t)t->marks);
+        fpvos_cp_mrc_init_tables(&cp, (uint32_t)t->link, FPVOS_BURST_ID_BUILT, marks, (uint32_t)t->marks);
     }
     memset(&st, 0, sizeof st);
 
@@ -201,11 +200,11 @@ static void receive_per_tone(const ar8030_burst_tables *t, const ar8030_ci16 x[M
 
     const fpvos_cp_ci16 *yh_ptr[3][MOST];
     fpvos_cp_ci16 *w_ptr[MOST];
-    for (int s = 0; s < 3; s++) for (int a = 0; a < MOST; a++) yh_ptr[s][a] = y_head[s][a];
-    for (int a = 0; a < MOST; a++) w_ptr[a] = w_buf[a];
+    for (int s = 0; s < 3; s++) for (int a = 0; a < MOST; a++) yh_ptr[s][a] = y_head[s][a] + on;
+    for (int a = 0; a < MOST; a++) w_ptr[a] = w_buf[a] + on;
     struct fpvos_cp_header_out hout;
     fpvos_cp_mrc_header(&cp, yh_ptr, &turns[FPVOS_BURST_LEAD], quiet, (uint32_t)g_ants, 0u, 1,
-                        0u, t->rates, w_ptr, st.power, NULL, &hout);
+                        0u, t->rates, w_ptr, st.power + on, NULL, &hout);
     st.num[FPVOS_BURST_SIGNS]     = hout.signs;
     st.num[FPVOS_BURST_SLOPE]     = hout.slope[0];
     st.num[FPVOS_BURST_SLOPE + 1] = hout.slope[1];
@@ -219,9 +218,7 @@ static void receive_per_tone(const ar8030_burst_tables *t, const ar8030_ci16 x[M
 
     const fpvos_cp_ci16 *ys_ptr[MOST] = { y_sym[0], y_sym[1], y_sym[2], y_sym[3] };
     const fpvos_cp_ci16 *wc_ptr[MOST] = { w_buf[0], w_buf[1], w_buf[2], w_buf[3] };
-    const fpvos_cp_ci16 *yp_ptr[MOST] = { y_pil[0], y_pil[1], y_pil[2], y_pil[3] };
     for (int k = 3; k < 27; k++) {
-        const int d = k - 3;
         for (int a = 0; a < g_ants; a++) {
             const ar8030_ci16 *from = x[a] + LEAD + 8 + t->fft / 32 + k * t->symbol;
             ar8030_burst_row_ant(t, turns, dc[a], from, 1, (ar8030_ci16 *)y_sym[a]);
@@ -229,9 +226,8 @@ static void receive_per_tone(const ar8030_burst_tables *t, const ar8030_ci16 x[M
                 y_sym[a][i].i = up < 0 ? (int16_t)(y_sym[a][i].i >> -up) : (int16_t)((uint32_t)y_sym[a][i].i << up);
                 y_sym[a][i].q = up < 0 ? (int16_t)(y_sym[a][i].q >> -up) : (int16_t)((uint32_t)y_sym[a][i].q << up);
             }
-            for (uint32_t j = 0u; j < cp.n_pilots; j++) y_pil[a][j] = y_sym[a][cp.pilots[d][j]];
         }
-        (void)fpvos_cp_mrc_follow(&cp, (uint32_t)d, yp_ptr, wc_ptr, w_ptr, st.power);
+        /* (the weights stay: ar8030_burst_symbol_eq() follows the channel, as the DSP does) */
         fpvos_cp_mrc_combine_row(ys_ptr, wc_ptr, (uint32_t)g_ants, (uint32_t)t->tones, (fpvos_cp_ci16 *)z_row);
         ar8030_burst_symbol_eq(t, &st, k, z_row);
         if (k != 14 && k != 26) continue;
@@ -247,7 +243,7 @@ static void receive(const ar8030_burst_tables *t, const ar8030_ci16 x[MOST][LEN]
     static uint8_t packed[FPVOS_BURST_PAIRS * 7 * 64];
     static cd h[AR8030_BURST_TONES];
     uint32_t head[FPVOS_BURST_HEAD_WORDS];
-    const int n = t->tones, pairs = 4 * t->m;
+    const int n = t->tones, pairs = 4 * t->link;
     double was = 0.0;
     memset(&st, 0, sizeof st);
     st.follow = way == PILOTS;
@@ -263,6 +259,7 @@ static void receive(const ar8030_burst_tables *t, const ar8030_ci16 x[MOST][LEN]
                 /* the window begins 8 samples behind the prefix's middle, and the row is turned back by half a prefix */
                 const cd late = turn(2.0 * PI_D * f * (8.0 - t->fft / 32.0 + t->fft / 32.0));
                 h[i] = (cd){ 0.0, 0.0 };
+                if (i < FPVOS_BURST_ON(t->link) || i >= n - FPVOS_BURST_ON(t->link)) continue; /* 10 MHz: beside the link */
                 for (int a = 0; a < g_ants; a++) {
                     const cd v = mul(mul(channel_at(p, a, at, f, rate), late), (cd){ w[a][0], w[a][1] });
                     h[i].re += v.re, h[i].im += v.im;
@@ -291,7 +288,7 @@ int main(int argc, char **argv) {
     g_less = pow(10.0, -less_db / 20.0);
     argc--, argv++;
     const int mhz = atoi(argv[1]), mcs = atoi(argv[2]), bursts = atoi(argv[6]);
-    const double k_db = atof(argv[3]), spread = atof(argv[4]), snr_db = atof(argv[5]), rate = mhz == 40 ? 44.8e6 : mhz == 20 ? 22.4e6 : 11.2e6;
+    const double k_db = atof(argv[3]), spread = atof(argv[4]), snr_db = atof(argv[5]), rate = mhz == 40 ? 44.8e6 : mhz == 5 ? 11.2e6 : 22.4e6;
     if (ar8030_burst_tables_make(&t, mhz == 40 ? 4 : mhz / 5) != 0) return 2;
     for (int v = 7; v < argc; v++) {
         const double speed = atof(argv[v]);
@@ -313,7 +310,7 @@ int main(int argc, char **argv) {
                 most = fmax(most, all / (27.0 * t.symbol));
             }
             /* The noise is that of the mean signal, the gain that for the louder antenna */
-            const double loud = 300.0, gain = loud / sqrt(most), hiss = pow(10.0, -snr_db / 20.0) * sqrt((double)t.fft / t.tones / 2.0);
+            const double loud = 300.0, gain = loud / sqrt(most), hiss = pow(10.0, -snr_db / 20.0) * sqrt((double)t.fft / (FPVOS_BURST_TONES * t.link) / 2.0);
             for (int i = 0; i < len; i++) for (int a = 0; a < g_ants; a++) {
                 const double re = (y[a][i].re + hiss * normal()) * gain + k_off[a][0], im = (y[a][i].im + hiss * normal()) * gain + k_off[a][1];
                 x[a][i].i = (int16_t)lround(fmax(-2048.0, fmin(2047.0, re)));
@@ -337,7 +334,7 @@ int main(int argc, char **argv) {
                 else receive(&t, (const ar8030_ci16 (*)[LEN])x, turns, dc, (const int32_t (*)[2])c.w, p, rate, way, &got[way]);
             }
         }
-        const double all = 100.0 / bursts, pairs = 2.0 * 4.0 * t.m * bursts;
+        const double all = 100.0 / bursts, pairs = 2.0 * 4.0 * t.link * bursts;
         printf("%d ant %2d MHz MCS %d K %+3.0f dB %4.0f ns SNR %4.1f dB %3.0f m/s |", g_ants, mhz, mcs, k_db, spread, snr_db, speed);
         for (int way = 0; way < WAYS; way++) {
             const char *nm = way == AS_IS ? "as it is" : way == KNOWN ? "known" : way == PILOTS ? "by pilots" : "per-tone";

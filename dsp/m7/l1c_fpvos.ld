@@ -2,7 +2,7 @@
 /*
  * l1c_fpvos.ld — Standalone Sparrow2 L1C Cortex-M7 firmware linker script.
  *
- *   - Local ITCM: 0x00000000 (loaded by LK at global bus address 0x71000000, max 64 KiB)
+ *   - Local ITCM: 0x00000000 (loaded by LK at global bus address 0x71000000), 300 KiB: DJI's own takes 0x4e130 there (zv902 01.00.1600)
  *   - Local DTCM: 0x20000000 (visible from AP at global bus address 0x71200000)
  *   - First 256 B of DTCM reserved for .mailbox (struct fpvos_l1c_mbox).
  */
@@ -10,7 +10,7 @@ ENTRY(Reset_Handler)
 
 MEMORY
 {
-    ITCM    (rx)  : ORIGIN = 0x00000000, LENGTH = 0x0004c800
+    ITCM    (rx)  : ORIGIN = 0x00000000, LENGTH = 0x0004b000
     MAILBOX (rw)  : ORIGIN = 0x20000000, LENGTH = 0x00000100
     TX_TLM  (rw)  : ORIGIN = 0x20000100, LENGTH = 0x00000080
     HOP     (rw)  : ORIGIN = 0x20000180, LENGTH = 0x00000040
