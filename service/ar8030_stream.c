@@ -96,12 +96,14 @@ static void flush_au(ar8030_video_stream *s) {
     if (s->has_slice) {
         if (!au_complete(s)) s->hurt = 1u;
         /* Prefer to start on an intact keyframe. After AR8030_KEYS_WAIT damaged ones take the next that has
-         * its parameter sets: intra refresh fills in what it lacks. */
+         * its parameter sets: intra refresh fills in what it lacks. Once running, drop a damaged keyframe
+         * rather than wiping the decoder's reference buffer into half-noise; partial P-frames still pass. */
+        const int bad_open_key = s->stream_open && s->is_key && s->hurt;
         if (s->is_key) {
             if (s->has_vps && (!s->hurt || s->keys_bad >= AR8030_KEYS_WAIT)) s->stream_open = 1u;
             else if (!s->stream_open) s->keys_bad++;
         }
-        if (s->stream_open && s->on_au) {
+        if (s->stream_open && !bad_open_key && s->on_au) {
             s->on_au(s->au_buf, s->au_len, s->is_key, s->ctx);
             s->frames_out++;
         }

@@ -240,7 +240,7 @@ struct fpvos_video_out {
     int joined_busy[N_JOINED];  /* under mu, as is when each came back */
     uint32_t joined_freed[N_JOINED], joined_frees;
     atomic_uint unjoined, joins;
-    atomic_int stop;
+    atomic_int stop, err_frame;
     atomic_uint decoded, pushed, skipped, errors;
     atomic_uint early;    /* skipped before the display got them */
     atomic_int have_dropped; /* the kernel counts too; its count when we began: */
@@ -1330,10 +1330,16 @@ static void whole_frame(fpvos_video_out *v, void *desc) {
         return;
     }
     if (whole) {
+        atomic_store(&v->err_frame, 0);
         atomic_fetch_add(&v->decoded, 1);
     } else {
-        /* A picture with damage: the decoder leaves the plane sizes out. Show it all the same, the
-         * stream repairs itself by intra refresh and has no regular keyframes to wait for. */
+        if (atomic_exchange(&v->err_frame, 0) && atomic_load(&v->pushed) > 0u) {
+            /* Hard decode abort (picture corrupted): buffer holds unwritten/noise pixels; hold the last valid frame. */
+            atomic_fetch_add(&v->skipped, 1);
+            queue_frame_return(v, desc);
+            return;
+        }
+        /* Partial frame with usable pixels (intra refresh): decoder left plane sizes out, show it all the same. */
         U32(desc, FRM_VALID_A) = (uint32_t)(v->stride * v->h);
         U32(desc, FRM_VALID_B) = (uint32_t)(v->stride * v->h / 2);
     }
@@ -1510,7 +1516,10 @@ static void on_frame(void *user, int which, int idx) {
 static void on_error(void *user, int which) {
     fpvos_video_out *v = user;
     atomic_fetch_add(&v->errors, 1);
-    if (which == 0) return;
+    if (which == 0) {
+        atomic_store(&v->err_frame, 1);
+        return;
+    }
     pthread_mutex_lock(&v->mu);
     v->strip[which - 1].answered = 1;
     pthread_cond_broadcast(&v->strm_cv);
