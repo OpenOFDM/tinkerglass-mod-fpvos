@@ -2027,7 +2027,7 @@ void fpvos_rx_flush(fpvos_rx *rx) {
     if (rx->gate_open) gate_close(rx);
     jobs_reap(rx, 0u);
     reset_burst_accum(rx);
-    for (uint32_t i = 0u; i < FPVOS_ORDER_WAIT; i++) fpvos_order_block(&rx->order);
+    for (uint32_t i = 0u; i < FPVOS_ORDER_MOST; i++) fpvos_order_block(&rx->order);
     hand_out(rx);
 }
 

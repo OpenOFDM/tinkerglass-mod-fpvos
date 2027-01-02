@@ -3,7 +3,7 @@
  *
  * The modem's part of fpvos_order.h, on a wide link: it reads no more of a block than its packet's header, the host puts the packets
  * in their order. A damaged block is asked for again (fpvos_again.h) unless its number has come whole already, or the copy could no
- * longer arrive within the time the host waits for it. What it gives up is counted for the log and no more: a block whose number was
+ * longer arrive within the time the host waits for it, which is longer if others are damaged meanwhile. What it gives up is counted for the log and no more: a block whose number was
  * never read is taken for gone more often than it is.
  *
  * Pure logic with no I/O, for the bridge and the host test.
@@ -16,8 +16,12 @@
 #include <stdint.h>
 
 #define FPVOS_LOST_WAIT     5u      /* blocks, as FPVOS_ORDER_WAIT: for so long the host waits for a copy */
+#ifndef FPVOS_LOST_MOST
+#define FPVOS_LOST_MOST     20u     /* as FPVOS_ORDER_MOST */
+#endif
 #define FPVOS_LOST_SOON     2u      /* a copy asked for now takes at least this many: it is in the next burst */
-#define FPVOS_LOST_HELD     8u
+#define FPVOS_LOST_MOST_LOST 13u    /* as FPVOS_ORDER_MOST_LOST */
+#define FPVOS_LOST_HELD     21u
 #define FPVOS_LOST_RECENT   128u    /* blocks: after that a number is a new packet's */
 #define FPVOS_LOST_BACK     31      /* a number further back than this: the air unit has started anew */
 
@@ -29,8 +33,9 @@ typedef struct {
     uint32_t now;                   /* blocks so far */
     uint32_t whole[256];            /* by number: the block it came whole with, 0: never */
     uint32_t n, until[FPVOS_LOST_HELD]; /* those that have come damaged only, and until when a copy is of use */
+    uint32_t since[FPVOS_LOST_HELD];
     uint8_t  seq[FPVOS_LOST_HELD];
-    uint32_t lost, lost_until, holes; /* blocks whose number could not be read; numbers left out since */
+    uint32_t lost, lost_until, lost_at, holes; /* blocks whose number could not be read; numbers left out since */
     uint32_t have;
     uint8_t  top;                   /* the newest number */
     uint32_t mended, gone, spared;  /* a copy that was needed came; given up; damaged, but not asked for again */
@@ -38,18 +43,25 @@ typedef struct {
 
 static inline void fpvos_lost_init(fpvos_lost *l) {
     for (uint32_t i = 0u; i < 256u; i++) l->whole[i] = 0u;
-    l->now = l->n = l->lost = l->lost_until = l->holes = l->have = l->mended = l->gone = l->spared = 0u;
+    l->now = l->n = l->lost = l->lost_until = l->lost_at = l->holes = l->have = l->mended = l->gone = l->spared = 0u;
     l->top = 0u;
 }
 
 static inline int fpvos_lost_waits(uint32_t now, uint32_t until) { return (int32_t)(until - now) > 0; }
 static inline int fpvos_lost_recent(const fpvos_lost *l, uint8_t seq) { return l->whole[seq] && l->now - l->whole[seq] < FPVOS_LOST_RECENT; }
 
+/* As fpvos_order_longer() */
+static inline uint32_t fpvos_lost_longer(uint32_t until, uint32_t since, uint32_t most, uint32_t now) {
+    uint32_t to = now + FPVOS_LOST_WAIT;
+    if ((int32_t)(to - (since + most)) > 0) to = since + most;
+    return (int32_t)(to - until) > 0 ? to : until;
+}
+
 /* The block that is being corrected cannot be saved: will fpvos_lost_block() say that it is worth asking for again? Changes nothing. */
 static inline int fpvos_lost_wants(const fpvos_lost *l, int known, uint8_t seq) {
     if (!known) return 1;
     if (l->whole[seq] && l->now + 1u - l->whole[seq] < FPVOS_LOST_RECENT) return 0;
-    for (uint32_t i = 0u; i < l->n; i++) if (l->seq[i] == seq) return fpvos_lost_waits(l->now + FPVOS_LOST_SOON, l->until[i]);
+    for (uint32_t i = 0u; i < l->n; i++) if (l->seq[i] == seq) return fpvos_lost_waits(l->now + FPVOS_LOST_SOON, fpvos_lost_longer(l->until[i], l->since[i], FPVOS_LOST_MOST, l->now + 1u));
     return 1;
 }
 
@@ -58,10 +70,15 @@ static inline int fpvos_lost_wants(const fpvos_lost *l, int known, uint8_t seq) 
 static inline uint32_t fpvos_lost_block(fpvos_lost *l, int known, uint8_t seq, int whole) {
     uint32_t r = 0u;
     l->now++;
+    if (!whole) {
+        for (uint32_t i = 0u; i < l->n; i++) l->until[i] = fpvos_lost_longer(l->until[i], l->since[i], FPVOS_LOST_MOST, l->now);
+        if (l->lost) l->lost_until = fpvos_lost_longer(l->lost_until, l->lost_at, FPVOS_LOST_MOST_LOST, l->now);
+    }
     if (!known) {
         if (!l->lost) l->holes = 0u;
         l->lost++;
         l->lost_until = l->now + FPVOS_LOST_WAIT;
+        l->lost_at = l->now;
         r |= FPVOS_LOST_AGAIN;
     } else if (fpvos_lost_recent(l, seq)) {
         if (!whole) l->spared++;    /* the host has it */
@@ -89,12 +106,14 @@ static inline uint32_t fpvos_lost_block(fpvos_lost *l, int known, uint8_t seq, i
                 l->n--;
                 l->seq[i] = l->seq[l->n];
                 l->until[i] = l->until[l->n];
+                l->since[i] = l->since[l->n];
             }
         } else if (i < l->n) {
             if (fpvos_lost_waits(l->now + FPVOS_LOST_SOON - 1u, l->until[i])) r |= FPVOS_LOST_AGAIN;
         } else {
             if (l->n < FPVOS_LOST_HELD) {
                 l->seq[l->n] = seq;
+                l->since[l->n] = l->now;
                 l->until[l->n++] = l->now + FPVOS_LOST_WAIT;
             }
             r |= FPVOS_LOST_AGAIN;
@@ -110,6 +129,7 @@ static inline uint32_t fpvos_lost_block(fpvos_lost *l, int known, uint8_t seq, i
         l->n--;
         l->seq[i] = l->seq[l->n];
         l->until[i] = l->until[l->n];
+        l->since[i] = l->since[l->n];
     }
     if (l->lost && !fpvos_lost_waits(l->now, l->lost_until)) {
         if (l->holes) { /* (the same number in the next burst: it was a copy already, nothing is missing) */

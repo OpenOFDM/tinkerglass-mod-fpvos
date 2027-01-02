@@ -16,6 +16,7 @@
 #include "open8030_mac.h"
 
 _Static_assert(FPVOS_LOST_WAIT == FPVOS_ORDER_WAIT, "the modem gives up when the host stops waiting");
+_Static_assert(FPVOS_LOST_MOST == FPVOS_ORDER_MOST && FPVOS_LOST_MOST_LOST == FPVOS_ORDER_MOST_LOST && FPVOS_ORDER_MOST < FPVOS_ORDER_HELD && FPVOS_ORDER_MOST <= FPVOS_LOST_HELD, "however long that is");
 _Static_assert(FPVOS_LOST_BACK == FPVOS_ORDER_BACK, "and both take the same for a new start");
 
 static fpvos_lost L;
@@ -51,9 +52,10 @@ static void test_blocks(void) {
     assert(L.mended == 1u && L.n == 0u);
     /* the copy is damaged too: again, while another one can still come in time */
     assert(hurt(46) == FPVOS_LOST_AGAIN && good(47) == 0u);
-    assert(hurt(46) == FPVOS_LOST_AGAIN && good(48) == 0u);                 /* 2 and 3 are left */
-    assert(hurt(46) == 0u);                                                 /* 1: too late */
-    assert(good(49) == FPVOS_LOST_GONE && L.gone == 1u && L.n == 0u);
+    for (int i = 2; i < 19; i++) assert(hurt(46) == FPVOS_LOST_AGAIN);      /* from each damaged one on for as long again, up to 20 blocks in all */
+    assert(hurt(46) == 0u);                                                 /* 1 is left: too late */
+    assert(good(48) == FPVOS_LOST_GONE && L.gone == 1u && L.n == 0u);
+    assert(good(49) == 0u);
     /* one that has come whole comes again, damaged: let it be */
     assert(hurt(48) == 0u && L.spared == 1u && good(50) == 0u && L.gone == 1u);
     /* the air unit leaves numbers out now and then: nothing is missing */
