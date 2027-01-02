@@ -766,7 +766,7 @@ static void *ui_thread(void *arg) {
                 }
                 const int k = ui_key(e.code, e.value);
                 if (k < 0) continue;
-                if (k == FPVOS_KEY_BACK && ui->menu.stage == FPVOS_UI_MENU_CLOSED && !w.armed) { /* BACK with no menu: end the session */
+                if (k == FPVOS_KEY_BACK && ui->menu.stage == FPVOS_UI_MENU_CLOSED && !w.armed && !w.bind_armed) { /* BACK with no menu: end the session; not while a link lost in flight may come back */
                     printf("join: ui: BACK: leaving\n");
                     ui_ask(ui, FPVOS_UI_DO_STOP);
                     continue;
