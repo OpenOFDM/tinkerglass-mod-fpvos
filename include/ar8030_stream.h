@@ -85,6 +85,10 @@ typedef struct {
     uint64_t frames_out;
     uint64_t keys_bad;     /* keyframes not used as a start because something was missing */
     uint64_t stale_pics;   /* pictures dropped whose capture stamp was not newer than the newest seen */
+    uint64_t ps_dropped;   /* corrupt VPS/SPS/PPS or invalid NAL headers dropped */
+
+    uint8_t  vps[256], sps[256], pps[256];
+    uint16_t vps_len, sps_len, pps_len;
 
     uint8_t *in_buf;
     size_t   in_len;

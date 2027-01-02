@@ -604,6 +604,43 @@ static void test_video_stream_limit(void) {
     ar8030_stream_free(&vs);
 }
 
+static void test_video_stream_nal_and_ps_guard(void) {
+    ar8030_video_stream vs;
+    stream_sink_ctx c = { 0 };
+    assert(ar8030_stream_init(&vs, on_au, on_damage, &c) == 0);
+
+    /* Reserved NAL type (45), illegal temporal_id_plus1=0, corrupt VPS (bad 0xffff), and corrupt PPS (pps_id > 63) are dropped. */
+    const uint8_t bad_type[] = { 0, 0, 0, 1, 45u << 1, 1, 0x80, 0x11 };
+    const uint8_t bad_tid[]  = { 0, 0, 0, 1, 1u << 1, 0, 0x80, 0x11 };
+    const uint8_t bad_vps[]  = { 0, 0, 0, 1, 32u << 1, 1, 0x0c, 0x01, 0x12, 0x34, 0x56 };
+    const uint8_t bad_pps[]  = { 0, 0, 0, 1, 34u << 1, 1, 0x01, 0x00, 0x80 }; /* ue(v) = 127 > 63 */
+    ar8030_stream_push(&vs, bad_type, sizeof bad_type);
+    ar8030_stream_push(&vs, bad_tid, sizeof bad_tid);
+    ar8030_stream_push(&vs, bad_vps, sizeof bad_vps);
+    ar8030_stream_push(&vs, bad_pps, sizeof bad_pps);
+
+    /* Valid VPS/SPS/PPS are cached; a subsequent IDR that arrives without VPS gets cached parameter sets prepended. */
+    const uint8_t good_vps[] = { 0, 0, 0, 1, 32u << 1, 1, 0x0c, 0x01, 0xff, 0xff, 0x01 };
+    const uint8_t good_sps[] = { 0, 0, 0, 1, 33u << 1, 1, 0x01, 0x01, 0x60, 0x00 };
+    const uint8_t good_pps[] = { 0, 0, 0, 1, 34u << 1, 1, 0xc0, 0xf2, 0x40 }; /* pps_id=0, sps_id=0 */
+    const uint8_t idr_only[] = { 0, 0, 0, 1, 19u << 1, 1, 0x80, 0xaa, 0xbb, 0xcc };
+    const uint8_t p_frame[]  = { 0, 0, 0, 1, 1u << 1, 1, 0x80, 0xdd, 0xee };
+    ar8030_stream_push(&vs, good_vps, sizeof good_vps);
+    assert(vs.ps_dropped == 4u && c.count == 0);
+    ar8030_stream_push(&vs, good_sps, sizeof good_sps);
+    ar8030_stream_push(&vs, good_pps, sizeof good_pps);
+    ar8030_stream_push(&vs, idr_only, sizeof idr_only);
+    ar8030_stream_push(&vs, p_frame, sizeof p_frame);
+    /* Second IDR arrives without VPS/SPS/PPS (lost over RF): its start code flushes P1, then next P flushes IDR2. */
+    ar8030_stream_push(&vs, idr_only, sizeof idr_only);
+    assert(c.count == 1 && c.keys == 1);
+    ar8030_stream_push(&vs, p_frame, sizeof p_frame);
+    ar8030_stream_push(&vs, p_frame, sizeof p_frame);
+    assert(c.count == 3 && c.keys == 2);
+    assert(c.last_len >= (sizeof good_vps - 4u) + (sizeof good_sps - 4u) + (sizeof good_pps - 4u) + sizeof idr_only);
+    ar8030_stream_free(&vs);
+}
+
 int main(void) {
     test_scrambling();
     test_interleaver();
@@ -613,6 +650,7 @@ int main(void) {
     test_video_stream_records_and_framing();
     test_video_stream_strips();
     test_video_stream_limit();
+    test_video_stream_nal_and_ps_guard();
     test_osd_and_air_commands();
     printf("ar8030_codecs_test: all tests passed\n");
     return 0;

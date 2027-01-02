@@ -118,17 +118,113 @@ static void flush_au(ar8030_video_stream *s) {
     s->slices_n = 0u;
 }
 
+static int hevc_nal_type_ok(int type) {
+    return (type >= 0 && type <= 9) || (type >= 16 && type <= 21) ||
+           (type >= 32 && type <= 35) || type == 39 || type == 40;
+}
+
+/* Minimal RBSP Exp-Golomb ue(v) reader for validating H.265 PPS/SPS IDs. */
+static int rbsp_ue(const uint8_t *p, size_t len, size_t *bit_pos, uint32_t *out) {
+    uint8_t rbsp[16];
+    size_t rn = 0u;
+    for (size_t i = 0u; i < len && rn < sizeof rbsp; i++) {
+        if (i >= 2u && p[i] == 3u && p[i - 1u] == 0u && p[i - 2u] == 0u) continue;
+        rbsp[rn++] = p[i];
+    }
+    size_t bp = *bit_pos, total = rn * 8u, zeros = 0u;
+    while (bp < total && ((rbsp[bp >> 3] >> (7u - (bp & 7u))) & 1u) == 0u) {
+        zeros++;
+        bp++;
+        if (zeros > 16u) return -1;
+    }
+    if (bp >= total) return -1;
+    bp++; /* leading 1 */
+    uint32_t val = 1u;
+    for (size_t i = 0u; i < zeros; i++) {
+        if (bp >= total) return -1;
+        val = (val << 1) | ((rbsp[bp >> 3] >> (7u - (bp & 7u))) & 1u);
+        bp++;
+    }
+    *bit_pos = bp;
+    *out = val - 1u;
+    return 0;
+}
+
+static int hevc_ps_ok(int type, const uint8_t *u, size_t len) {
+    if (len < 3u) return 0;
+    if (type == 32) { /* VPS */
+        if (len >= 4u && (((u[3] >> 1) & 7u) > 6u)) return 0; /* vps_max_sub_layers_minus1 */
+        if (len >= 6u && (u[4] != 0xffu || u[5] != 0xffu)) {
+            /* Check vps_reserved_0xffff_16bits after removing any 0x03 emulation bytes. */
+            uint8_t b[8];
+            size_t n = 0u;
+            for (size_t i = 2u; i < len && n < 6u; i++) {
+                if (i >= 4u && u[i] == 3u && u[i - 1u] == 0u && u[i - 2u] == 0u) continue;
+                b[n++] = u[i];
+            }
+            if (n >= 4u && (b[2] != 0xffu || b[3] != 0xffu)) return 0;
+        }
+        return 1;
+    }
+    if (type == 33) { /* SPS */
+        if (((u[2] >> 1) & 7u) > 6u) return 0; /* sps_max_sub_layers_minus1 */
+        return 1;
+    }
+    if (type == 34) { /* PPS */
+        if (len >= 4u) {
+            size_t bp = 0u;
+            uint32_t pps_id = 0u, sps_id = 0u;
+            if (rbsp_ue(u + 2u, len - 2u, &bp, &pps_id) != 0 ||
+                rbsp_ue(u + 2u, len - 2u, &bp, &sps_id) != 0 ||
+                pps_id > 63u || sps_id > 15u)
+                return 0;
+        }
+        return 1;
+    }
+    return 1;
+}
+
 static void handle_unit(ar8030_video_stream *s, const uint8_t *u, size_t len) {
     while (len > 0u && u[len - 1u] == 0u) len--;
-    if (len < 3u || (u[0] & 0x80u)) return;
+    if (len < 3u || (u[0] & 0x80u) || (u[1] & 7u) == 0u) {
+        if (len >= 2u) s->ps_dropped++;
+        return;
+    }
 
     int type = (u[0] >> 1) & 0x3f;
+    if (!hevc_nal_type_ok(type)) {
+        s->ps_dropped++;
+        return;
+    }
+    if (type >= 32 && type <= 34) {
+        if (!hevc_ps_ok(type, u, len)) {
+            s->ps_dropped++;
+            return;
+        }
+        if (len <= sizeof s->vps) {
+            if (type == 32) { memcpy(s->vps, u, len); s->vps_len = (uint16_t)len; }
+            else if (type == 33) { memcpy(s->sps, u, len); s->sps_len = (uint16_t)len; }
+            else if (type == 34) { memcpy(s->pps, u, len); s->pps_len = (uint16_t)len; }
+        }
+    }
+
     int is_slice = type < 32;
     int is_first = is_slice && ((u[2] & 0x80u) != 0u);
     if (is_first || (type >= 32 && type <= 35) || type == 39) flush_au(s);
 
     static const uint8_t k_start[4] = { 0u, 0u, 0u, 1u };
     if (s->too_big) return;
+    /* If an IDR arrives without its own VPS/SPS/PPS (lost over RF), prepend cached parameter sets. */
+    if (is_first && type >= 16 && type <= 21 && !s->has_vps && s->vps_len) {
+        const uint8_t *ps[3] = { s->vps, s->sps, s->pps };
+        const uint16_t pl[3] = { s->vps_len, s->sps_len, s->pps_len };
+        for (int i = 0; i < 3; i++) {
+            if (!pl[i] || s->au_len + sizeof k_start + pl[i] > AR8030_STREAM_MAX_AU) continue;
+            (void)buf_append(&s->au_buf, &s->au_len, &s->au_cap, k_start, sizeof k_start);
+            (void)buf_append(&s->au_buf, &s->au_len, &s->au_cap, ps[i], pl[i]);
+        }
+        s->has_vps = 1u;
+    }
     if (s->au_len + sizeof k_start + len > AR8030_STREAM_MAX_AU) { /* damage has hidden its end: no picture is that large */
         s->au_len = 0u;
         s->has_slice = s->is_key = s->has_vps = 0u;
