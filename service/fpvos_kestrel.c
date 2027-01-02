@@ -118,8 +118,8 @@ struct fpvos_ui {
     uint64_t pairing_since, bound_at, bind_failed_at, armed_at, flying_since, heard_us[5];
     uint64_t rec_us;     /* since when something records, 0: nothing */
     uint64_t bar_until;  /* the buttons are DJI's until then: its quick bar was asked for */
-    uint64_t back_down_us; /* since when Back is held down, 0: not held */
-    int bar_busy, dji;
+    uint64_t back_down_us, back_buzz_us; /* since when Back is held down, 0: not held; last continuous exit buzz */
+    int bar_busy, dji, back_exit_ready;
     int picture_pct, picture_want, fcc; /* as the video and the radio were started with; as chosen */
     int audio_rec, luma_on, ar_demo, demo_armed;
     uint64_t demo_t0_us, demo_last_us, demo_hold_until;
@@ -889,8 +889,15 @@ static void ui_read_keys(fpvos_ui *ui, struct pollfd fd[2]) {
         while (fd[i].fd >= 0 && read(fd[i].fd, &e, sizeof e) == (ssize_t)sizeof e) {
             if (e.type != EV_KEY) continue;
             if (e.code == TG_KEY_BACK_CODE) {
-                if (e.value == 1) ui->back_down_us = ui_now_us();
-                else if (e.value == 0) ui->back_down_us = 0u;
+                if (e.value == 1) ui->back_down_us = ui_now_us(), ui->back_exit_ready = 0, ui->back_buzz_us = 0u;
+                else if (e.value == 0) {
+                    ui->back_down_us = 0u;
+                    if (ui->back_exit_ready) {
+                        ui->back_exit_ready = 0;
+                        printf("join: ui: Back held 4 s and released: Exit to DJI\n");
+                        on_ask(ui, KG_ASK_EXIT, 0);
+                    }
+                }
             }
             if (e.value != 1 && e.value != 2) continue;
             const char *did = ui_press(ui, &e, ui_now_us()), *name = ui_key_name(e.code);
@@ -1114,13 +1121,16 @@ static void *ui_thread(void *arg) {
         if (!busy && (ui->bar_busy || now >= ui->bar_until)) ui->bar_until = 0u, ui->bar_busy = 0; /* closed, or never opened */
         ui->dji = busy || ui->bar_until;
         if (ui->dji != dji_was) kg_goggles_share(kg, dji_was = ui->dji);
-        if (__atomic_load_n(&ui->fc_armed, __ATOMIC_RELAXED) == 1) ui->back_down_us = 0u; /* never exit mid-flight */
-        if (ui->back_down_us && !ui->stop_asked && ui_now_us() - ui->back_down_us >= BACK_EXIT_US) {
-            ui->back_down_us = 0u;
-            (void)fpvos_osd_link_tone(ui->cfg.osd, FPVOS_TONE_REC_START); /* clear 150 ms confirmation beep */
-            printf("join: ui: Back held 4 s: Exit to DJI\n");
-            usleep(160000);
-            on_ask(ui, KG_ASK_EXIT, 0);
+        if (__atomic_load_n(&ui->fc_armed, __ATOMIC_RELAXED) == 1) ui->back_down_us = 0u, ui->back_exit_ready = 0; /* never exit mid-flight */
+        if (ui->back_down_us && !ui->stop_asked) {
+            const uint64_t t_now = ui_now_us();
+            if (t_now - ui->back_down_us >= BACK_EXIT_US) {
+                ui->back_exit_ready = 1;
+                if (!ui->back_buzz_us || t_now - ui->back_buzz_us >= 180000u) {
+                    ui->back_buzz_us = t_now;
+                    (void)fpvos_osd_link_tone(ui->cfg.osd, FPVOS_TONE_LOW_BATT); /* continuous 200 ms buzz until released */
+                }
+            }
         }
 
         ui_write_page(ui);
