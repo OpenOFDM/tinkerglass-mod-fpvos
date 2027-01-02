@@ -2525,8 +2525,8 @@ static void *join_ctl_worker(void *arg) {
         }
         c->keys_was = keys;
         if (c->mode.width && !login) join_mode(c, k, now);
-        if (c->session && c->vout) join_lead(c, !login && !unpaired);
-        if (c->session && c->ui) join_audio(c, !login && !unpaired);
+        if (c->session && c->vout) join_lead(c, linked);
+        if (c->session && c->ui) join_audio(c, linked);
         if (login) k->video_t0 = now;
         if (!login && now - k->last_key >= JOIN_KEY_EVERY_US) {
             fpvos_rx_stats ks;
@@ -3047,6 +3047,8 @@ static void join_link_new(join_ctx *c, const join_ctx *fresh, const uint8_t grou
     AS_NEW(air); AS_NEW(armed); AS_NEW(turn); AS_NEW(mode_step); AS_NEW(mode_anew); AS_NEW(level); AS_NEW(level_us);
     c->air.models = air_models;
     AS_NEW(strips_most); AS_NEW(strips_seen); AS_NEW(strips_asked_us); AS_NEW(strips_step); AS_NEW(gate_anew); AS_NEW(lead_sent); AS_NEW(lead_holds); AS_NEW(ar_sent);
+    c->audio_sent = -1;
+    c->audio_run = 0;
     c->set.known = 0; /* what it was told stays, as over a new start (join_told()) */
     c->set.infos = 0u;
     c->gate.since_us = 0u; /* the decoders that are open stay */

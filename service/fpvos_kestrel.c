@@ -582,7 +582,7 @@ static void tell_air(fpvos_ui *ui) {
         .features = a->features, .camera = a->camera, .camera_listed = a->have_info, .info = info, .modes = a->modes, .fov = a->fov,
         .settings = a->have_settings, .width = a->width, .height = a->height, .fps = a->fps, .ev_x10 = a->ev_x10, .scene = a->scene,
         .saturation = a->saturation, .sharpness = a->sharpness, .contrast = a->contrast, .white_balance = a->awb, .rotated = a->angle != 0,
-        .focus = a->focus, .dnr = a->dnr, .power_mw = a->power, .power_dbm = a->dbm, .low_power = a->low_power == 1,
+        .focus = a->focus, .dnr = a->dnr, .power_mw = a->power, .power_dbm = fpvos_ui_air_rough(a) ? fpvos_ui_air_dbm(a) : a->dbm, .low_power = a->low_power == 1,
         .camera_hot = a->camera_off == 1, .temperature_c = a->temp_c == AR8030_NO_TEMP ? -100 : a->temp_c,
         .standby_known = a->low_setting >= 0, .standby = a->low_setting == 1, .camera_lead = atof(a->camlock) > 0.0,
         .takes_ar = (a->flags & FPVOS_UI_AIR_AR) != 0,
@@ -630,7 +630,7 @@ static void ui_readings(fpvos_ui *ui, const ar8030_osd_screen *screen, unsigned 
         if (d.pic_h == 1044 || d.pic_h == 1088) d.pic_h = 1080;
         d.air_temp_c = a->temp_c;
         d.low_power = a->low_power == 1;
-        d.air_auto = a->power > 1 && a->power % 5 == 1; /* AUTO is the level plus one: 26, 101 ... 4001 */
+        d.air_auto = a->power == 26 || (a->power > 26 && (a->power & 1)); /* AUTO is the level plus one: 26, 101 ... 317 ... 4001 */
         const int level = a->power ? a->power - d.air_auto : 0;
         d.air_mw = fpvos_ui_hud_air_mw(level, fpvos_ui_hud_live_dbm(level, fpvos_ui_air_dbm(a)), d.low_power);
     }
@@ -839,7 +839,7 @@ static kg_goggles *ui_open(fpvos_ui *ui) {
     ui->left = (FPVOS_INK_W - w) / 2 & ~1, ui->top = (FPVOS_INK_H - h) / 2 & ~1;
     const kg_goggles_config c = {
         .assets = ui->assets, .settings = settings, .width = w, .height = h, .picture_size = ui->picture_pct, .recordings = TG_FPVOS_CARD_MEDIA_DIR,
-        .channels = mhz, .channel_count = FPVOS_NCH, .mcs = mcs, .mcs_count = (int)(sizeof mcs / sizeof mcs[0]), .screen_hz = 100,
+        .channels = mhz, .channel_count = FPVOS_NCH, .mcs = mcs, .mcs_count = (int)(sizeof mcs / sizeof mcs[0]), .screen_hz = TG_S2DSP_BOARD_N3 ? 60 : 100,
         .restarted = getenv("FPVOS_RESTARTED") != NULL, .ctx = ui,
         .configurator = meets ? companion : NULL,
         .present = on_present, .air = on_air, .video_mode = on_video_mode, .ask = on_ask, .tone = on_tone,
@@ -944,6 +944,7 @@ fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) {
     char request[320];
     snprintf(request, sizeof request, "%s/fpvos/" TG_FPVOS_STREAM_REC_FILE, cfg->run_root);
     ui->srec = fpvos_srec_new(request, TG_FPVOS_CARD_MEDIA_DIR, TG_FPVOS_CARD_MOUNT, TG_FPVOS_RECORD_MAX_BYTES);
+    fpvos_srec_set_audio(ui->srec, 1); /* DVR audio on by default, matching fpvos_ui_menu.c */
     ui->picture_pct = ui->picture_want = fpvos_ui_picture_size(cfg->data_dir);
     ui_read_page(ui);
     ui->fcc = ui->page.fcc;
