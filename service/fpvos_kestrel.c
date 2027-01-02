@@ -584,10 +584,21 @@ static int on_layer(void *ctx, uint32_t **argb) {
     return buf;
 }
 
+static int g_ar_dirty_y0, g_ar_dirty_y1 = FPVOS_INK_H;
+
+void fpvos_ar_dirty_rows(int y0, int y1);
+void fpvos_ar_dirty_rows(int y0, int y1) {
+    __atomic_store_n(&g_ar_dirty_y0, y0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_ar_dirty_y1, y1, __ATOMIC_RELEASE);
+}
+
 static void on_layer_show(void *ctx, int buffer) {
     fpvos_ui *ui = ctx;
     if (ui->picture_pct == 100) {
-        (void)fpvos_video_overlay_flip(ui->cfg.video, buffer);
+        const int y1 = __atomic_load_n(&g_ar_dirty_y1, __ATOMIC_ACQUIRE);
+        const int y0 = __atomic_load_n(&g_ar_dirty_y0, __ATOMIC_RELAXED);
+        if (y0 < y1 && y0 >= 0 && y1 <= FPVOS_INK_H) (void)fpvos_video_overlay_flip_rows(ui->cfg.video, buffer, y0, y1);
+        else (void)fpvos_video_overlay_flip_rows(ui->cfg.video, buffer, 0, 0); /* 0 dirty rows: skip full 8.3 MB dc cvac */
         return;
     }
     if (buffer < 0 || buffer >= 3 || !ui->ar_px[buffer]) return;
