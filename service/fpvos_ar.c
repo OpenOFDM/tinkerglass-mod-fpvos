@@ -127,7 +127,7 @@ static void ar_load_state_locked(fpvos_ar *ar, char *last_course, size_t cap) {
                 ar->fc_sd_deg = sd;
             }
         } else if (strncmp(line, "course_id=", 10) == 0) {
-            snprintf(last_course, cap, "%s", line + 10);
+            snprintf(last_course, cap, "%.47s", line + 10);
         }
     }
     fclose(f);
