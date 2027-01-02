@@ -22,6 +22,13 @@ if [ ! -d "$KESTREL_SRC/.git" ]; then
   echo "Cloning gehee/kestrel-gnd ($KESTREL_BRANCH) into $KESTREL_SRC ..."
   git clone --depth=1 --branch "$KESTREL_BRANCH" https://github.com/gehee/kestrel-gnd.git "$KESTREL_SRC"
 fi
+for p in "$ROOT"/tools/patches/kestrel-*.patch; do
+  [ -f "$p" ] || continue
+  if git -C "$KESTREL_SRC" apply --check "$p" 2>/dev/null; then
+    echo "Applying $(basename "$p") to $KESTREL_SRC ..."
+    git -C "$KESTREL_SRC" apply "$p"
+  fi
+done
 KG_REV="$(git -C "$KESTREL_SRC" rev-parse --short=8 HEAD)"
 
 if [ -z "${NDK:-}" ]; then

@@ -1,0 +1,183 @@
+diff --git a/ui_lvgl/arena_panel.hpp b/ui_lvgl/arena_panel.hpp
+index c162ed2..577a422 100644
+--- a/ui_lvgl/arena_panel.hpp
++++ b/ui_lvgl/arena_panel.hpp
+@@ -58,7 +58,7 @@ struct ArenaGeometry {
+         const int edge_l = int(std::floor(width * edges.left)), edge_r = width - int(std::floor(width * edges.right));
+         if (left) { l = edge_l; r = std::clamp(int(std::ceil(b)) + margin, l + 1, width / 2); }
+         else { l = std::clamp(int(std::floor(a)) - margin, width / 2, edge_r - 1); r = edge_r; }
+-        return {uint32_t(l), uint32_t(t), uint32_t(r - l), uint32_t(height - t),
++        return {int32_t(l), int32_t(t), uint32_t(r - l), uint32_t(height - t),
+                 left ? hud_ipc::Role::LeftWing : hud_ipc::Role::RightWing};
+     }
+ };
+diff --git a/ui_lvgl/canopy_wedge.hpp b/ui_lvgl/canopy_wedge.hpp
+index 1482998..b6d1261 100644
+--- a/ui_lvgl/canopy_wedge.hpp
++++ b/ui_lvgl/canopy_wedge.hpp
+@@ -12,6 +12,9 @@ namespace kestrel_ui {
+ // where it lands on a width x height screen at UI scale s. The build bakes the
+ // 1.0x mask into canopy-left/right.kui; the HUD renderer bakes the others once,
+ // when it starts at another scale, never per frame.
++inline int canopy_bleed_x(int w) { return std::max(0, w * 200 / 1920); }
++inline int canopy_bleed_y(int h) { return std::max(0, h * 96 / 1080); }
++
+ struct WedgeMask {
+     int x = 0, y = 0, width = 0, height = 0;
+     std::vector<uint8_t> alpha;
+@@ -37,10 +40,13 @@ inline WedgeMask bake_wedge(int width, int height, bool left, float s = 1, const
+             min_y = std::min(min_y, v.p.y); max_y = std::max(max_y, v.p.y);
+         }
+     }
++    const int pad_l = (left && place.left == 0.0f) ? canopy_bleed_x(width) : 0;
++    const int pad_r = (!left && place.right == 0.0f) ? canopy_bleed_x(width) : 0;
++    const int pad_b = canopy_bleed_y(height);
+     WedgeMask m;
+-    m.x = std::max(0, int(std::floor(min_x)) - 1); m.y = std::max(0, int(std::floor(min_y)) - 1);
+-    m.width = std::min(width, int(std::ceil(max_x)) + 1) - m.x;
+-    m.height = std::min(height, int(std::ceil(max_y)) + 1) - m.y;
++    m.x = std::max(-pad_l, int(std::floor(min_x)) - 1); m.y = std::max(0, int(std::floor(min_y)) - 1);
++    m.width = std::min(width + pad_r, int(std::ceil(max_x)) + 1) - m.x;
++    m.height = std::min(height + pad_b, int(std::ceil(max_y)) + 1) - m.y;
+     if (m.width <= 0 || m.height <= 0) return {};
+     m.alpha.resize(size_t(m.width) * m.height);
+     for (int y = 0; y < m.height; ++y) for (int x = 0; x < m.width; ++x) {
+@@ -78,15 +84,18 @@ inline std::vector<RuleTile> bake_rule(int width, int height, bool left, float y
+     // X(d) = X0 + k u / (1 + c u), u = d - d0; k and c from two more points.
+     const float X0 = at(d0, y).x, X1 = at(d1, y).x - X0, X2 = at(d2, y).x - X0, u1 = d1 - d0, u2 = d2 - d0;
+     const float c = (X1 * u2 - X2 * u1) / (u1 * u2 * (X2 - X1)), k = X1 * (1 + c * u1) / u1;
++    const int pad_l = (left && place.left == 0.0f) ? canopy_bleed_x(width) : 0;
++    const int pad_r = (!left && place.right == 0.0f) ? canopy_bleed_x(width) : 0;
++    const int pad_b = canopy_bleed_y(height);
+     std::vector<RuleTile> tiles;
+-    const int first = std::max(0, int(std::lround(std::min(X0, X0 + X2))));
+-    const int last = std::min(width, int(std::lround(std::max(X0, X0 + X2))));
++    const int first = std::max(-pad_l, int(std::lround(std::min(X0, X0 + X2))));
++    const int last = std::min(width + pad_r, int(std::lround(std::max(X0, X0 + X2))));
+     for (int x = first; x < last; x += kTile) {
+         RuleTile t;
+         t.x = x; t.width = std::min(kTile, last - x);
+         const float reach = 2 + height / 1080.0f * 2.4f;   // the feather, magnified, and a row's rounding
+         t.y = std::max(0, int(std::floor(std::min(top.row(float(x)), top.row(float(x + t.width))) - reach)));
+-        t.height = std::min(height, int(std::ceil(std::max(bottom.row(float(x)), bottom.row(float(x + t.width))) + reach))) - t.y;
++        t.height = std::min(height + pad_b, int(std::ceil(std::max(bottom.row(float(x)), bottom.row(float(x + t.width))) + reach))) - t.y;
+         if (t.height <= 0) continue;   // off the screen's bottom
+         t.alpha.assign(size_t(t.width) * t.height, 0);
+         for (int i = 0; i < t.width; ++i) {
+@@ -129,9 +138,12 @@ inline hud_ipc::Region canopy_wing_region(int w, int h, bool left, float s, floa
+     const int top = std::clamp(int(std::floor(y1)) - margin, 0, h - 1);
+     int a, b;
+     const int edge_l = int(std::floor(w * place.left)), edge_r = w - int(std::floor(w * place.right));
+-    if (left) { a = edge_l; b = std::clamp(int(std::ceil(x2)) + margin, a + 1, w / 2); }
+-    else { a = std::clamp(int(std::floor(x1)) - margin, w / 2, edge_r - 1); b = edge_r; }
+-    return {uint32_t(a), uint32_t(top), uint32_t(b - a), uint32_t(h - top),
++    const int pad_l = (left && place.left == 0.0f) ? canopy_bleed_x(w) : 0;
++    const int pad_r = (!left && place.right == 0.0f) ? canopy_bleed_x(w) : 0;
++    const int pad_b = canopy_bleed_y(h);
++    if (left) { a = edge_l - pad_l; b = std::clamp(int(std::ceil(x2)) + margin, a + 1, w / 2); }
++    else { a = std::clamp(int(std::floor(x1)) - margin, w / 2, edge_r - 1); b = edge_r + pad_r; }
++    return {int32_t(a), int32_t(top), uint32_t(b - a), uint32_t(h + pad_b - top),
+             left ? hud_ipc::Role::LeftWing : hud_ipc::Role::RightWing};
+ }
+ } // namespace kestrel_ui
+diff --git a/ui_lvgl/hud_analog.cpp b/ui_lvgl/hud_analog.cpp
+index a2f8e78..1ca2d2a 100644
+--- a/ui_lvgl/hud_analog.cpp
++++ b/ui_lvgl/hud_analog.cpp
+@@ -133,7 +133,7 @@ hud_ipc::Region WingsGeometry::region(bool left, float text_width) const {
+     const int x0 = left ? int(std::floor(edge(true))) : std::max(width / 2, int(std::ceil(edge(false))) - reach);
+     const int x1 = left ? std::min(width / 2, x0 + reach) : int(std::ceil(edge(false)));
+     const int y0 = std::clamp(int(std::floor(y(top))) - 2, 0, height - 8), y1 = std::clamp(int(std::ceil(y(0))) + 2, y0 + 8, height);
+-    return {uint32_t(x0), uint32_t(y0), uint32_t(x1 - x0), uint32_t(y1 - y0),
++    return {int32_t(x0), int32_t(y0), uint32_t(x1 - x0), uint32_t(y1 - y0),
+             left ? hud_ipc::Role::LeftWing : hud_ipc::Role::RightWing};
+ }
+ 
+diff --git a/ui_lvgl/hud_protocol.cpp b/ui_lvgl/hud_protocol.cpp
+index ccb591e..9b29a84 100644
+--- a/ui_lvgl/hud_protocol.cpp
++++ b/ui_lvgl/hud_protocol.cpp
+@@ -162,9 +162,11 @@ size_t Layout::offset(size_t region) const { size_t n = 0; for (size_t i = 0; i
+ void Layout::validate() const {
+     if (width < 640 || width > 4096 || height < 360 || height > 2160 || regions.empty() || regions.size() > max_regions)
+         throw std::runtime_error("Invalid HUD viewport/layout");
++    const int64_t pad_x = int64_t(width) / 2, pad_y = int64_t(height) / 2;
+     for (const auto& r : regions) {
+-        if (!r.width || !r.height || r.x >= width || r.y >= height || uint64_t(r.x) + r.width > width ||
+-            uint64_t(r.y) + r.height > height || uint32_t(r.role) > uint32_t(Role::Status))
++        if (!r.width || !r.height || int64_t(r.x) < -pad_x || int64_t(r.y) < -pad_y ||
++            int64_t(r.x) + int64_t(r.width) > int64_t(width) + pad_x ||
++            int64_t(r.y) + int64_t(r.height) > int64_t(height) + pad_y || uint32_t(r.role) > uint32_t(Role::Status))
+             throw std::runtime_error("Invalid HUD region");
+     }
+     if (bytes() > size_t(width) * height * 4) throw std::runtime_error("HUD surfaces exceed pixel budget");
+@@ -174,7 +176,7 @@ std::vector<uint8_t> encode(const Layout& layout) {
+     w.u(1, 4); // ARGB8888, straight alpha, tightly packed width*4-byte stride.
+     w.u(2, 4); // Two explicitly leased slots.
+     w.u(layout.regions.size(), 4);
+-    for (const auto& r : layout.regions) { w.u(r.x, 4); w.u(r.y, 4); w.u(r.width, 4); w.u(r.height, 4); w.u(uint32_t(r.role), 4); }
++    for (const auto& r : layout.regions) { w.u(uint32_t(r.x), 4); w.u(uint32_t(r.y), 4); w.u(r.width, 4); w.u(r.height, 4); w.u(uint32_t(r.role), 4); }
+     return w.out;
+ }
+ Layout decode_layout(const std::vector<uint8_t>& bytes) {
+@@ -182,7 +184,7 @@ Layout decode_layout(const std::vector<uint8_t>& bytes) {
+     if (r.u(4) != 1 || r.u(4) != 2) throw std::runtime_error("Unsupported HUD pixel format/slots");
+     const auto count = r.u(4); if (!count || count > max_regions) throw std::runtime_error("Invalid HUD region count");
+     for (size_t i = 0; i < count; ++i) {
+-        Region region; region.x = uint32_t(r.u(4)); region.y = uint32_t(r.u(4));
++        Region region; region.x = int32_t(uint32_t(r.u(4))); region.y = int32_t(uint32_t(r.u(4)));
+         region.width = uint32_t(r.u(4)); region.height = uint32_t(r.u(4)); region.role = Role(r.u(4)); layout.regions.push_back(region);
+     }
+     r.end(); layout.validate(); return layout;
+diff --git a/ui_lvgl/hud_protocol.hpp b/ui_lvgl/hud_protocol.hpp
+index 10f56d8..9614b60 100644
+--- a/ui_lvgl/hud_protocol.hpp
++++ b/ui_lvgl/hud_protocol.hpp
+@@ -9,7 +9,8 @@ constexpr size_t max_packet = 8192, max_regions = 8;
+ enum class Type : uint16_t { Hello = 1, Setup = 2, Data = 3, Frame = 4, Release = 5 };
+ enum class Role : uint32_t { Hud = 0, LeftWing = 1, RightWing = 2, Status = 3 };
+ struct Region {
+-    uint32_t x = 0, y = 0, width = 0, height = 0;
++    int32_t x = 0, y = 0;
++    uint32_t width = 0, height = 0;
+     Role role = Role::Hud;
+     size_t bytes() const { return size_t(width) * height * 4; }
+     bool operator==(const Region& b) const { return x == b.x && y == b.y && width == b.width && height == b.height && role == b.role; }
+diff --git a/ui_lvgl/hud_view.cpp b/ui_lvgl/hud_view.cpp
+index f5c17ae..7d4f225 100644
+--- a/ui_lvgl/hud_view.cpp
++++ b/ui_lvgl/hud_view.cpp
+@@ -77,7 +77,7 @@ HudView::HudView(int w, int h, const std::string& assets, int scale, HudPanels p
+       text_(assets + "/canopy-font.kuf", w, h, 512 * 1024) {
+     text_.set_place(place_);
+     text_.set_scale(scale_);
+-    const hud_ipc::Region status{uint32_t(w / 4), uint32_t(h / 3), uint32_t(w / 2), uint32_t(h / 5), hud_ipc::Role::Status};
++    const hud_ipc::Region status{int32_t(w / 4), int32_t(h / 3), uint32_t(w / 2), uint32_t(h / 5), hud_ipc::Role::Status};
+     if (panels_ == HudPanels::Arena) {
+         // ARENA: its panels baked once, as the canopy's ground is.
+         const ArenaGeometry g(w, h, scale_, place);
+@@ -94,9 +94,8 @@ HudView::HudView(int w, int h, const std::string& assets, int scale, HudPanels p
+         // The build bakes the 1.0x ground; any other scale bakes its own, once.
+         // So does a view smaller than the screen the build baked for (Picture
+         // Size), and a HUD moved (HUD Height, HUD Inset).
+-        if (scale_ == 1 && place.none() && Asset::fits(assets + "/canopy-left.kui", w, h)) {
+-            assets_[0].load(assets + "/canopy-left.kui", w, h); assets_[1].load(assets + "/canopy-right.kui", w, h);
+-        } else { assets_[0].bake(w, h, true, scale_, place_); assets_[1].bake(w, h, false, scale_, place_); }
++        // Bake with Dynamic HUD edge bleed (canopy_bleed_x/y) so shifting wings inward/upward never crops a gap.
++        assets_[0].bake(w, h, true, scale_, place_); assets_[1].bake(w, h, false, scale_, place_);
+         for (int side = 0; side < 2; ++side) for (int row = 0; row < 2; ++row) {
+             Rule& rule = rules_[side][row];
+             rule.tiles = bake_rule(w, h, side == 0, row == 0 ? 456.0f : 596.0f, scale_, place_);
+diff --git a/ui_lvgl/vector_hud.cpp b/ui_lvgl/vector_hud.cpp
+index db2b4f6..d6733a9 100644
+--- a/ui_lvgl/vector_hud.cpp
++++ b/ui_lvgl/vector_hud.cpp
+@@ -20,7 +20,7 @@ lv_color_t tint(const HudData& data, bool accent = false) {
+ VectorHud::VectorHud(int w, int h, const std::string& assets, int)
+     : width_(w), height_(h), u_(std::min(w / 1536.0f, h / 1024.0f)), text_(assets + "/canopy-font.kuf", w, h, 512 * 1024) {
+     auto region = [&](float x, float y, float rw, float rh, hud_ipc::Role role = hud_ipc::Role::Hud) {
+-        return hud_ipc::Region{uint32_t(std::lround(x * w)), uint32_t(std::lround(y * h)),
++        return hud_ipc::Region{int32_t(std::lround(x * w)), int32_t(std::lround(y * h)),
+             uint32_t(std::lround(rw * w)), uint32_t(std::lround(rh * h)), role};
+     };
+     layout_ = {uint32_t(w), uint32_t(h), {
