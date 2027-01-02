@@ -38,6 +38,7 @@
 #define FPVOS_RXGAIN_NO_BEND       0x00800000u /* the samples as they are (fpvos_bend.h) */
 #define FPVOS_RXGAIN_NO_CP_MRC     0x00400000u /* bench: force wideband combining even when CP MRC/IRC is alive */
 #define FPVOS_RXGAIN_NO_IRC        0x00200000u /* bench: disable 4x4 off-diag MMSE-IRC (diagonal inverse-noise MRC only) */
+#define FPVOS_RXGAIN_CP_MRC_40M    0x00100000u /* bench: enable CP MRC/IRC at 40 MHz (default off at 40 MHz) */
 #define FPVOS_RXGAIN_HURT0         0x20000000u /* every FPVOS_RXGAIN_HURT_EVERY bursts the first half counts as unreadable, though it was read: */
 #define FPVOS_RXGAIN_HURT1         0x40000000u /* the second; both. The bridge then counts whether its packet comes again (S2_FIQ_HURT_OFF).
                                                 * At 40 MHz with four antennas a first half is made unreadable for real, before anything looks at it: the symbols

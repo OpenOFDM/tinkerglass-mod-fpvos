@@ -75,6 +75,7 @@ static void twin_begin(void) {
     g_ul_after = ((int32_t)(3245 * 122.88) - 351) * 256; /* fpvos_again.h: the reply is on the air 3,285 us after a burst of 20 MHz */
     g_rxg_fix = RXGAIN_AUTO;
     g_rxg_due = 1u;
+    g_bench = FPVOS_RXGAIN_CP_MRC_40M; /* fpvos_twin.c models the CP-MRC path only */
 
     struct fpvos_sched *sc = SCHED;
     sc->flags = FPVOS_SCHED_F_LIVE;

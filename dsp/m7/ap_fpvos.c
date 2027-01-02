@@ -2915,7 +2915,8 @@ static void burst_link(uint32_t mhz) {
  * At 40 MHz with the short ring (1.0 ms, burst_keeps()) all 24 data symbols Z[3..26] are combined and
  * stashed to cp_mrc_stash_base (0x731C0000) before Half 0 / Half 1 data_eq + LDPC. */
 static AP_COLD void burst_cp_mrc_begin(uint32_t mhz) { /* (170 us, in which the caller has other things to do: at a step down the first burst is only some 90 us off when all is done) */
-    g_b.cp_mrc = (g_b.ants == 4u && (mhz == 10u || mhz == 20u || mhz == 40u) &&
+    const uint32_t mhz_ok = (mhz == 10u || mhz == 20u || (mhz == 40u && (g_bench & FPVOS_RXGAIN_CP_MRC_40M)));
+    g_b.cp_mrc = (g_b.ants == 4u && mhz_ok &&
                   (g_b.t.s.m == 2u || g_b.t.s.m == 4u) &&
                   cp_mrc_alive() && !(g_bench & FPVOS_RXGAIN_NO_CP_MRC)) ? 1u : 0u;
     if (g_b.cp_mrc) {
