@@ -446,6 +446,57 @@ int main(void) {
         }
         assert(moved && w.step == 2 && w.at[w.step] == 40);
     }
+    /* High-SNR 40 MHz PA-EVM hold: at SNR >= 30 dB with zero errors, 28 passes/half-burst stays locked on 40 MHz,
+     * a brief 250 ms spike to 40 passes/half-burst does not drop 40 MHz, sustained 500 ms at 40 passes/half-burst
+     * drops cleanly to 20 MHz, and at range (SNR < 30 dB) 28 passes/half-burst still drops after 200 ms. */
+    {
+        fpvos_width w;
+        fpvos_width_init(&w, 40, 0);
+        w.step = 2;
+        fpvos_width_seen s = { .linked = 1, .mhz = 40, .sure = 1, .mcs = 8, .snr = 470 };
+        uint64_t t = 1000000u;
+        fpvos_width_windows(&w, t, &s);
+        /* 28 passes/half-burst for 2 s at 47 dB SNR, 0 errors -> stays on 40 MHz */
+        for (int i = 0; i < 40; i++) {
+            s.halves += 12u;
+            s.passes += 12u * 28u;
+            assert(!fpvos_width_step(&w, t += 50000u, &s));
+        }
+        assert(w.step == 2);
+        /* Brief 250 ms spike to 40 passes/half-burst then back to 20 -> stays on 40 MHz */
+        for (int i = 0; i < 5; i++) {
+            s.halves += 12u;
+            s.passes += 12u * 40u;
+            assert(!fpvos_width_step(&w, t += 50000u, &s));
+        }
+        for (int i = 0; i < 10; i++) {
+            s.halves += 12u;
+            s.passes += 12u * 20u;
+            assert(!fpvos_width_step(&w, t += 50000u, &s));
+        }
+        assert(w.step == 2);
+        /* Sustained 500 ms at 40 passes/half-burst -> cleanly steps down to 20 MHz */
+        int left = 0;
+        for (int i = 0; i < 15 && !left; i++) {
+            s.halves += 12u;
+            s.passes += 12u * 40u;
+            left = fpvos_width_step(&w, t += 50000u, &s);
+        }
+        assert(left && w.step == 1);
+        /* At range (SNR = 20 dB < 30 dB), 28 passes/half-burst still hands off to 20 MHz in 200 ms */
+        fpvos_width_init(&w, 40, 0);
+        w.step = 2;
+        s = (fpvos_width_seen){ .linked = 1, .mhz = 40, .sure = 1, .mcs = 8, .snr = 200 };
+        t = 1000000u;
+        fpvos_width_windows(&w, t, &s);
+        left = 0;
+        for (int i = 0; i < 6 && !left; i++) {
+            s.halves += 12u;
+            s.passes += 12u * 28u;
+            left = fpvos_width_step(&w, t += 50000u, &s);
+        }
+        assert(left && w.step == 1);
+    }
     /* Toggling between MCS 0 and MCS -1 under >50% loss still rescues to 5 MHz in 1.0 s */
     {
         fpvos_width w;

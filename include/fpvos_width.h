@@ -173,8 +173,11 @@ static inline int fpvos_width_up(const fpvos_width *w, int mcs, int snr, int *fi
      * blocks each time (2026-12-25, the air unit at 25 mW); a strong signal has 0.1 to 0.5, unless PA-EVM limited at high SNR */
     return mcs == 8 ? (snr >= FPVOS_WIDTH_SNR40 ? (int)FPVOS_WIDTH_UP40_STRONG : (int)FPVOS_WIDTH_UP40) : mcs == 10 ? FPVOS_WIDTH_UP40_10 : 0; /* (from MCS 10 on with 8) */
 }
-#define FPVOS_WIDTH_ENOUGH0    140u      /* 1/100 passes at MCS -1 up to which MCS 0 holds */
-#define FPVOS_WIDTH_DOWN40     160u      /* 1/100 passes at MCS 8 from which on 40 MHz are too much: 2.5 dB are left */
+#define FPVOS_WIDTH_ENOUGH0          140u      /* 1/100 passes at MCS -1 up to which MCS 0 holds */
+#define FPVOS_WIDTH_DOWN40           160u      /* 1/100 passes at MCS 8 from which on 40 MHz are too much: 2.5 dB are left */
+#define FPVOS_WIDTH_DOWN40_SNR       300       /* 1/10 dB thermal SNR above which error-free passes are PA-EVM / AGC limited */
+#define FPVOS_WIDTH_DOWN40_STRONG    225u      /* 1/100 passes at MCS 8 when SNR >= 30 dB and zero errors: 36.0 a half burst */
+#define FPVOS_WIDTH_DOWN40_STRONG_US 500000u   /* sustained window for error-free high-SNR passes-only demotion */
 
 /* Nonzero: there have been too many */
 static inline int fpvos_width_dip(fpvos_width *w, uint64_t now) {
@@ -192,8 +195,10 @@ static inline int fpvos_width_leaves40(fpvos_width *w, uint64_t now, const fpvos
     if (now - w->down_t0 < FPVOS_WIDTH_DOWN_US || n < FPVOS_WIDTH_LEAST_N) return 0;
     const int much = 8u * bad > n;
     if (s->mcs < 8) return much;
-    if (much || 200u * (s->passes - w->down_passes0) > FPVOS_WIDTH_DOWN40 * fpvos_width_pairs2(40, 8) * n) {
-        if (!bad) return 1;
+    const int strong = !bad && s->snr >= FPVOS_WIDTH_DOWN40_SNR;
+    const uint64_t limit = strong ? FPVOS_WIDTH_DOWN40_STRONG : FPVOS_WIDTH_DOWN40;
+    if (much || 200u * (s->passes - w->down_passes0) > limit * fpvos_width_pairs2(40, 8) * n) {
+        if (!bad) return !strong || now - w->down_t0 >= FPVOS_WIDTH_DOWN40_STRONG_US;
         return w->dip_t0 ? now - w->dip_t0 >= FPVOS_WIDTH_DIP_ASK_US : fpvos_width_dip(w, now); /* the rate goes first */
     }
     w->dip_t0 = 0u; /* over */
@@ -322,7 +327,10 @@ static inline int fpvos_width_step(fpvos_width *w, uint64_t now, const fpvos_wid
         fpvos_width_go(w, 1, s->mcs > 3 && 2u * bad > n ? 3 : s->mcs, now, s);
         return 1;
     }
-    if (now - w->down_t0 >= FPVOS_WIDTH_DOWN_US && n >= FPVOS_WIDTH_LEAST_N) {
+    const uint32_t down_us = (w->step == 2 && s->mcs == 8 && !bad && s->snr >= FPVOS_WIDTH_DOWN40_SNR
+        && 200u * (s->passes - w->down_passes0) > FPVOS_WIDTH_DOWN40_STRONG * fpvos_width_pairs2(40, 8) * n)
+        ? FPVOS_WIDTH_DOWN40_STRONG_US : FPVOS_WIDTH_DOWN_US;
+    if (now - w->down_t0 >= down_us && n >= FPVOS_WIDTH_LEAST_N) {
         w->down_t0 = now;
         w->down_n0 = s->halves;
         w->down_bad0 = s->bad;
