@@ -1262,8 +1262,6 @@ static void *enlarge_worker(void *arg) {
         if (!v->todo || ((big || slot) && b < 0)) continue;
         void *from = v->todo;
         v->todo = NULL;
-    v->luma_src = NULL;
-    v->luma_src_rel = 0;
         if (b >= 0) busy[b] = 1;
         void *still = v->still_is == STILL_ASKED && !v->engine_failed ? v->still : NULL;
         if (still) v->still_is = STILL_DRAWN;

@@ -964,9 +964,11 @@ static void test_loop_tpc(void) {
     assert(l.pwr.restore == 0);
     fpvos_loop_policy(&l, now += 50000u, 20u, FPVOS_LOOP_SURE | FPVOS_LOOP_SEEKS);
     assert(l.pwr_left == 0u);
-    /* Re-arm in AUTO, step down to 16 dBm, then user switches live to FIXED (count = 0) */
-    assert(order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_AIR_MOST, 26u, ++no)) == 1u);
+    /* Re-arm in AUTO on Lite+ (FPVOS_AIR_MOST_ROUGH), step down to 16 dBm, then switch live to FIXED (count = 0, rough cleared) */
+    assert(order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_AIR_MOST, 26u | FPVOS_AIR_MOST_ROUGH, ++no)) == 1u);
+    assert(l.pwr.rough == 1u);
     fpvos_loop_policy(&l, now += 50000u, 20u, FPVOS_LOOP_SURE | FPVOS_LOOP_SEEKS);
+    assert(l.pwr.on == 1u);
     l.pwr.is = 16;
     assert(order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_AIR_MOST, 0u, ++no)) == 1u);
     assert(l.pwr.restore == 26);

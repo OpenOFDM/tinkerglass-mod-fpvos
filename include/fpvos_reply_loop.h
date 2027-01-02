@@ -329,14 +329,15 @@ FPVOS_LOOP_FN uint32_t fpvos_loop_order(fpvos_reply_loop *l, uint32_t head) {
         fpvos_width_most(&l->width, count & 1u ? 5 << (count >> 1 & 3u) : 5); /* (a narrower one is left at the next look) */
         l->widths = count;
     } else if (kind == FPVOS_SAY_AIR_MOST) {
+        const int32_t most = (int32_t)(count & 0x3fu);
         const uint32_t rough = (count & FPVOS_AIR_MOST_ROUGH) != 0u;
         const uint32_t standby = (count & FPVOS_AIR_MOST_STANDBY) != 0u;
-        if (rough != l->pwr.rough) {
+        fpvos_pwr_set(&l->pwr, most, l->pwr.fixed);
+        if (standby) l->pwr.restore = 0;
+        if (most && rough != l->pwr.rough) {
             l->pwr.rough = rough;
             l->pwr.on = 0u;
         }
-        fpvos_pwr_set(&l->pwr, (int32_t)(count & 0x3fu), l->pwr.fixed);
-        if (standby) l->pwr.restore = 0;
     } else if (kind == FPVOS_SAY_AIR_FIXED) {
         fpvos_pwr_set(&l->pwr, l->pwr.most, (int32_t)count);
     } else if (kind == FPVOS_SAY_AIR_SAID) {

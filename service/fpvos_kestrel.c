@@ -252,11 +252,16 @@ static void ui_ask(fpvos_ui *ui, int what) { ui->cfg.act(what, ui->cfg.ctx); }
 
 /* ---- from the receiver's threads ---- */
 
+static int ui_demo_on(const fpvos_ui *ui) {
+    /* Auto-yield to real flight telemetry the instant a real flight controller is armed. */
+    return __atomic_load_n(&ui->ar_demo, __ATOMIC_RELAXED) && __atomic_load_n(&ui->fc_armed, __ATOMIC_RELAXED) != 1;
+}
+
 /* Every MSP message of the flight controller's, its OSD's among them; under ui->mu */
 static void ui_msp(uint16_t cmd, const uint8_t *payload, size_t len, void *ctx) {
     fpvos_ui *ui = ctx;
     fpvos_srec_msp(ui->srec, cmd, payload, len);
-    if (__atomic_load_n(&ui->ar_demo, __ATOMIC_RELAXED)) return; /* demo mode owns synthetic MSP telemetry */
+    if (ui_demo_on(ui) && (cmd == 101u || (cmd >= 106u && cmd <= 109u))) return; /* demo owns synthetic pose/GPS while disarmed */
     kg_goggles *kg = __atomic_load_n(&ui->kg, __ATOMIC_ACQUIRE);
     if (kg) kg_goggles_msp(kg, cmd, payload, len);
 }
@@ -657,7 +662,7 @@ static void tell_air(fpvos_ui *ui) {
         .focus = a->focus, .dnr = a->dnr, .power_mw = a->power, .power_dbm = fpvos_ui_air_rough(a) ? fpvos_ui_air_dbm(a) : a->dbm, .low_power = a->low_power == 1,
         .camera_hot = a->camera_off == 1, .temperature_c = a->temp_c == AR8030_NO_TEMP ? -100 : a->temp_c,
         .standby_known = a->low_setting >= 0, .standby = a->low_setting == 1, .camera_lead = atof(a->camlock) > 0.0,
-        .takes_ar = (a->flags & FPVOS_UI_AIR_AR) != 0 || __atomic_load_n(&ui->ar_demo, __ATOMIC_RELAXED),
+        .takes_ar = (a->flags & FPVOS_UI_AIR_AR) != 0 || ui_demo_on(ui),
     };
     for (size_t i = 0; i < sizeof k / sizeof k[0]; i++)
         if (a->flags & k[i].flag) t.features |= k[i].feature;
@@ -777,7 +782,7 @@ static void ui_values(fpvos_ui *ui, uint64_t now) {
         .peer = l->peer, .foreign = l->foreign,
     };
     /* In AR Demo mode, synthesize a 16:9 link if no air unit is connected so AR renders on the bench too. */
-    if (__atomic_load_n(&ui->ar_demo, __ATOMIC_RELAXED) && (!t.up || !t.video_width)) {
+    if (ui_demo_on(ui) && (!t.up || !t.video_width)) {
         t.up = 1;
         t.video_width = 1920, t.video_height = 1080, t.video_fps = 60;
         t.video_us = now;
@@ -919,7 +924,7 @@ static void ui_follow(fpvos_ui *ui, const kg_goggles_state *s, uint64_t now) {
     }
 #endif
     const int may = !ui->restart_asked && !s->takes_keys && !ui->binding && !ui->bind_asked && !ui->writer && !ui->changes.n;
-    const int flying = s->armed == 1 || ui->fc_armed == 1 || (!ui->link.linked && ui->armed_at && now - ui->armed_at < 30000000u);
+    const int flying = (!ui_demo_on(ui) && s->armed == 1) || ui->fc_armed == 1 || (!ui->link.linked && ui->armed_at && now - ui->armed_at < 30000000u);
     if (ui->picture_want != ui->picture_pct && may && !flying) {
         ui->restart_asked = 1;
         ui_ask(ui, FPVOS_UI_DO_RESTART);
@@ -964,7 +969,7 @@ static kg_goggles *ui_open(fpvos_ui *ui) {
 }
 
 static void ui_demo_step(fpvos_ui *ui, uint64_t now) {
-    if (!__atomic_load_n(&ui->ar_demo, __ATOMIC_RELAXED) || !ui->kg) return;
+    if (!ui_demo_on(ui) || !ui->kg) return;
     if (ui->demo_last_us && now - ui->demo_last_us < 20000u) return; /* 50 Hz synthetic MSP + video frames */
     ui->demo_last_us = now;
     if (!ui->link.linked) {
@@ -1099,7 +1104,7 @@ static void *ui_thread(void *arg) {
             break;
         }
         wait_ms = next >= 100000 ? 100 : (next + 999) / 1000;
-        if (__atomic_load_n(&ui->ar_demo, __ATOMIC_RELAXED) && wait_ms > 20) wait_ms = 20;
+        if (ui_demo_on(ui) && wait_ms > 20) wait_ms = 20;
         const kg_goggles_state s = kg_goggles_get_state(kg);
         ui_drew(ui, began, ui_cpu_us() - cpu, s.menu_open);
         ui_place_picture(ui, &s);
