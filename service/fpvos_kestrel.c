@@ -1081,6 +1081,7 @@ static void *ui_thread(void *arg) {
         if (!busy && (ui->bar_busy || now >= ui->bar_until)) ui->bar_until = 0u, ui->bar_busy = 0; /* closed, or never opened */
         ui->dji = busy || ui->bar_until;
         if (ui->dji != dji_was) kg_goggles_share(kg, dji_was = ui->dji);
+        if (__atomic_load_n(&ui->fc_armed, __ATOMIC_RELAXED) == 1) ui->back_down_us = 0u; /* never exit mid-flight */
         if (ui->back_down_us && !ui->stop_asked && ui_now_us() - ui->back_down_us >= BACK_EXIT_US) {
             ui->back_down_us = 0u;
             on_tone(ui, KG_TONE_CLICK);
