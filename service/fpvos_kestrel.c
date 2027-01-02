@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
@@ -781,12 +782,15 @@ static void ui_values(fpvos_ui *ui, uint64_t now) {
         .bind_seconds = binding && window < FPVOS_BIND_WINDOW_US ? (int)((FPVOS_BIND_WINDOW_US - window) / 1000000u) : 0,
         .peer = l->peer, .foreign = l->foreign,
     };
-    /* In AR Demo mode, synthesize a 16:9 link if no air unit is connected so AR renders on the bench too. */
-    if (ui_demo_on(ui) && (!t.up || !t.video_width)) {
-        t.up = 1;
-        t.video_width = 1920, t.video_height = 1080, t.video_fps = 60;
-        t.video_us = now;
-        if (t.mcs <= -99) t.mcs = 8, t.width_mhz = 20, t.video_kbps = 25000, t.link_kbps = 50000;
+    /* In AR Demo mode, synthesize a 16:9 link and pre-calibrated demo peer ID so AR renders immediately on the bench. */
+    if (ui_demo_on(ui)) {
+        if (!t.up || !t.video_width) {
+            t.up = 1;
+            t.video_width = 1920, t.video_height = 1080, t.video_fps = 60;
+            t.video_us = now;
+            if (t.mcs <= -99) t.mcs = 8, t.width_mhz = 20, t.video_kbps = 25000, t.link_kbps = 50000;
+        }
+        t.peer = 0xDE000001u;
     }
     kg_goggles_set_link(ui->kg, &t);
     tell_air(ui);
@@ -968,9 +972,24 @@ static kg_goggles *ui_open(fpvos_ui *ui) {
     return kg;
 }
 
+static void ui_demo_ensure_quad(const fpvos_ui *ui) {
+    char p[448];
+    snprintf(p, sizeof p, "%s/ar", ui->cfg.data_dir);
+    (void)mkdir(p, 0755);
+    snprintf(p, sizeof p, "%s/ar/quads", ui->cfg.data_dir);
+    (void)mkdir(p, 0755);
+    snprintf(p, sizeof p, "%s/ar/quads/DE000001.txt", ui->cfg.data_dir);
+    if (access(p, F_OK) == 0) return;
+    FILE *f = fopen(p, "we");
+    if (!f) return;
+    (void)fputs("quad 1 acc 512 mount 1 15.00 0.00 0.00 lens 1 134.00 gps 1 0.1000\n", f);
+    (void)fclose(f);
+}
+
 static void ui_demo_step(fpvos_ui *ui, uint64_t now) {
     if (!ui_demo_on(ui) || !ui->kg) return;
     if (ui->demo_last_us && now - ui->demo_last_us < 20000u) return; /* 50 Hz synthetic MSP + video frames */
+    if (!ui->demo_last_us) ui_demo_ensure_quad(ui);
     ui->demo_last_us = now;
     if (!ui->link.linked) {
         /* GogglesAr::run() requires >= 8 recent kg_goggles_shown_picture() timestamps (4..60 ms cadence) to render AR. */
