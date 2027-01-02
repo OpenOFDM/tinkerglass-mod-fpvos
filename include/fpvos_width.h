@@ -40,6 +40,10 @@ void *memset(void *dst, int c, size_t n);
 /* A dip: half bursts fail at 40 MHz and the rate falls to MCS 6, which is as good as MCS 8 at 20, or to MCS 3 if nothing came for
  * 150 ms. MCS 8 is back half a second later, a second after MCS 3. Going to 20 MHz for each cost 2, 4, 8 and 16 s of 40 MHz in a flight whose signal was strong again at once (2026-12-25). */
 #define FPVOS_WIDTH_DIP_US     1200000u  /* not back at MCS 8 by then: 20 MHz */
+/* 1/100 passes a pair at MCS 8 before a dip, from which on it is no dip but a signal that gets weaker: 20 MHz at once. Of the 23 falls from MCS 8
+ * at 40 MHz in the flights of an N3 with a Lite+ (2026-12-31 to 2027-01-02) 11 had as much in the second before, and all went to 20 MHz in the end,
+ * some with a broken picture; of the 6 that came back none had (0.15 to 0.64) */
+#define FPVOS_WIDTH_FADES      70u
 #define FPVOS_WIDTH_DIP_ASK_US 400000u   /* so long MCS 8 may still come, and fail, before the air unit has changed */
 #define FPVOS_WIDTH_DIPS       3u        /* so many, each within DIPS_US of the one before: 20 MHz too, for each breaks a picture */
 #define FPVOS_WIDTH_DIPS_US    5000000u
@@ -84,6 +88,7 @@ typedef struct {
     uint32_t block_us[FPVOS_WIDTH_STEPS];
     uint64_t dip_t0, dip_last;  /* 40 MHz: the dip we are in began, 0: none; the last one did */
     uint32_t dips;              /* in a row */
+    uint32_t took40;            /* 1/1600 passes a pair at MCS 8 at 40 MHz, the mean of about the last second; 0: not known */
 } fpvos_width;
 
 static inline int fpvos_width_ok(int mhz) { return mhz == 5 || mhz == 10 || mhz == 20 || mhz == 40; }
@@ -132,6 +137,7 @@ static inline void fpvos_width_go(fpvos_width *w, int step, int mcs, uint64_t no
     w->since = w->low_t0 = now;
     w->dip_t0 = 0u;
     w->dips = 0u;
+    w->took40 = 0u;
     fpvos_width_windows(w, now, s);
     fpvos_width_lost_from(w, now, s);
 }
@@ -173,9 +179,16 @@ static inline int fpvos_width_dip(fpvos_width *w, uint64_t now) {
     return w->dips >= FPVOS_WIDTH_DIPS;
 }
 
+/* A look at MCS 8 at 40 MHz is over, `n` half bursts without one that failed: what they took */
+static inline void fpvos_width_took40(fpvos_width *w, uint32_t n, uint32_t passes) {
+    const uint32_t took = 3200u * passes / ((uint32_t)fpvos_width_pairs2(40, 8) * n) + 1u; /* (200 ms: no more than some 50 x 100 passes) */
+    w->took40 = w->took40 ? (3u * w->took40 + took) / 4u : took;
+}
+
 /* At 40 MHz, at MCS `was` at the last look, `n` half bursts into this one, `bad` of them failed. Nonzero: it is too much */
 static inline int fpvos_width_leaves40(fpvos_width *w, uint64_t now, const fpvos_width_seen *s, int was, uint64_t n, uint64_t bad) {
     if (was == 6 && s->mcs < 6) return 1; /* that does not hold either */
+    if (was == 8 && s->mcs < 8 && w->took40 >= 16u * FPVOS_WIDTH_FADES) return 1;
     if (s->mcs < 8 && !w->dip_t0 && fpvos_width_dip(w, now)) return 1;
     if (s->mcs < 8 && now - w->dip_t0 >= FPVOS_WIDTH_DIP_US) return 1;
     if (s->mcs > 8) return 0;             /* the rate goes first, always */
@@ -304,6 +317,7 @@ static inline int fpvos_width_step(fpvos_width *w, uint64_t now, const fpvos_wid
         return 1;
     }
     if (now - w->down_t0 >= FPVOS_WIDTH_DOWN_US && n >= FPVOS_WIDTH_LEAST_N) {
+        if (w->step == 2 && s->mcs == 8 && !bad && n < 1000u) fpvos_width_took40(w, (uint32_t)n, (uint32_t)(s->passes - w->down_passes0));
         w->down_t0 = now;
         w->down_n0 = s->halves;
         w->down_bad0 = s->bad;
