@@ -121,6 +121,7 @@
           "service/fpvos_ar_course.c",
           "service/fpvos_ar_pose.c",
           "service/fpvos_ar_ekf.c",
+          "service/fpvos_ar_fc_gyro.c",
           "service/fpvos_ar_flow.c",
           "service/fpvos_ar_session.c",
           "service/fpvos_ar_render.c",

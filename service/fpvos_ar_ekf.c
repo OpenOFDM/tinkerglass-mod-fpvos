@@ -194,10 +194,10 @@ static void ekf_step(fpvos_ar_pose_filter *pf, const fpvos_ar_gyro_pt *a, const 
     pf->ek.P[V0][V0] += qa * qa * dt;
     pf->ek.P[V0 + 1][V0 + 1] += qa * qa * dt;
     pf->ek.P[V0 + 2][V0 + 2] += qa * qa * dt;
-    const double qth = 0.02 * FPVOS_AR_DEG;
+    const double qth = (pf->stand_in ? pf->cfg.stand_q_level_dps : 0.02) * FPVOS_AR_DEG;
     pf->ek.P[TH][TH] += qth * qth * dt;
     pf->ek.P[TH + 1][TH + 1] += qth * qth * dt;
-    const double qn = pf->cfg.ekf_q_north_dps * FPVOS_AR_DEG;
+    const double qn = (pf->stand_in ? pf->cfg.stand_q_north_dps : pf->cfg.ekf_q_north_dps) * FPVOS_AR_DEG;
     pf->ek.P[TH + 2][TH + 2] += qn * qn * dt;
     const double qba = accel ? 0.005 : flying ? pf->cfg.ekf_q_push : 0.0;
     for (int i = 0; i < 3; i++) pf->ek.P[BA + i][BA + i] += qba * qba * dt;

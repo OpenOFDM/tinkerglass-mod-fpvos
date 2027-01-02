@@ -68,8 +68,8 @@ static void test_race_and_course(void) {
     assert(r.next_gate == 0);
 
     /* Finish lap across gate 0 at t=11.0 (10.0 s lap) */
-    fpvos_ar_race_step(&r, 10.5, ar_v3(-5.0, 0.0, -5.0), ev, FPVOS_AR_RACE_EV_MAX);
-    n = fpvos_ar_race_step(&r, 11.5, ar_v3(5.0, 0.0, -5.0), ev, FPVOS_AR_RACE_EV_MAX);
+    fpvos_ar_race_step(&r, 10.5, ar_v3(-5.5, 0.0, -5.0), ev, FPVOS_AR_RACE_EV_MAX); /* more than 60 m: a jump, not a pass */
+    n = fpvos_ar_race_step(&r, 11.5, ar_v3(5.5, 0.0, -5.0), ev, FPVOS_AR_RACE_EV_MAX);
     assert(n == 2 && ev[0].kind == FPVOS_AR_EV_LAP && fabs(ev[0].lap_s - 10.0) < 1e-6 && ev[0].best == 1);
     assert(r.laps == 1 && fabs(r.best_s - 10.0) < 1e-6);
     printf("  [ok] race & course\n");

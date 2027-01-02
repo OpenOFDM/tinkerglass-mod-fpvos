@@ -33,6 +33,7 @@ extern "C" {
 
 typedef struct {
     double tilt_deg;
+    double yaw_deg, roll_deg;      /* and the few degrees it sits askew */
     double tau_level_s;
     double tau_level_rest_s;
     double tau_north_s;
@@ -72,6 +73,11 @@ typedef struct {
     double ekf_q_accel;
     double ekf_q_coast;
     double ekf_q_north_dps;
+    /* With the flight controller's gyro standing in for the camera's, which is some times less exact: */
+    double stand_q_north_dps;
+    double stand_q_level_dps;
+    double stand_level_deg;        /* so far off the flight controller's level, */
+    int    stand_level_n;          /* so many times in a row: that level */
     double ekf_q_wind;
     double ekf_q_thrust;
     double ekf_q_push;
@@ -203,6 +209,12 @@ typedef struct {
     int                 agree_n;
     double              last_corr_t;
     int                 still, armed, compass;
+    int                 stand_in, level_off_n;
+    /* This pose against the flight controller's attitude, smoothed; and, after a gap in the gyro, being lined up by it again: since
+     * when, whether north was known, how fast the best sample so far was turning */
+    fpvos_ar_quat       fc_off;
+    int                 fc_off_ok, regain, regain_north;
+    double              regain_t, regain_rate;
     int                 course_n;
     double              course_s, course_c, course_first, course_t;
     double              crs_prev, crs_prev_t;
@@ -230,6 +242,9 @@ void          fpvos_ar_pose_init(fpvos_ar_pose_filter *pf, const fpvos_ar_pose_c
 void          fpvos_ar_pose_configure(fpvos_ar_pose_filter *pf, const fpvos_ar_pose_cfg *c);
 void          fpvos_ar_pose_reset(fpvos_ar_pose_filter *pf);
 void          fpvos_ar_pose_gyro_reset(fpvos_ar_pose_filter *pf);
+/* Samples of the gyro lost before t (the video gone for a moment): how the camera turned meanwhile is not known. The place, the height and
+ * what is known of north are kept; the orientation is lined up again on the flight controller's attitude. */
+void          fpvos_ar_pose_gyro_gap(fpvos_ar_pose_filter *pf, double t);
 void          fpvos_ar_pose_gyro(fpvos_ar_pose_filter *pf, double t, fpvos_ar_quat q);
 void          fpvos_ar_pose_accel(fpvos_ar_pose_filter *pf, double t, fpvos_ar_vec3 u);
 void          fpvos_ar_pose_fc_accel(fpvos_ar_pose_filter *pf, double t, fpvos_ar_vec3 a_flu_g);
@@ -238,6 +253,7 @@ void          fpvos_ar_pose_fc_attitude(fpvos_ar_pose_filter *pf, double t_rx, d
 void          fpvos_ar_pose_fix(fpvos_ar_pose_filter *pf, double t_rx, fpvos_ar_vec3 ne, double speed, double course_deg);
 void          fpvos_ar_pose_height(fpvos_ar_pose_filter *pf, double t_rx, double alt_m, double vario);
 void          fpvos_ar_pose_set_armed(fpvos_ar_pose_filter *pf, int armed);
+void          fpvos_ar_pose_set_stand_in(fpvos_ar_pose_filter *pf, int on);
 void          fpvos_ar_pose_set_compass(fpvos_ar_pose_filter *pf, int compass);
 fpvos_ar_pose fpvos_ar_pose_at(fpvos_ar_pose_filter *pf, double t);
 int           fpvos_ar_pose_gyro_live(const fpvos_ar_pose_filter *pf, double t);

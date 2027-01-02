@@ -19,6 +19,7 @@
 #define KEEP_GYRO_S  5.0
 #define GYRO_GAP_S   0.25
 #define GYRO_AHEAD_S 0.05
+#define REGAIN_S     3.0  /* after a gap in the gyro: a slower-turning sample still lines it up better */
 
 static double angle_between_deg(fpvos_ar_quat a, fpvos_ar_quat b) {
     double r[3];
@@ -73,6 +74,10 @@ void fpvos_ar_pose_cfg_default(fpvos_ar_pose_cfg *c) {
     c->ekf_q_accel = 0.1;
     c->ekf_q_coast = 3.0;
     c->ekf_q_north_dps = 0.1;
+    c->stand_q_north_dps = 0.3;
+    c->stand_q_level_dps = 0.3;
+    c->stand_level_deg = 15.0;
+    c->stand_level_n = 5;
     c->ekf_q_wind = 0.2;
     c->ekf_q_thrust = 15.0;
     c->ekf_q_push = 0.3;
@@ -119,8 +124,8 @@ static void end_hold(fpvos_ar_pose_filter *pf) {
 
 void fpvos_ar_pose_configure(fpvos_ar_pose_filter *pf, const fpvos_ar_pose_cfg *c) {
     pf->cfg = *c;
-    pf->mount = ar_camera_mount(c->tilt_deg);
-    pf->fc_mount = ar_camera_mount(c->fc_acc_tilt_deg >= 0.0 ? c->fc_acc_tilt_deg : c->tilt_deg);
+    pf->mount = ar_camera_mount3(c->tilt_deg, c->yaw_deg, c->roll_deg);
+    pf->fc_mount = c->fc_acc_tilt_deg >= 0.0 ? ar_camera_mount(c->fc_acc_tilt_deg) : pf->mount;
 }
 
 void fpvos_ar_pose_init(fpvos_ar_pose_filter *pf, const fpvos_ar_pose_cfg *c) {
@@ -151,6 +156,27 @@ void fpvos_ar_pose_gyro_reset(fpvos_ar_pose_filter *pf) {
     memset(pf->thr_b, 0, sizeof pf->thr_b);
     pf->course_n = 0;
     pf->last_corr_t = -1.0;
+    pf->fc_off_ok = pf->regain = pf->level_off_n = 0;
+}
+
+void fpvos_ar_pose_gyro_gap(fpvos_ar_pose_filter *pf, double t) {
+    if (!pf->level && !pf->regain) return; /* not lined up yet: the first attitude does it all */
+    if (!pf->fc_off_ok) { fpvos_ar_pose_gyro_reset(pf); return; }
+    if (!pf->regain) pf->regain_north = pf->north;
+    pf->regain = 1;
+    pf->regain_t = t;
+    pf->regain_rate = 1e18;
+    pf->level = pf->north = 0;
+    /* what looks back over the gap, or is kept against the gyro as it was */
+    pf->g_n = 0;
+    pf->tv_wait_n = pf->tv_bin_n = pf->tv_hist_n = 0;
+    pf->tv_have_fix = 0;
+    pf->thr_have = 0;
+}
+
+void fpvos_ar_pose_set_stand_in(fpvos_ar_pose_filter *pf, int on) {
+    pf->stand_in = on ? 1 : 0;
+    pf->level_off_n = 0;
 }
 
 void fpvos_ar_pose_reset(fpvos_ar_pose_filter *pf) {
@@ -372,7 +398,7 @@ void fpvos_ar_pose_gyro(fpvos_ar_pose_filter *pf, double t, fpvos_ar_quat q) {
         }
     }
     update_still(pf, t);
-    if (!pf->cfg.ekf) return;
+    if (!pf->cfg.ekf || (pf->regain && !pf->level)) return; /* (after a gap, until lined up again) */
     if (!pf->ek.ok && pf->level && pf->north && pf->fx_ok && pf->alt_ok && t - pf->fx_t < 1.0)
         fpvos_ar_ekf_start(pf, pf->fx_t);
     if (!pf->ek.ok) return;
@@ -659,7 +685,22 @@ void fpvos_ar_pose_fc_attitude(fpvos_ar_pose_filter *pf, double t_rx, double rol
 
     fpvos_ar_quat qg;
     if (!gyro_at(pf, t, &qg)) return;
-    if (gyro_rate_dps(pf, t) > pf->cfg.max_rate_dps) return;
+    const double rate = gyro_rate_dps(pf, t);
+    if (pf->regain) {
+        /* By the first sample, however fast it turns (a late sample is a few degrees wrong, a lost turn tens), and again by each slower
+         * one, until one slow enough for the rest here to go on from */
+        if (rate < pf->regain_rate * 0.7) {
+            pf->regain_rate = rate;
+            pf->c = ar_qnorm(ar_qmul(ar_qmul(pf->fc_off, wc), ar_qconj(qg)));
+            pf->level = 1;
+            pf->north = pf->regain_north;
+            pf->last_corr_t = t;
+            for (int i = 6; i < 9; i++) pf->ek.P[i][i] += 9.0 * FPVOS_AR_DEG * FPVOS_AR_DEG;
+        }
+        if (rate <= pf->cfg.max_rate_dps || t - pf->regain_t > REGAIN_S) pf->regain = 0;
+        return;
+    }
+    if (rate > pf->cfg.max_rate_dps) return;
 
     const double north_deg = heading;
     int have_north = !course_mode(pf) && !pf->course_ok && !pf->thr_ok && !pf->ek.ok && !travel_holds(pf, t);
@@ -683,12 +724,22 @@ void fpvos_ar_pose_fc_attitude(fpvos_ar_pose_filter *pf, double t_rx, double rol
     if (dt < 0.0) dt = 0.0;
     if (dt > 1.0) dt = 1.0;
     pf->last_corr_t = t;
+    {
+        const fpvos_ar_quat off = ar_qnorm(ar_qmul(ar_qmul(pf->c, qg), ar_qconj(wc)));
+        pf->fc_off = pf->fc_off_ok ? ar_qslerp(pf->fc_off, off, 1.0 - exp(-dt / 0.5)) : off;
+        pf->fc_off_ok = 1;
+    }
 
     const double yaw_now = ar_heading_of(ar_qmul(ar_qmul(pf->c, qg), ar_qconj(pf->mount)));
     const fpvos_ar_quat level_c = ar_qmul(ar_qmul(ar_from_euler(roll, pitch, yaw_now), pf->mount), ar_qconj(qg));
-    if (fpvos_ar_ekf_draws(pf)) {
-        double r[3];
-        ar_qlog(ar_qmul(level_c, ar_qconj(pf->c)), r);
+    double r[3];
+    ar_qlog(ar_qmul(level_c, ar_qconj(pf->c)), r);
+    pf->level_off_n = pf->stand_in && hypot(r[0], r[1]) > pf->cfg.stand_level_deg * FPVOS_AR_DEG ? pf->level_off_n + 1 : 0;
+    if (pf->level_off_n >= pf->cfg.stand_level_n) {
+        pf->c = level_c;
+        pf->level_off_n = 0;
+        for (int i = 6; i < 9; i++) pf->ek.P[i][i] += 25.0 * FPVOS_AR_DEG * FPVOS_AR_DEG;
+    } else if (fpvos_ar_ekf_draws(pf)) {
         fpvos_ar_ekf_level(pf, r[0], r[1], pf->cfg.ekf_level_deg);
     } else {
         const double tau = pf->still ? pf->cfg.tau_level_rest_s : pf->cfg.tau_level_s;

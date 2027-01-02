@@ -68,6 +68,7 @@ void fpvos_hud_start(const char *root, fpvos_hud_sample sample, void *ctx, fpvos
 void fpvos_hud_leave(void) { }
 void fpvos_hud_stop(void) { g_hud = NULL; }
 int fpvos_hud_battery_known(void) { return 0; }
+int fpvos_ui_ar_wanted(const fpvos_ui *ui) { (void)ui; return 0; }
 
 /* ---- the radio ---- */
 

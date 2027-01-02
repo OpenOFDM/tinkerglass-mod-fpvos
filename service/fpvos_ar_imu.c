@@ -365,6 +365,13 @@ uint64_t fpvos_ar_imu_resets(fpvos_ar_imu *s) {
     return r;
 }
 
+uint64_t fpvos_ar_imu_messages(fpvos_ar_imu *s) {
+    pthread_mutex_lock(&s->mu);
+    const uint64_t n = s->messages;
+    pthread_mutex_unlock(&s->mu);
+    return n;
+}
+
 void fpvos_ar_imu_raw_tap(fpvos_ar_imu *s, int on) {
     pthread_mutex_lock(&s->mu);
     s->tap = on ? 1 : 0;
