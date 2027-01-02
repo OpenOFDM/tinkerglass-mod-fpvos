@@ -1103,8 +1103,9 @@ static void *ui_thread(void *arg) {
         if (__atomic_load_n(&ui->fc_armed, __ATOMIC_RELAXED) == 1) ui->back_down_us = 0u; /* never exit mid-flight */
         if (ui->back_down_us && !ui->stop_asked && ui_now_us() - ui->back_down_us >= BACK_EXIT_US) {
             ui->back_down_us = 0u;
-            on_tone(ui, KG_TONE_CLICK);
+            (void)fpvos_osd_link_tone(ui->cfg.osd, FPVOS_TONE_REC_START); /* clear 150 ms confirmation beep */
             printf("join: ui: Back held 4 s: Exit to DJI\n");
+            usleep(160000);
             on_ask(ui, KG_ASK_EXIT, 0);
         }
 
